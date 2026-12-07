@@ -32,6 +32,10 @@ const {
   parseSignedSendAllowlistAction,
   sendAllowlistTransactionBody,
 } = require('./chain-protections-contract');
+const {
+  parseTaggedKeyUpgradePayload,
+  taggedKeyBodyTooLarge,
+} = require('./tagged-key-contract');
 
 // All wallet operations require authentication (#230)
 router.use(requireAuth);
@@ -573,6 +577,14 @@ function transferAuthorization(transfer) {
       },
     };
   }
+  if (transfer.taggedKeyAuth) {
+    return {
+      tagged_key_auth: {
+        public_key: transfer.taggedKeyAuth.public_key,
+        signature: transfer.taggedKeyAuth.signature,
+      },
+    };
+  }
   return {
     auth_pubkey: transfer.authPubkey,
     auth_signature: transfer.authSignature,
@@ -799,6 +811,78 @@ function contributorHeadersOrSend(req, res) {
     throw error;
   }
 }
+
+// Post-quantum hybrid account status (`pq_hybrid_sig_v1`, Stage 2D).
+// Public on the node; the backend still binds it to the authenticated caller.
+router.get('/:address/tagged-key', async (req, res) => {
+  try {
+    if (rejectInvalidAddressParam(req, res)) return undefined;
+    if (!requireOwnAddress(req, res)) return undefined;
+    return await relayProtectionRead(
+      req,
+      res,
+      `/accounts/${encodeURIComponent(req.params.address.toLowerCase())}/tagged-key`,
+      core4PublicReadHeaders(req.headers),
+      (d) => typeof d.feature_active_at_next_height === 'boolean' && typeof d.upgraded === 'boolean',
+      'tagged-key',
+    );
+  } catch (error) {
+    const { sendCore4Unavailable } = await getCore4Client();
+    return sendCore4Unavailable(res, error, 'Failed to read the post-quantum key status');
+  }
+});
+
+// Post-quantum hybrid account upgrade (`TransactionType::TaggedKeyUpgrade`, Stage 2D).
+router.post('/tagged-key/upgrade', transferLimiter, async (req, res) => {
+  try {
+    if (taggedKeyBodyTooLarge(req.body)) {
+      return res.status(413).json({
+        success: false,
+        error: { code: 'PAYLOAD_TOO_LARGE', message: 'tagged-key upgrade body is too large' },
+      });
+    }
+    const parsed = parseTaggedKeyUpgradePayload(req.body);
+    if (!parsed.ok) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: parsed.message },
+      });
+    }
+    const caller = req.user && req.user.sub;
+    if (!caller || typeof caller !== 'string') {
+      return res.status(401).json({ error: 'Authenticated wallet address could not be determined' });
+    }
+    if (parsed.account !== caller.toLowerCase()) {
+      return res.status(403).json({
+        success: false,
+        error: { code: 'FORBIDDEN', message: 'the upgrade account must match the authenticated wallet' },
+      });
+    }
+    const headers = contributorHeadersOrSend(req, res);
+    if (!headers) return undefined;
+    const { fetchCore4Json, extractCore4Data } = await getCore4Client();
+    const response = await fetchCore4Json('/accounts/tagged-key/upgrade', {
+      method: 'POST',
+      headers,
+      body: parsed.value,
+    });
+    if (!response.ok) return res.status(response.status || 502).json(response.payload);
+    const result = extractCore4Data(response.payload) || {};
+    return res.status(response.status || 202).json({
+      hash: result.tx_id ?? null,
+      account: parsed.value.account,
+      nonce: parsed.value.nonce,
+      suite_tag: result.suite_tag ?? parsed.suiteTag,
+      suite_name: result.suite_name ?? null,
+      status: 'submitted',
+      settled: false,
+    });
+  } catch (error) {
+    const { sendCore4Unavailable } = await getCore4Client();
+    logger.error('Tagged-key upgrade error:', error);
+    return sendCore4Unavailable(res, error, 'Post-quantum key upgrade failed');
+  }
+});
 
 // Public on the node; the backend still binds it to the caller.
 router.get('/:address/security-key', async (req, res) => {
