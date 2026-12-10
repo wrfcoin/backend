@@ -48,8 +48,16 @@ export interface EcowittVerifyResult {
   emptyAccount?: boolean;
 }
 
-export function ecowittDeviceListUrl(applicationKey: string, apiKey: string): string {
-  return `${ECOWITT_DEVICE_LIST_URL}?application_key=${encodeURIComponent(applicationKey)}&api_key=${encodeURIComponent(apiKey)}&limit=50&page=1`;
+/** Devices asked for per page, and the most pages one check reads (250 devices). */
+export const ECOWITT_PAGE_SIZE = 50;
+export const ECOWITT_MAX_PAGES = 5;
+/** One deadline for the whole key check (all pages), and the most bytes read from one answer. */
+export const ECOWITT_TIMEOUT_MS = 10_000;
+export const ECOWITT_MAX_BODY_BYTES = 1024 * 1024;
+
+export function ecowittDeviceListUrl(applicationKey: string, apiKey: string, page = 1): string {
+  return `${ECOWITT_DEVICE_LIST_URL}?application_key=${encodeURIComponent(applicationKey)}&api_key=${encodeURIComponent(apiKey)}` +
+    `&limit=${ECOWITT_PAGE_SIZE}&page=${page}`;
 }
 
 export function ecowittRealTimeUrl(applicationKey: string, apiKey: string, mac: string): string {
@@ -106,7 +114,54 @@ export function parseEcowittDeviceList(payload: unknown): EcowittDevice[] | null
 export type EcowittFetch = (
   url: string,
   init?: { method?: string; headers?: Record<string, string>; signal?: AbortSignal; redirect?: 'error' }
-) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>;
+) => Promise<{
+  ok: boolean;
+  status: number;
+  json: () => Promise<unknown>;
+  text?: () => Promise<string>;
+  headers?: { get: (name: string) => string | null };
+  body?: { getReader: () => { read: () => Promise<{ done: boolean; value?: Uint8Array }>; cancel: () => Promise<unknown> } } | null;
+}>;
+
+/** The provider's total page count from a device/list answer (1 when absent or unusable). */
+function totalPages(payload: unknown): number {
+  const data = (payload as { data?: unknown } | null)?.data;
+  const n = Number((data as { totalPage?: unknown } | null)?.totalPage);
+  return Number.isSafeInteger(n) && n > 0 ? n : 1;
+}
+
+/**
+ * Reads one answer as JSON with a byte cap: a declared length over the cap is
+ * refused before reading, a streamed body is cancelled once past the cap, and a
+ * whole-text body is measured before parsing. Throws on any failure.
+ */
+async function readCappedJson(res: Awaited<ReturnType<EcowittFetch>>, maxBytes: number): Promise<unknown> {
+  const declared = Number(res.headers?.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) throw new Error('answer too large');
+  const reader = res.body?.getReader?.();
+  if (reader) {
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value?.byteLength ?? 0;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error('answer too large');
+      }
+      if (value) chunks.push(value);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  }
+  if (typeof res.text === 'function') {
+    const whole = await res.text();
+    if (Buffer.byteLength(whole, 'utf8') > maxBytes) throw new Error('answer too large');
+    return JSON.parse(whole);
+  }
+  // A test double with json() only: nothing to measure.
+  return res.json();
+}
 
 /**
  * Check an owner's Ecowitt key pair by listing the devices on their account.
@@ -116,26 +171,50 @@ export async function verifyEcowittKey(
   fetchFn: EcowittFetch,
   applicationKey: string,
   apiKey: string,
+  options: { timeoutMs?: number; maxBytes?: number; maxPages?: number } = {},
 ): Promise<EcowittVerifyResult> {
   if (!applicationKey || !apiKey) return { valid: false, devices: [], status: 0 };
-  let res: Awaited<ReturnType<EcowittFetch>>;
+  const timeoutMs = options.timeoutMs ?? ECOWITT_TIMEOUT_MS;
+  const maxBytes = options.maxBytes ?? ECOWITT_MAX_BODY_BYTES;
+  const maxPages = Math.min(options.maxPages ?? ECOWITT_MAX_PAGES, ECOWITT_MAX_PAGES);
+  // One deadline for every page: a slow or stalled provider never holds the request past it.
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error('timeout'));
+    }, timeoutMs);
+  });
+  const devices: EcowittDevice[] = [];
+  let status = 0;
   try {
-    res = await fetchFn(ecowittDeviceListUrl(applicationKey, apiKey), { method: 'GET', redirect: 'error' });
+    for (let page = 1; page <= maxPages; page += 1) {
+      const read = (async () => {
+        const res = await fetchFn(ecowittDeviceListUrl(applicationKey, apiKey, page), {
+          method: 'GET', redirect: 'error', signal: controller.signal,
+        });
+        return { res, payload: res.ok ? await readCappedJson(res, maxBytes) : undefined };
+      })();
+      // Whichever settles first; the loser's rejection is handled so it never goes unobserved.
+      read.catch(() => undefined);
+      const { res, payload } = await Promise.race([read, deadline]);
+      status = res.status;
+      if (!res.ok) return { valid: false, devices: [], status };
+      const list = parseEcowittDeviceList(payload);
+      if (list === null) return { valid: false, devices: [], status };
+      devices.push(...list);
+      if (list.length === 0 || page >= totalPages(payload)) break;
+    }
   } catch {
-    // The error can carry the URL, which carries the keys: dropped.
-    return { valid: false, devices: [], status: 0 };
+    // Timeout, abort, oversize or bad JSON. The error can carry the URL (the keys): dropped.
+    return { valid: false, devices: [], status };
+  } finally {
+    clearTimeout(timer);
+    deadline.catch(() => undefined);
   }
-  if (!res.ok) return { valid: false, devices: [], status: res.status };
-  let payload: unknown;
-  try {
-    payload = await res.json();
-  } catch {
-    return { valid: false, devices: [], status: res.status };
-  }
-  const devices = parseEcowittDeviceList(payload);
-  if (devices === null) return { valid: false, devices: [], status: res.status };
-  if (devices.length === 0) return { valid: false, devices: [], status: res.status, emptyAccount: true };
-  return { valid: true, devices, status: res.status };
+  if (devices.length === 0) return { valid: false, devices: [], status, emptyAccount: true };
+  return { valid: true, devices, status };
 }
 
 /**

@@ -339,3 +339,70 @@ describe('website export with Ecowitt stations', () => {
     expect(on[0].provider).toBe('ecowitt');
   });
 });
+
+describe('review fixes (Codex CHANGES on #130)', () => {
+  it('a NEW Ecowitt station with no keys is refused, not registered as active', async () => {
+    const { result } = await register({ apiKey: '', appKey: '', mac: undefined }, { on: true });
+    expect(result.status).toBe(400);
+    expect(result.body.error).toBe('INVALID_PROVIDER_KEY');
+  });
+
+  it('a metadata-only edit of the owner\'s own verified Ecowitt station still works without keys', async () => {
+    const { result, urls } = await register(
+      { apiKey: '', appKey: '', mac: undefined, name: 'Renamed' },
+      { on: true, stationId: 'pws-x', existing: { owner: OWNER, metadata: { provider: 'ecowitt', mac: MAC, ingestionStatus: 'active' } } },
+    );
+    expect(result.status).toBe(201);
+    expect(result.body.ingestionStatus).toBe('active');
+    expect(urls).toHaveLength(0);
+  });
+
+  it('a stalled device-list answer times out instead of holding the request', async () => {
+    const stalled = jest.fn((_url: string, init?: { signal?: AbortSignal }) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+    })) as unknown as FetchLike;
+    const started = Date.now();
+    const res = await verifyEcowittKey(stalled, 'app', 'api', { timeoutMs: 50 });
+    expect(res.valid).toBe(false);
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it('a device-list body over the cap is refused without parsing', async () => {
+    // A valid device list padded past the cap: only the cap can refuse it.
+    const body = JSON.stringify(deviceList([MAC])) + ' '.repeat(2048);
+    const big = jest.fn(async () => ({
+      ok: true, status: 200,
+      json: async () => JSON.parse(body),
+      text: async () => body,
+    })) as unknown as FetchLike;
+    const res = await verifyEcowittKey(big, 'app', 'api', { maxBytes: 1024 });
+    expect(res.valid).toBe(false);
+  });
+
+  it('devices on later pages are found (bounded pagination)', async () => {
+    const pages = [
+      { code: 0, data: { total: 2, totalPage: 2, pageNum: 1, list: [{ mac: OTHER_MAC, name: 'p1' }] } },
+      { code: 0, data: { total: 2, totalPage: 2, pageNum: 2, list: [{ mac: MAC, name: 'p2' }] } },
+    ];
+    const urls: string[] = [];
+    const paged = jest.fn(async (url: string) => {
+      urls.push(url);
+      const page = Number(new URL(url).searchParams.get('page'));
+      return { ok: true, status: 200, json: async () => pages[page - 1] };
+    }) as unknown as FetchLike;
+    const res = await verifyEcowittKey(paged, 'app', 'api');
+    expect(res.valid).toBe(true);
+    expect(res.devices.map((d) => d.mac)).toEqual([OTHER_MAC, MAC]);
+    expect(urls).toHaveLength(2);
+  });
+
+  it('pagination stops at the page cap even if the provider claims more pages', async () => {
+    let calls = 0;
+    const endless = jest.fn(async () => {
+      calls += 1;
+      return { ok: true, status: 200, json: async () => ({ code: 0, data: { totalPage: 1000, list: [{ mac: MAC }] } }) };
+    }) as unknown as FetchLike;
+    await verifyEcowittKey(endless, 'app', 'api');
+    expect(calls).toBeLessThanOrEqual(5);
+  });
+});

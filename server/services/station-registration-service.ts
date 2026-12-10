@@ -775,6 +775,23 @@ export async function registerStation(
     }
   }
 
+  // A keyless Ecowitt request is only a metadata edit of this owner's own,
+  // already-verified Ecowitt station. A NEW Ecowitt station (or someone else's,
+  // or a pending one) must bring both keys; otherwise it would be marked active
+  // with no credentials and could never be read.
+  if (ecowittEnabled && liveIngestion && provider === 'ecowitt' && !providerApiKey) {
+    let ownVerified = false;
+    if (existingOwner === ownerAddress) {
+      const stored = await pool.query(`SELECT metadata FROM weather_stations WHERE station_id = $1 LIMIT 1`, [stationId]);
+      const storedMeta = stored.rows[0]?.metadata as Record<string, unknown> | undefined;
+      ownVerified = typeof storedMeta?.provider === 'string' && storedMeta.provider.trim().toLowerCase() === 'ecowitt' &&
+        storedMeta.ingestionStatus === 'active' && typeof storedMeta.mac === 'string' && storedMeta.mac.trim() !== '';
+    }
+    if (!ownVerified) {
+      return { status: 400, body: { error: 'INVALID_PROVIDER_KEY', message: 'Enter both your Ecowitt API Key and Application Key' } };
+    }
+  }
+
   let effectiveMac = mac;
   let retainedProvider = 'ambient';
   if (liveIngestion && !effectiveMac && existing.rows.length > 0) {
