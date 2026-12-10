@@ -337,6 +337,13 @@
       "when": 1793200000000,
       "tag": "0047_bond_payout_history",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "5",
+      "when": 1793300000000,
+      "tag": "0048_website_station_device_claims",
+      "breakpoints": true
     }
   ]
 }

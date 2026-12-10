@@ -1,0 +1,338 @@
+/**
+ * Automatic website station registration: the brand ownership check, the
+ * duplicate-device guard, the row handed to the registrar and its HMAC, and the
+ * default-off switches. Made-up wallets, stations and devices; the database
+ * and the registrar service are in-memory fakes keyed on the module's own SQL.
+ */
+import crypto from 'node:crypto';
+import {
+  CLAIM_DEVICE_SQL,
+  DEVICE_CLAIM_SQL,
+  DEVICE_ON_CHAIN_ELSEWHERE_SQL,
+  OWNED_WEBSITE_STATION_SQL,
+  SELECT_AUTO_CANDIDATE_SQL,
+  canonicalDeviceId,
+  deviceHash,
+  readAutoRegistrationStatus,
+  registrarWebSignature,
+  requestAutoRegistration,
+  resolveAutoRegistrationConfig,
+  websiteStationAutoRegistrationEnabled,
+  type AutoRegistrationDeps,
+  type RegistrarResponse,
+} from '../server/services/website-station-auto-registration';
+import type { ProviderCheck, ProviderChecker } from '../server/services/website-station-export';
+import { buildStationOwnershipMessage } from '../shared/mobile-station-messages';
+
+const PKCS8_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
+function wallet(seed: number) {
+  const key = crypto.createPrivateKey({
+    key: Buffer.concat([PKCS8_PREFIX, Buffer.alloc(32, seed)]), format: 'der', type: 'pkcs8',
+  });
+  const spki = crypto.createPublicKey(key).export({ format: 'der', type: 'spki' }) as Buffer;
+  const publicKey = spki.subarray(spki.length - 32).toString('hex');
+  const address = `0x${crypto.createHash('sha3-256').update(Buffer.from(publicKey, 'hex')).digest('hex').slice(0, 40)}`;
+  return { publicKey, address, sign: (m: Buffer) => crypto.sign(null, m, key).toString('hex') };
+}
+
+const CHAIN = { chainId: '888', networkId: 'testnet' };
+const STATION = 'pws-0123456789abcdef';
+const OTHER_STATION = 'pws-fedcba9876543210';
+const SECRET = 's'.repeat(40);
+const SALT = 'salt-0123456789abcdef';
+const IP = '203.0.113.7';
+
+interface Candidate {
+  station_id: string; owner_address: string; owner_pubkey: string; ownership_signature: string;
+  station_owner_address: string; is_active: boolean; latitude: number; longitude: number; mac: string | null;
+  provider: string; encrypted_api_key: string | null; key_iv: string | null; key_tag: string | null;
+  encrypted_app_key: string | null; app_iv: string | null; app_tag: string | null;
+}
+
+function candidate(w: ReturnType<typeof wallet>, stationId = STATION, extra: Partial<Candidate> = {}): Candidate {
+  return {
+    station_id: stationId,
+    owner_address: w.address,
+    owner_pubkey: w.publicKey,
+    ownership_signature: w.sign(buildStationOwnershipMessage({ ...CHAIN, stationId, ownerAddress: w.address })),
+    station_owner_address: w.address,
+    is_active: true,
+    // Made up and off the grid on purpose: only the grid point may leave.
+    latitude: 10 + 1 / 3,
+    longitude: -(20 + 2 / 3),
+    mac: 'AA:BB:CC:DD:EE:01',
+    provider: 'ambient',
+    encrypted_api_key: 'e', key_iv: 'i', key_tag: 't', encrypted_app_key: 'e2', app_iv: 'i2', app_tag: 't2',
+    ...extra,
+  };
+}
+
+function fakeDb(candidates: Candidate[], opts: { onChainElsewhere?: boolean; owned?: string[] } = {}) {
+  const claims = new Map<string, string>();
+  const statements: string[] = [];
+  const pool = {
+    query: async (sql: string, params: unknown[] = []) => {
+      statements.push(sql);
+      if (sql === SELECT_AUTO_CANDIDATE_SQL) {
+        const [id, owner] = params as [string, string];
+        return { rows: candidates.filter((c) => c.station_id === id && c.owner_address === owner) };
+      }
+      if (sql === DEVICE_ON_CHAIN_ELSEWHERE_SQL) return { rows: opts.onChainElsewhere ? [{ '?column?': 1 }] : [] };
+      if (sql === CLAIM_DEVICE_SQL) {
+        const [hash, id] = params as [string, string];
+        if (claims.has(hash)) return { rows: [] };
+        claims.set(hash, id);
+        return { rows: [{ station_id: id }] };
+      }
+      if (sql === DEVICE_CLAIM_SQL) {
+        const [hash] = params as [string];
+        return { rows: claims.has(hash) ? [{ station_id: claims.get(hash) }] : [] };
+      }
+      if (sql === OWNED_WEBSITE_STATION_SQL) {
+        const [id] = params as [string];
+        return { rows: (opts.owned ?? []).includes(id) ? [{ station_id: id }] : [] };
+      }
+      throw new Error(`unexpected SQL: ${sql.slice(0, 60)}`);
+    },
+  };
+  return { pool, claims, statements };
+}
+
+function registrar(answer: RegistrarResponse | ((req: any) => RegistrarResponse)) {
+  const calls: any[] = [];
+  const transport = async (req: any) => {
+    calls.push(req);
+    return typeof answer === 'function' ? answer(req) : answer;
+  };
+  return { transport, calls };
+}
+
+const HELD: RegistrarResponse = {
+  status: 202,
+  retryAfter: null,
+  body: { ok: true, data: { stationId: STATION, status: 'held', releaseAt: '2026-12-11T00:00:00.000Z' } },
+};
+
+function deps(
+  pool: AutoRegistrationDeps['pool'],
+  transport: AutoRegistrationDeps['transport'],
+  check: ProviderCheck | (() => Promise<ProviderCheck>) = { kind: 'fresh', ageMinutes: 5 },
+): AutoRegistrationDeps & { checks: () => number } {
+  let n = 0;
+  const checker: ProviderChecker = async () => {
+    n += 1;
+    return typeof check === 'function' ? check() : check;
+  };
+  return {
+    pool,
+    transport,
+    verifiers: new Map([['ambient', checker]]),
+    config: { chain: CHAIN, registrarUrl: new URL('http://registrar.internal:8095'), sharedSecret: SECRET, deviceSalt: SALT },
+    checks: () => n,
+  };
+}
+
+describe('switches and configuration', () => {
+  const on = {
+    WEBSITE_STATION_AUTO_REGISTRATION_ENABLED: 'true',
+    WEBSITE_STATION_CHAIN_REGISTRATION_ENABLED: 'true',
+    STATION_REGISTRAR_URL: 'http://registrar.internal:8095',
+    STATION_REGISTRAR_WEB_SHARED_SECRET: SECRET,
+    WEBSITE_STATION_DEVICE_HASH_SALT: SALT,
+  };
+
+  it('is off by default and needs the chain registration switch too', () => {
+    expect(websiteStationAutoRegistrationEnabled({})).toBe(false);
+    expect(websiteStationAutoRegistrationEnabled({ WEBSITE_STATION_AUTO_REGISTRATION_ENABLED: 'true' })).toBe(false);
+    expect(websiteStationAutoRegistrationEnabled(on)).toBe(true);
+  });
+
+  it('stays shut without a chain, a long secret, a salt or a plain URL', () => {
+    expect(resolveAutoRegistrationConfig(CHAIN, on)).not.toBeNull();
+    expect(resolveAutoRegistrationConfig(null, on)).toBeNull();
+    expect(resolveAutoRegistrationConfig(CHAIN, { ...on, STATION_REGISTRAR_WEB_SHARED_SECRET: 'short' })).toBeNull();
+    expect(resolveAutoRegistrationConfig(CHAIN, { ...on, WEBSITE_STATION_DEVICE_HASH_SALT: '' })).toBeNull();
+    expect(resolveAutoRegistrationConfig(CHAIN, { ...on, STATION_REGISTRAR_URL: 'ftp://x' })).toBeNull();
+    expect(resolveAutoRegistrationConfig(CHAIN, { ...on, STATION_REGISTRAR_URL: 'http://u:p@x' })).toBeNull();
+    expect(resolveAutoRegistrationConfig(CHAIN, { ...on, WEBSITE_STATION_AUTO_REGISTRATION_ENABLED: 'false' })).toBeNull();
+  });
+});
+
+describe('requestAutoRegistration', () => {
+  it('checks the brand, claims the device and hands the registrar the grid row with an HMAC', async () => {
+    const w = wallet(1);
+    const db = fakeDb([candidate(w)]);
+    const reg = registrar(HELD);
+    const d = deps(db.pool, reg.transport);
+    const result = await requestAutoRegistration(d, w.address.toUpperCase().replace('0X', '0x'), STATION, `::ffff:${IP}`);
+    expect(result.status).toBe(202);
+    expect(result.body).toEqual({
+      success: true,
+      autoRegistration: { stationId: STATION, status: 'held', releaseAt: '2026-12-11T00:00:00.000Z' },
+    });
+    expect(d.checks()).toBe(1);
+    expect(reg.calls).toHaveLength(1);
+    const call = reg.calls[0];
+    expect(call.method).toBe('POST');
+    expect(call.url.toString()).toBe('http://registrar.internal:8095/station-registrar/web-requests');
+    expect(call.headers['x-forwarded-for']).toBe(IP);
+    expect(call.headers['x-registrar-web-signature']).toBe(registrarWebSignature(SECRET, call.body));
+    const sent = JSON.parse(call.body);
+    expect(Object.keys(sent)).toEqual(['row', 'device_hash']);
+    expect(sent.device_hash).toBe(deviceHash(SALT, 'ambient', 'aabbccddee01'));
+    expect(sent.row).toEqual({
+      station_id: STATION,
+      owner_address: w.address,
+      owner_pubkey: w.publicKey,
+      owner_signature: candidate(w).ownership_signature,
+      latitude: 10.3,
+      longitude: -20.7,
+      hardware_model: 'personal-weather-station',
+      provenance_class: 'real',
+      data_quality_tier: 'unverified',
+    });
+    // No device id, credential or fine coordinate leaves the backend.
+    expect(call.body).not.toMatch(/aa:?bb|AABB|10\.333|20\.666|"e2"/i);
+    expect(db.claims.get(sent.device_hash)).toBe(STATION);
+  });
+
+  it('refuses when the brand does not list the device, it is not reporting, or the brand is down', async () => {
+    const w = wallet(2);
+    const cases: Array<[ProviderCheck, number, string]> = [
+      [{ kind: 'no_device' }, 409, 'DEVICE_NOT_ON_ACCOUNT'],
+      [{ kind: 'stale' }, 409, 'NOT_REPORTING'],
+      [{ kind: 'unreachable' }, 503, 'PROVIDER_UNREACHABLE'],
+    ];
+    for (const [check, status, code] of cases) {
+      const db = fakeDb([candidate(w)]);
+      const reg = registrar(HELD);
+      const result = await requestAutoRegistration(deps(db.pool, reg.transport, check), w.address, STATION, IP);
+      expect([result.status, (result.body as any).error.code]).toEqual([status, code]);
+      expect(reg.calls).toHaveLength(0);
+      expect(db.claims.size).toBe(0);
+    }
+    // A checker that throws is a brand that could not be read.
+    const db = fakeDb([candidate(w)]);
+    const reg = registrar(HELD);
+    const thrown = await requestAutoRegistration(
+      deps(db.pool, reg.transport, () => Promise.reject(new Error('boom'))), w.address, STATION, IP);
+    expect((thrown.body as any).error.code).toBe('PROVIDER_UNREACHABLE');
+  });
+
+  it('keeps an unsupported brand and incomplete credentials on the manual batch', async () => {
+    const w = wallet(3);
+    for (const [extra, code] of [
+      [{ provider: 'ecowitt' }, 'PROVIDER_NOT_SUPPORTED'],
+      [{ mac: null }, 'CREDENTIALS_INCOMPLETE'],
+      [{ encrypted_app_key: null }, 'CREDENTIALS_INCOMPLETE'],
+    ] as Array<[Partial<Candidate>, string]>) {
+      const db = fakeDb([candidate(w, STATION, extra)]);
+      const reg = registrar(HELD);
+      const result = await requestAutoRegistration(deps(db.pool, reg.transport), w.address, STATION, IP);
+      expect((result.body as any).error.code).toBe(code);
+      expect(reg.calls).toHaveLength(0);
+    }
+  });
+
+  it('the same device can never be registered for a second station', async () => {
+    const w = wallet(4);
+    const other = wallet(5);
+    const db = fakeDb([candidate(w), candidate(other, OTHER_STATION, { mac: 'aa-bb-cc-dd-ee-01' })]);
+    const reg = registrar((req) => ({
+      ...HELD,
+      body: { ok: true, data: { ...(HELD.body as any).data, stationId: JSON.parse(req.body).row.station_id } },
+    }));
+    expect((await requestAutoRegistration(deps(db.pool, reg.transport), w.address, STATION, IP)).status).toBe(202);
+    // The same MAC written another way, under another wallet and station.
+    const second = await requestAutoRegistration(deps(db.pool, reg.transport), other.address, OTHER_STATION, IP);
+    expect([second.status, (second.body as any).error.code]).toEqual([409, 'DUPLICATE_DEVICE']);
+    expect(reg.calls).toHaveLength(1);
+    // The first station may ask again (its own claim).
+    expect((await requestAutoRegistration(deps(db.pool, reg.transport), w.address, STATION, IP)).status).toBe(202);
+  });
+
+  it('refuses a device already on chain under another station (the manual batch included)', async () => {
+    const w = wallet(6);
+    const db = fakeDb([candidate(w)], { onChainElsewhere: true });
+    const reg = registrar(HELD);
+    const result = await requestAutoRegistration(deps(db.pool, reg.transport), w.address, STATION, IP);
+    expect((result.body as any).error.code).toBe('DUPLICATE_DEVICE');
+    expect(db.claims.size).toBe(0);
+    expect(reg.calls).toHaveLength(0);
+  });
+
+  it('refuses a caller who is not the owner, a named or phone id, and an unknown address', async () => {
+    const w = wallet(7);
+    const thief = wallet(8);
+    const db = fakeDb([candidate(w)]);
+    const reg = registrar(HELD);
+    const d = deps(db.pool, reg.transport);
+    expect((await requestAutoRegistration(d, thief.address, STATION, IP)).status).toBe(409);
+    expect((await requestAutoRegistration(d, w.address, 'my-backyard', IP)).status).toBe(409);
+    expect((await requestAutoRegistration(d, w.address, 'mob-0123456789abcdef0123456789abcdef', IP)).status).toBe(409);
+    expect((await requestAutoRegistration(d, w.address, STATION, 'not-an-ip')).status).toBe(400);
+    expect((await requestAutoRegistration(d, 'nobody', STATION, IP)).status).toBe(401);
+    expect(reg.calls).toHaveLength(0);
+    expect(d.checks()).toBe(0);
+  });
+
+  it('refuses a stored proof that is not the caller key or does not verify', async () => {
+    const w = wallet(9);
+    const other = wallet(10);
+    // Proof by another key stored against this owner: refused before any brand read.
+    const db = fakeDb([candidate(w, STATION, { owner_pubkey: other.publicKey })]);
+    const reg = registrar(HELD);
+    const d = deps(db.pool, reg.transport);
+    expect((await requestAutoRegistration(d, w.address, STATION, IP)).status).toBe(409);
+    expect(d.checks()).toBe(0);
+    // A signature over another station id: the export builder refuses it, nothing is sent.
+    const bad = fakeDb([candidate(w, STATION, { ownership_signature: candidate(w, OTHER_STATION).ownership_signature })]);
+    const reg2 = registrar(HELD);
+    expect((await requestAutoRegistration(deps(bad.pool, reg2.transport), w.address, STATION, IP)).status).toBe(409);
+    expect(reg2.calls).toHaveLength(0);
+  });
+
+  it('relays only known registrar codes, with fixed wording', async () => {
+    const w = wallet(11);
+    const cases: Array<[RegistrarResponse, number, string]> = [
+      [{ status: 429, retryAfter: '3600', body: { error: { code: 'DAILY_PER_OWNER', message: 'raw upstream' } } }, 429, 'DAILY_PER_OWNER'],
+      [{ status: 503, retryAfter: null, body: { error: { code: 'REGISTRAR_WEB_NOT_ACTIVE' } } }, 503, 'REGISTRAR_WEB_NOT_ACTIVE'],
+      [{ status: 409, retryAfter: null, body: { error: { code: 'SOMETHING_NEW' } } }, 409, 'REGISTRAR_UNAVAILABLE'],
+      [{ status: 500, retryAfter: null, body: null }, 503, 'REGISTRAR_UNAVAILABLE'],
+      [{ status: 202, retryAfter: null, body: { data: { stationId: OTHER_STATION, status: 'held' } } }, 503, 'REGISTRAR_UNAVAILABLE'],
+    ];
+    for (const [answer, status, code] of cases) {
+      const db = fakeDb([candidate(w)]);
+      const result = await requestAutoRegistration(deps(db.pool, registrar(answer).transport), w.address, STATION, IP);
+      expect([result.status, (result.body as any).error.code]).toEqual([status, code]);
+      expect(JSON.stringify(result.body)).not.toContain('raw upstream');
+    }
+    const db = fakeDb([candidate(w)]);
+    const limited = await requestAutoRegistration(deps(db.pool, registrar(cases[0][0]).transport), w.address, STATION, IP);
+    expect((limited.body as any).error.retryAfterSeconds).toBe(3600);
+  });
+});
+
+describe('readAutoRegistrationStatus', () => {
+  it('answers the owner only, from the registrar', async () => {
+    const w = wallet(12);
+    const db = fakeDb([], { owned: [STATION] });
+    const reg = registrar({ status: 200, retryAfter: null, body: { ok: true, data: { stationId: STATION, status: 'registered', transactionId: 'a'.repeat(64) } } });
+    const ok = await readAutoRegistrationStatus(deps(db.pool, reg.transport), w.address, STATION);
+    expect(ok).toEqual({ status: 200, body: { success: true, autoRegistration: { stationId: STATION, status: 'registered', transactionId: 'a'.repeat(64) } } });
+    expect(reg.calls[0].url.toString()).toBe(`http://registrar.internal:8095/station-registrar/requests/${STATION}`);
+    const notMine = await readAutoRegistrationStatus(deps(fakeDb([]).pool, reg.transport), w.address, STATION);
+    expect(notMine.status).toBe(404);
+    expect(reg.calls).toHaveLength(1);
+  });
+});
+
+describe('helpers', () => {
+  it('canonical device ids and hashes', () => {
+    expect(canonicalDeviceId('AA:BB-cc.dd ee01')).toBe('aabbccddee01');
+    expect(canonicalDeviceId(null)).toBe('');
+    expect(deviceHash(SALT, 'ambient', 'aabbccddee01')).toMatch(/^[0-9a-f]{64}$/);
+    expect(deviceHash(SALT, 'ambient', 'aabbccddee01')).not.toBe(deviceHash(SALT, 'ecowitt', 'aabbccddee01'));
+    expect(deviceHash(SALT, 'ambient', 'aabbccddee01')).not.toBe(deviceHash('other-salt-0123456', 'ambient', 'aabbccddee01'));
+  });
+});

@@ -611,6 +611,12 @@ router.post(
       }
       const result = await service.submitOwnershipProof(pool, ownerAddress, stationId, req.body, chain);
       const body = result.status < 400 ? { success: true, ...result.body } : result.body;
+      // Automatic registration (off by default): with the proof stored, ask the
+      // registrar once. Its answer rides along; the proof answer never depends on it.
+      if (result.status < 400 && body.chainRegistration?.state === 'waiting') {
+        const auto = await tryAutoRegistration(pool, chain, ownerAddress, body.chainRegistration.stationId, req.ip);
+        if (auto) body.autoRegistration = auto.body.autoRegistration ?? { error: auto.body.error };
+      }
       return res.status(result.status).json(body);
     } catch (error) {
       logger.error('Error storing station ownership proof');
@@ -619,6 +625,117 @@ router.post(
         .json(createApiError('SERVICE_UNAVAILABLE', 'Station registration temporarily unavailable'));
     }
   }
+);
+
+// Automatic website station registration (off unless
+// WEBSITE_STATION_AUTO_REGISTRATION_ENABLED=true; needs migration 0048 and the
+// station registrar service). The owner's brand account proves the device is
+// theirs; the registrar holds, limits and signs. The manual batch is unchanged.
+let _autoRegistrationService = null;
+let _ownershipVerifiers = null;
+async function getAutoRegistrationService() {
+  if (!_autoRegistrationService) {
+    _autoRegistrationService = await import('../services/website-station-auto-registration.js');
+  }
+  return _autoRegistrationService;
+}
+
+async function autoRegistrationDeps(pool, chain) {
+  const service = await getAutoRegistrationService();
+  const config = service.resolveAutoRegistrationConfig(chain);
+  if (!config) return null;
+  let encryptionKey;
+  try {
+    encryptionKey = getEncryptionKey();
+  } catch {
+    return null;
+  }
+  // One verifier set per process, so each brand's request pacing holds across requests.
+  if (!_ownershipVerifiers) {
+    const { defaultOwnershipVerifiers } = await import('../services/station-ownership-verifiers.js');
+    _ownershipVerifiers = defaultOwnershipVerifiers({
+      encryptionKey,
+      minIntervalMs: process.env.WEBSITE_STATION_PROVIDER_MIN_INTERVAL_MS,
+    });
+  }
+  return {
+    service,
+    deps: { pool, config, verifiers: _ownershipVerifiers, transport: service.fetchRegistrarTransport() },
+  };
+}
+
+/** null when the automatic path is off; otherwise the service result. Never throws. */
+async function tryAutoRegistration(pool, chain, ownerAddress, stationId, ip) {
+  try {
+    const ready = await autoRegistrationDeps(pool, chain);
+    if (!ready) return null;
+    return await ready.service.requestAutoRegistration(ready.deps, ownerAddress, stationId, ip);
+  } catch {
+    logger.warn('Automatic station registration unavailable');
+    return { status: 503, body: { error: { code: 'REGISTRAR_UNAVAILABLE' } } };
+  }
+}
+
+async function requireAutoRegistration(req, res, next) {
+  try {
+    const service = await getAutoRegistrationService();
+    if (!service.websiteStationAutoRegistrationEnabled()) {
+      return res.status(404).json(createApiError('NOT_FOUND', 'Not found'));
+    }
+    return next();
+  } catch {
+    return res.status(404).json(createApiError('NOT_FOUND', 'Not found'));
+  }
+}
+
+async function autoRegistrationRoute(req, res, run) {
+  try {
+    const chainService = await getChainRegistrationService();
+    const chain = chainService.resolveWebsiteStationChain();
+    const ownerAddress = req.user?.address;
+    if (!ownerAddress || ownerAddress === 'unknown') {
+      return res.status(401).json(createApiError('UNAUTHORIZED', 'Wallet address required'));
+    }
+    const stationId = String(req.params.stationId || '');
+    if (!/^pws-[0-9a-f]{16}$/.test(stationId)) {
+      return res.status(404).json(createApiError('NOT_FOUND', 'Station not found'));
+    }
+    const pool = await getPool();
+    const ready = await autoRegistrationDeps(pool, chain);
+    if (!ready) {
+      return res
+        .status(503)
+        .json(createApiError('AUTO_REGISTRATION_OFF', 'Automatic registration is not configured on this server'));
+    }
+    const result = await run(ready, ownerAddress, stationId, pool);
+    return res.status(result.status).json(result.body);
+  } catch {
+    logger.error('Error in automatic station registration');
+    return res
+      .status(503)
+      .json(createApiError('SERVICE_UNAVAILABLE', 'Automatic registration temporarily unavailable'));
+  }
+}
+
+router.post(
+  '/stations/:stationId/chain-registration/auto',
+  weatherPostLimiter,
+  requireAutoRegistration,
+  authenticateWeatherRequest,
+  (req, res) =>
+    autoRegistrationRoute(req, res, (ready, ownerAddress, stationId) =>
+      ready.service.requestAutoRegistration(ready.deps, ownerAddress, stationId, req.ip)
+    )
+);
+
+router.get(
+  '/stations/:stationId/chain-registration/auto',
+  requireAutoRegistration,
+  authenticateWeatherRequest,
+  (req, res) =>
+    autoRegistrationRoute(req, res, (ready, ownerAddress, stationId) =>
+      ready.service.readAutoRegistrationStatus(ready.deps, ownerAddress, stationId)
+    )
 );
 
 // "My stations" (owner decision 2026-11-10): the stations the signed-in wallet
