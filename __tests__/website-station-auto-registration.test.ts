@@ -6,8 +6,9 @@
  */
 import crypto from 'node:crypto';
 import {
+  ACCEPT_CLAIM_SQL,
   CLAIM_DEVICE_SQL,
-  DEVICE_CLAIM_SQL,
+  RELEASE_CLAIM_SQL,
   DEVICE_ON_CHAIN_ELSEWHERE_SQL,
   OWNED_WEBSITE_STATION_SQL,
   SELECT_AUTO_CANDIDATE_SQL,
@@ -68,7 +69,8 @@ function candidate(w: ReturnType<typeof wallet>, stationId = STATION, extra: Par
 }
 
 function fakeDb(candidates: Candidate[], opts: { onChainElsewhere?: boolean; owned?: string[] } = {}) {
-  const claims = new Map<string, string>();
+  // device hash -> claim. `stale` stands for "older than its TTL" (the SQL owns the clock).
+  const claims = new Map<string, { station: string; status: 'pending' | 'accepted'; stale?: boolean }>();
   const statements: string[] = [];
   const pool = {
     query: async (sql: string, params: unknown[] = []) => {
@@ -80,13 +82,24 @@ function fakeDb(candidates: Candidate[], opts: { onChainElsewhere?: boolean; own
       if (sql === DEVICE_ON_CHAIN_ELSEWHERE_SQL) return { rows: opts.onChainElsewhere ? [{ '?column?': 1 }] : [] };
       if (sql === CLAIM_DEVICE_SQL) {
         const [hash, id] = params as [string, string];
-        if (claims.has(hash)) return { rows: [] };
-        claims.set(hash, id);
+        const current = claims.get(hash);
+        if (!current) claims.set(hash, { station: id, status: 'pending' });
+        else if (current.station === id) { /* its own claim, status kept */ }
+        else if (current.stale) claims.set(hash, { station: id, status: 'pending' });
+        else return { rows: [] };
         return { rows: [{ station_id: id }] };
       }
-      if (sql === DEVICE_CLAIM_SQL) {
-        const [hash] = params as [string];
-        return { rows: claims.has(hash) ? [{ station_id: claims.get(hash) }] : [] };
+      if (sql === ACCEPT_CLAIM_SQL) {
+        const [hash, id] = params as [string, string];
+        const current = claims.get(hash);
+        if (current && current.station === id) claims.set(hash, { station: id, status: 'accepted' });
+        return { rows: [] };
+      }
+      if (sql === RELEASE_CLAIM_SQL) {
+        const [hash, id] = params as [string, string];
+        const current = claims.get(hash);
+        if (current && current.station === id && current.status === 'pending') claims.delete(hash);
+        return { rows: [] };
       }
       if (sql === OWNED_WEBSITE_STATION_SQL) {
         const [id] = params as [string];
@@ -193,7 +206,7 @@ describe('requestAutoRegistration', () => {
     });
     // No device id, credential or fine coordinate leaves the backend.
     expect(call.body).not.toMatch(/aa:?bb|AABB|10\.333|20\.666|"e2"/i);
-    expect(db.claims.get(sent.device_hash)).toBe(STATION);
+    expect(db.claims.get(sent.device_hash)).toEqual({ station: STATION, status: 'accepted' });
   });
 
   it('refuses when the brand does not list the device, it is not reporting, or the brand is down', async () => {
@@ -249,6 +262,53 @@ describe('requestAutoRegistration', () => {
     expect(reg.calls).toHaveLength(1);
     // The first station may ask again (its own claim).
     expect((await requestAutoRegistration(deps(db.pool, reg.transport), w.address, STATION, IP)).status).toBe(202);
+  });
+
+  it('a refused or unreachable request releases its claim, so the device is free again', async () => {
+    const w = wallet(13);
+    const other = wallet(14);
+    const answers: Array<RegistrarResponse | 'throw'> = [
+      { status: 429, retryAfter: '60', body: { error: { code: 'DAILY_TOTAL' } } },
+      { status: 503, retryAfter: null, body: { error: { code: 'REGISTRAR_WEB_NOT_ACTIVE' } } },
+      { status: 422, retryAfter: null, body: { error: { code: 'REGISTRATION_REFUSED' } } },
+      'throw',
+    ];
+    for (const answer of answers) {
+      const db = fakeDb([candidate(w), candidate(other, OTHER_STATION, { mac: 'aa-bb-cc-dd-ee-01' })]);
+      const failing = async () => {
+        if (answer === 'throw') throw new Error('connection refused');
+        return answer;
+      };
+      const first = await requestAutoRegistration(deps(db.pool, failing), w.address, STATION, IP);
+      expect(first.status).not.toBe(202);
+      expect(db.claims.size).toBe(0);
+      // The same device under another station now goes through.
+      const reg = registrar((req) => ({
+        ...HELD,
+        body: { ok: true, data: { ...(HELD.body as any).data, stationId: JSON.parse(req.body).row.station_id } },
+      }));
+      expect((await requestAutoRegistration(deps(db.pool, reg.transport), other.address, OTHER_STATION, IP)).status).toBe(202);
+    }
+  });
+
+  it('keeps the claim when the registrar already has the request, and expired claims can be taken over', async () => {
+    const w = wallet(15);
+    const other = wallet(16);
+    const db = fakeDb([candidate(w), candidate(other, OTHER_STATION, { mac: 'aa-bb-cc-dd-ee-01' })]);
+    const already = registrar({ status: 409, retryAfter: null, body: { error: { code: 'ALREADY_REQUESTED' } } });
+    expect((await requestAutoRegistration(deps(db.pool, already.transport), w.address, STATION, IP)).status).toBe(409);
+    const [hash] = [...db.claims.keys()];
+    expect(db.claims.get(hash)).toEqual({ station: STATION, status: 'accepted' });
+    const reg = registrar((req) => ({
+      ...HELD,
+      body: { ok: true, data: { ...(HELD.body as any).data, stationId: JSON.parse(req.body).row.station_id } },
+    }));
+    expect(((await requestAutoRegistration(deps(db.pool, reg.transport), other.address, OTHER_STATION, IP)).body as any)
+      .error.code).toBe('DUPLICATE_DEVICE');
+    // Once the claim has expired (the SQL decides when), the other station may take it.
+    db.claims.get(hash)!.stale = true;
+    expect((await requestAutoRegistration(deps(db.pool, reg.transport), other.address, OTHER_STATION, IP)).status).toBe(202);
+    expect(db.claims.get(hash)).toEqual({ station: OTHER_STATION, status: 'accepted' });
   });
 
   it('refuses a device already on chain under another station (the manual batch included)', async () => {

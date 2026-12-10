@@ -22,9 +22,14 @@
  *     last 24 h. That read is brand-specific: each brand implements a
  *     `ProviderChecker` and registers it under its provider name, so this file
  *     never names a brand API.
- *  3. The device (provider + canonical device id) has never been claimed by
- *     another station here, and no other station with the same device is on
- *     chain. Claims are kept for good: deleting a station never frees its
+ *  3. The device (provider + canonical device id) is not claimed by another
+ *     station here, and no other station with the same device is on chain.
+ *     A claim is `pending` while the registrar is asked and is released if it
+ *     refuses or cannot be reached; it becomes `accepted` once the registrar
+ *     holds the request. A pending claim left by a crash expires after
+ *     CLAIM_PENDING_TTL; an accepted claim whose station still exists but never
+ *     reached the chain expires after CLAIM_ACCEPTED_TTL. An accepted claim of
+ *     a DELETED station never expires, so deleting a station does not free its
  *     device for a second automatic registration.
  *
  * No personal data leaves the backend: the registrar gets the nine public row
@@ -139,14 +144,44 @@ export const SELECT_AUTO_CANDIDATE_SQL = `SELECT r.station_id, r.owner_address, 
         AND r.station_id ~ '^pws-[0-9a-f]{16}$'
       LIMIT 1`;
 
-/** Claim a device for a station. Returns the row only when THIS call claimed it. */
-export const CLAIM_DEVICE_SQL = `INSERT INTO website_station_device_claims (device_hash, station_id, provider)
-     VALUES ($1, $2, $3)
-     ON CONFLICT (device_hash) DO NOTHING
+/** A pending claim older than this was left by a request that never finished. */
+export const CLAIM_PENDING_TTL = '1 hour';
+/** An accepted claim whose station is not on chain this long after the hold has failed. */
+export const CLAIM_ACCEPTED_TTL = '7 days';
+
+/**
+ * Claim a device for a station, as `pending`. Returns a row only when this
+ * station now holds the claim: a new device, its own claim again (an accepted
+ * one stays accepted), or another station's claim that has expired (see the
+ * module comment). Otherwise no row: the device belongs to another station.
+ * $1 device hash, $2 station, $3 provider.
+ */
+export const CLAIM_DEVICE_SQL = `INSERT INTO website_station_device_claims AS c (device_hash, station_id, provider, status)
+     VALUES ($1, $2, $3, 'pending')
+     ON CONFLICT (device_hash) DO UPDATE
+       SET station_id = EXCLUDED.station_id,
+           provider = EXCLUDED.provider,
+           status = CASE WHEN c.station_id = EXCLUDED.station_id THEN c.status ELSE 'pending' END,
+           updated_at = CASE WHEN c.station_id = EXCLUDED.station_id THEN c.updated_at ELSE now() END
+     WHERE c.station_id = EXCLUDED.station_id
+        OR (c.status = 'pending' AND c.updated_at < now() - interval '${CLAIM_PENDING_TTL}')
+        OR (c.status = 'accepted' AND c.updated_at < now() - interval '${CLAIM_ACCEPTED_TTL}'
+            AND EXISTS (SELECT 1 FROM weather_stations w WHERE w.station_id = c.station_id)
+            AND NOT EXISTS (SELECT 1 FROM website_station_chain_registrations r
+                             WHERE r.station_id = c.station_id AND r.status = 'on_chain'))
      RETURNING station_id`;
 
-/** The station a device is already claimed for, if any. */
-export const DEVICE_CLAIM_SQL = `SELECT station_id FROM website_station_device_claims WHERE device_hash = $1 LIMIT 1`;
+/** The registrar holds the request: the claim stays. */
+export const ACCEPT_CLAIM_SQL = `UPDATE website_station_device_claims
+        SET status = 'accepted', updated_at = now()
+      WHERE device_hash = $1 AND station_id = $2`;
+
+/** The registrar refused or could not be reached: free the device again (a pending claim only). */
+export const RELEASE_CLAIM_SQL = `DELETE FROM website_station_device_claims
+      WHERE device_hash = $1 AND station_id = $2 AND status = 'pending'`;
+
+/** Registrar answers that mean the request already exists there: the claim stays. */
+const KEEP_CLAIM_CODES = new Set(['ALREADY_REQUESTED', 'STATION_ALREADY_REGISTERED']);
 
 /**
  * Another station (however it was registered, the manual batch included) with
@@ -362,10 +397,11 @@ export async function requestAutoRegistration(
   const elsewhere = await deps.pool.query(DEVICE_ON_CHAIN_ELSEWHERE_SQL, [stationId, row.provider, device]);
   if ((elsewhere.rows ?? []).length > 0) return fail(409, 'DUPLICATE_DEVICE');
   const claimed = await deps.pool.query(CLAIM_DEVICE_SQL, [hash, stationId, row.provider]);
-  if ((claimed.rows ?? []).length !== 1) {
-    const holder = await deps.pool.query(DEVICE_CLAIM_SQL, [hash]);
-    if (holder.rows?.[0]?.station_id !== stationId) return fail(409, 'DUPLICATE_DEVICE');
-  }
+  if ((claimed.rows ?? []).length !== 1) return fail(409, 'DUPLICATE_DEVICE');
+  const release = async () => {
+    // Best effort: a release that fails leaves a pending claim, which expires.
+    await deps.pool.query(RELEASE_CLAIM_SQL, [hash, stationId]).catch(() => undefined);
+  };
 
   // The row: the export's own builder, so the grid and every field rule are the batch's.
   const { artifact } = buildWebsiteExportArtifact([row], {
@@ -374,7 +410,10 @@ export async function requestAutoRegistration(
     batchId: 'auto',
   });
   const s = artifact.stations[0];
-  if (!s) return fail(409, 'NOT_READY');
+  if (!s) {
+    await release();
+    return fail(409, 'NOT_READY');
+  }
   const body = registrarWebBody({
     station_id: s.station_id,
     owner_address: s.owner_address,
@@ -400,11 +439,23 @@ export async function requestAutoRegistration(
       body,
     });
   } catch {
+    await release();
     return fail(503, 'REGISTRAR_UNAVAILABLE');
   }
-  if (response.status !== 202) return relay(response);
+  if (response.status !== 202) {
+    const result = relay(response);
+    const code = (result.body as { error?: { code?: string } }).error?.code ?? '';
+    if (KEEP_CLAIM_CODES.has(code)) await deps.pool.query(ACCEPT_CLAIM_SQL, [hash, stationId]);
+    else await release();
+    return result;
+  }
   const data = statusOf((response.body as { data?: unknown } | null)?.data, stationId);
-  if (!data || data.status !== 'held') return fail(503, 'REGISTRAR_UNAVAILABLE');
+  if (!data || data.status !== 'held') {
+    // An unreadable acceptance: the registrar may hold it. Keep the claim
+    // pending; it expires if nothing comes of it.
+    return fail(503, 'REGISTRAR_UNAVAILABLE');
+  }
+  await deps.pool.query(ACCEPT_CLAIM_SQL, [hash, stationId]);
   return { status: 202, body: { success: true, autoRegistration: data } };
 }
 

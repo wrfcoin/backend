@@ -16,6 +16,7 @@ import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { buildStationOwnershipMessage } from '../shared/mobile-station-messages';
 import { submitOwnershipProof } from '../server/services/website-station-chain-registration';
 import {
+  ACCEPT_CLAIM_SQL,
   CLAIM_DEVICE_SQL,
   requestAutoRegistration,
   type RegistrarResponse,
@@ -119,9 +120,64 @@ d('automatic website station registration against real Postgres', () => {
     await expect(pool.query(CLAIM_DEVICE_SQL, ['not-hex', neutralId(), 'ambient'])).rejects.toThrow(/device_hash/);
     await expect(pool.query(CLAIM_DEVICE_SQL, ['a'.repeat(64), 'my-backyard', 'ambient'])).rejects.toThrow(/station_id/);
     await expect(pool.query(CLAIM_DEVICE_SQL, ['b'.repeat(64), neutralId(), 'Ambient Weather'])).rejects.toThrow(/provider/);
+    await expect(pool.query(
+      `INSERT INTO website_station_device_claims (device_hash, station_id, provider, status) VALUES ($1, $2, 'ambient', 'done')`,
+      ['e'.repeat(64), neutralId()])).rejects.toThrow(/status/);
     const id = neutralId();
     expect((await pool.query(CLAIM_DEVICE_SQL, ['c'.repeat(64), id, 'ambient'])).rows).toEqual([{ station_id: id }]);
     expect((await pool.query(CLAIM_DEVICE_SQL, ['c'.repeat(64), neutralId(), 'ambient'])).rows).toEqual([]);
+    // Its own claim again: still its own.
+    expect((await pool.query(CLAIM_DEVICE_SQL, ['c'.repeat(64), id, 'ambient'])).rows).toEqual([{ station_id: id }]);
+  });
+
+  const age = (hash: string, interval: string) =>
+    pool.query(`UPDATE website_station_device_claims SET updated_at = now() - $2::interval WHERE device_hash = $1`, [hash, interval]);
+  const claim = (hash: string, id: string) => pool.query(CLAIM_DEVICE_SQL, [hash, id, 'ambient']).then((r) => r.rows);
+
+  it('a pending claim expires after an hour; an accepted one only while its station exists and is not on chain', async () => {
+    const w = wallet();
+    // Pending: fresh holds, an hour old can be taken over.
+    const p = crypto.randomBytes(32).toString('hex');
+    const a = await station(w, 'AA:00:00:00:00:01');
+    const b = await station(w, 'AA:00:00:00:00:02');
+    expect(await claim(p, a)).toEqual([{ station_id: a }]);
+    expect(await claim(p, b)).toEqual([]);
+    await age(p, '61 minutes');
+    expect(await claim(p, b)).toEqual([{ station_id: b }]);
+
+    // Accepted: holds for 7 days, then frees only while the station exists and is not on chain.
+    const q = crypto.randomBytes(32).toString('hex');
+    expect(await claim(q, a)).toEqual([{ station_id: a }]);
+    await pool.query(ACCEPT_CLAIM_SQL, [q, a]);
+    await age(q, '2 hours');
+    expect(await claim(q, b)).toEqual([]);
+    await age(q, '8 days');
+    await pool.query(`UPDATE website_station_chain_registrations SET status = 'on_chain' WHERE station_id = $1`, [a]);
+    expect(await claim(q, b)).toEqual([], 'on chain: never');
+    await pool.query(`UPDATE website_station_chain_registrations SET status = 'db_only' WHERE station_id = $1`, [a]);
+    expect(await claim(q, b)).toEqual([{ station_id: b }]);
+    // Taken over: pending again for the new station.
+    expect((await pool.query('SELECT status FROM website_station_device_claims WHERE device_hash = $1', [q])).rows)
+      .toEqual([{ status: 'pending' }]);
+
+    // An accepted claim of a DELETED station never expires.
+    const r = crypto.randomBytes(32).toString('hex');
+    const c = await station(w, 'AA:00:00:00:00:03');
+    expect(await claim(r, c)).toEqual([{ station_id: c }]);
+    await pool.query(ACCEPT_CLAIM_SQL, [r, c]);
+    await pool.query('DELETE FROM weather_stations WHERE station_id = $1', [c]);
+    await age(r, '30 days');
+    expect(await claim(r, b)).toEqual([]);
+  });
+
+  it('a registrar refusal releases the claim in the real table', async () => {
+    const w = wallet();
+    const id = await station(w, 'AA:BB:CC:00:00:09');
+    const refusing = async (): Promise<RegistrarResponse> =>
+      ({ status: 429, retryAfter: null, body: { error: { code: 'DAILY_TOTAL' } } });
+    const result = await requestAutoRegistration({ ...deps(), transport: refusing }, w.address, id, IP);
+    expect((result.body as any).error.code).toBe('DAILY_TOTAL');
+    expect((await pool.query('SELECT 1 FROM website_station_device_claims WHERE station_id = $1', [id])).rows).toEqual([]);
   });
 
   it('a waiting station is sent once; the same device under another station is refused', async () => {
