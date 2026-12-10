@@ -344,7 +344,13 @@ router.post('/stations', weatherPostLimiter, authenticateWeatherRequest, async (
         ownerAddress,
         { pool: client, fetchFn: defaultFetch, encryptionKey },
         (bytes) => crypto.randomBytes(bytes).toString('hex'),
-        { isAdminOverride, maxStationsPerOwner: process.env.MAX_STATIONS_PER_OWNER, neutralStationId }
+        {
+          isAdminOverride,
+          maxStationsPerOwner: process.env.MAX_STATIONS_PER_OWNER,
+          neutralStationId,
+          // Ecowitt as a live provider (owner's own keys checked and stored). Default OFF.
+          ecowittEnabled: process.env.ECOWITT_INGESTION_ENABLED === 'true',
+        }
       );
       if (result.status < 400) {
         await client.query('COMMIT');
@@ -450,10 +456,11 @@ router.post('/stations/verify-key', weatherPostLimiter, authenticateWeatherReque
   try {
     const { provider = 'ambient', apiKey, appKey } = req.body || {};
     // Key pre-validation is only possible for providers with a live ingestion
-    // path (currently only 'ambient'). Other supported providers (#847) can be
-    // registered directly via POST /stations in a 'pending' ingestion state;
-    // there is simply no live key check to run for them.
-    if (provider !== 'ambient') {
+    // path: 'ambient', and 'ecowitt' when ECOWITT_INGESTION_ENABLED=true. Other
+    // supported providers (#847) can be registered directly via POST /stations
+    // in a 'pending' ingestion state; there is no live key check for them.
+    const ecowittLive = provider === 'ecowitt' && process.env.ECOWITT_INGESTION_ENABLED === 'true';
+    if (provider !== 'ambient' && !ecowittLive) {
       return res
         .status(400)
         .json(
@@ -466,8 +473,8 @@ router.post('/stations/verify-key', weatherPostLimiter, authenticateWeatherReque
     if (!apiKey || !appKey) {
       return res.status(400).json(createApiError('INVALID_REQUEST', 'apiKey and appKey are required'));
     }
-    const { verifyAmbientKey } = await getStationService();
-    const result = await verifyAmbientKey(defaultFetch, String(apiKey), String(appKey));
+    const { verifyProviderKey } = await getStationService();
+    const result = await verifyProviderKey(String(provider), defaultFetch, String(apiKey), String(appKey));
     return res.json({ valid: result.valid, devices: result.devices });
   } catch (error) {
     const failure = stationServiceFailureResponse('verify provider key', error, logger);
@@ -729,6 +736,15 @@ router.get('/stations/collector-roster', collectorRosterLimiter, async (req, res
   if (process.env.COLLECTOR_ROSTER_ENABLED !== 'true') {
     return res.status(404).json(createApiError('NOT_FOUND', 'Not found'));
   }
+  // ?provider=ecowitt reads the Ecowitt roster, only with ECOWITT_INGESTION_ENABLED=true
+  // (404 otherwise, as if the route had no such roster). No parameter = Ambient, as before.
+  const rosterProvider = req.query?.provider === undefined ? 'ambient' : String(req.query.provider);
+  if (rosterProvider !== 'ambient' && rosterProvider !== 'ecowitt') {
+    return res.status(400).json(createApiError('INVALID_REQUEST', 'Unknown roster provider'));
+  }
+  if (rosterProvider === 'ecowitt' && process.env.ECOWITT_INGESTION_ENABLED !== 'true') {
+    return res.status(404).json(createApiError('NOT_FOUND', 'Not found'));
+  }
   try {
     let encryptionKey;
     try {
@@ -739,7 +755,7 @@ router.get('/stations/collector-roster', collectorRosterLimiter, async (req, res
     }
     const { listCollectorRoster } = await import('../services/collector-roster.js');
     const pool = await getPool();
-    const roster = await listCollectorRoster(pool, encryptionKey);
+    const roster = await listCollectorRoster(pool, encryptionKey, rosterProvider);
     if (roster.skipped > 0) {
       logger.warn('Collector roster left stations out', { skipped: roster.skipped, served: roster.stations.length });
     }
