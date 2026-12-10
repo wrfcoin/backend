@@ -50,6 +50,7 @@ import {
   WEBSITE_STATION_ID_RE,
   ownerAddressFromPubkey,
 } from './website-station-chain-registration.js';
+import { ecowittLatestObservationMs, ecowittRealTimeUrl } from './ecowitt-client.js';
 
 export const WEBSITE_EXPORT_VERSION = 'website_station_registration_export_v1';
 /** What the chain record says the device is. Free text on chain; fixed here. */
@@ -86,6 +87,8 @@ export interface WebsiteExportRow {
   longitude: number | null;
   /** The device this station is bound to, and its stored keys: used for the provider read only. */
   mac?: string | null;
+  /** The station's provider (ambient unless the Ecowitt switch is on and the station is Ecowitt). */
+  provider?: 'ambient' | 'ecowitt';
   credentials?: EncryptedProviderCredentials | null;
   /** Set by resolveReporting. */
   reportingSource?: ReportingSource;
@@ -287,6 +290,22 @@ export const SELECT_READY_WEBSITE_STATIONS_SQL = `SELECT r.station_id, r.owner_a
       ORDER BY r.created_at, r.station_id
       LIMIT $1`;
 
+/**
+ * The same read with Ecowitt switched on: each station's keys are those of ITS
+ * OWN provider (ambient for an untagged legacy row), and the provider is
+ * returned so the right provider is asked. With the switch off the export uses
+ * SELECT_READY_WEBSITE_STATIONS_SQL unchanged.
+ */
+export const SELECT_READY_WEBSITE_STATIONS_ECOWITT_SQL = SELECT_READY_WEBSITE_STATIONS_SQL
+  .replace(
+    "w.metadata->>'mac' AS mac,",
+    "w.metadata->>'mac' AS mac, lower(btrim(COALESCE(w.metadata->>'provider', 'ambient'))) AS provider,",
+  )
+  .replace(
+    "c.provider = 'ambient'",
+    "c.provider = lower(btrim(COALESCE(w.metadata->>'provider', 'ambient'))) AND c.provider IN ('ambient', 'ecowitt')",
+  );
+
 /** Read-only. Waiting stations that are NOT ready, with the first rule each one fails. For the report only. */
 export const SELECT_NOT_READY_WEBSITE_STATIONS_SQL = `SELECT station_id, reason FROM (
        SELECT r.station_id, r.created_at,
@@ -320,8 +339,11 @@ export async function selectReadyWebsiteRows(
   pool: WebsiteExportPool,
   limit: number,
   allowIds: string[] = [],
+  options: { ecowittEnabled?: boolean } = {},
 ): Promise<WebsiteExportRow[]> {
-  const res = await pool.query(SELECT_READY_WEBSITE_STATIONS_SQL, [limit, allowIds.join(',')]);
+  const ecowitt = options.ecowittEnabled === true;
+  const sql = ecowitt ? SELECT_READY_WEBSITE_STATIONS_ECOWITT_SQL : SELECT_READY_WEBSITE_STATIONS_SQL;
+  const res = await pool.query(sql, [limit, allowIds.join(',')]);
   const text = (value: unknown): string | null => (typeof value === 'string' && value !== '' ? value : null);
   return (res.rows ?? []).map((r) => ({
     stationId: r.station_id,
@@ -333,6 +355,7 @@ export async function selectReadyWebsiteRows(
     latitude: r.latitude === null || r.latitude === undefined ? null : Number(r.latitude),
     longitude: r.longitude === null || r.longitude === undefined ? null : Number(r.longitude),
     mac: text(r.mac),
+    ...(ecowitt ? { provider: r.provider === 'ecowitt' ? 'ecowitt' as const : 'ambient' as const } : {}),
     credentials: text(r.encrypted_api_key) && text(r.key_iv) && text(r.key_tag)
       ? {
         encryptedApiKey: r.encrypted_api_key, keyIv: r.key_iv, keyTag: r.key_tag,
@@ -448,6 +471,7 @@ function canonicalMac(value: unknown): string {
 }
 
 export const AMBIENT_DEVICES_URL = 'https://rt.ambientweather.net/v1/devices';
+export { ECOWITT_REAL_TIME_URL } from './ecowitt-client.js';
 export const PROVIDER_TIMEOUT_MS = 10_000;
 /** Ambient allows one request a second per key; this is also the pace between stations. */
 export const DEFAULT_PROVIDER_MIN_INTERVAL_MS = 1_000;
@@ -588,6 +612,69 @@ export function ambientProviderChecker(deps: {
   };
 }
 
+/**
+ * The provider check for Ecowitt stations: the device's latest reading
+ * (device/real_time with the station's own keys and its MAC) and its newest
+ * timestamp. Same pacing, timeout, size cap, redirect refusal and silence as the
+ * Ambient check. Ecowitt answers HTTP 200 with a non-zero `code` for a bad key,
+ * a MAC that is not on the account or a busy server; all of them are
+ * `unreachable` (the station waits for the next run), never `fresh`.
+ */
+export function ecowittProviderChecker(deps: Parameters<typeof ambientProviderChecker>[0]): ProviderChecker {
+  const now = deps.now ?? Date.now;
+  const minInterval = deps.minIntervalMs ?? DEFAULT_PROVIDER_MIN_INTERVAL_MS;
+  const timeoutMs = deps.timeoutMs ?? PROVIDER_TIMEOUT_MS;
+  let lastStart: number | null = null;
+  return async (row) => {
+    const hex = canonicalMac(row.mac);
+    const stored = row.credentials;
+    if (!hasProviderCredentials(row) || !stored || !stored.encryptedAppKey || !stored.appIv || !stored.appTag) return { kind: 'unreachable' };
+    let apiKey: string;
+    let applicationKey: string;
+    try {
+      apiKey = deps.decrypt({ encrypted: stored.encryptedApiKey, iv: stored.keyIv, tag: stored.keyTag });
+      applicationKey = deps.decrypt({ encrypted: stored.encryptedAppKey, iv: stored.appIv, tag: stored.appTag });
+    } catch {
+      return { kind: 'unreachable' };
+    }
+    if (lastStart !== null) {
+      const wait = lastStart + minInterval - now();
+      if (wait > 0) await deps.sleep(wait);
+    }
+    lastStart = now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let payload: unknown;
+    try {
+      const mac = hex.toUpperCase().match(/.{2}/g)!.join(':');
+      const res = await deps.fetchFn(ecowittRealTimeUrl(applicationKey, apiKey, mac), { method: 'GET', signal: controller.signal, redirect: 'error' });
+      if (!res.ok) return { kind: 'unreachable' };
+      payload = JSON.parse(await res.text(PROVIDER_MAX_BODY_BYTES));
+    } catch {
+      // Error, timeout or abort. The message can carry the URL (and so the keys): it is dropped.
+      return { kind: 'unreachable' };
+    } finally {
+      clearTimeout(timer);
+    }
+    const code = (payload as { code?: unknown } | null)?.code;
+    if (code !== 0 && code !== '0') return { kind: 'unreachable' };
+    const stamp = ecowittLatestObservationMs(payload);
+    const at = now();
+    if (stamp === null || stamp > at + 5 * 60_000) return { kind: 'stale' };
+    const ageMs = Math.max(0, at - stamp);
+    if (ageMs > RECENT_OBSERVATION_HOURS * 3_600_000) return { kind: 'stale' };
+    return { kind: 'fresh', ageMinutes: Math.floor(ageMs / 60_000) };
+  };
+}
+
+/** Sends each row to its own provider's check; a row with no provider tag is Ambient. */
+export function providerCheckerByProvider(checkers: { ambient: ProviderChecker; ecowitt?: ProviderChecker }): ProviderChecker {
+  return async (row) => {
+    if (row.provider === 'ecowitt') return checkers.ecowitt ? checkers.ecowitt(row) : { kind: 'unreachable' };
+    return checkers.ambient(row);
+  };
+}
+
 // The same calibration the phone export uses: 21 complete rows fit under the
 // node's 64 KiB artifact ceiling, 22 do not. The CLI still enforces real bytes.
 export const MAX_WEBSITE_STATION_EXPORT_ROWS = 21;
@@ -599,6 +686,8 @@ export interface WebsiteExportCliDeps {
   chain: { chainId: string; networkId: string } | null;
   /** The fresh provider read. Absent = nothing can be shown to be reporting. */
   providerCheck?: ProviderChecker;
+  /** ECOWITT_INGESTION_ENABLED: Ecowitt stations are read with their own keys (default off). */
+  ecowittEnabled?: boolean;
   /**
    * Must never overwrite, and must never leave a half-written file under `path`: the wrapper
    * writes a temporary name beside it and links it into place.
@@ -697,7 +786,7 @@ export async function runWebsiteExportCli(argv: string[], deps: WebsiteExportCli
   const pastDeadline = (): boolean => notAfterRaw !== undefined && now() >= Number(notAfterRaw) * 1000;
   try {
     const { chainId, networkId } = deps.chain;
-    const candidates = await selectReadyWebsiteRows(deps.pool, CANDIDATE_WINDOW, allowIds);
+    const candidates = await selectReadyWebsiteRows(deps.pool, CANDIDATE_WINDOW, allowIds, { ecowittEnabled: deps.ecowittEnabled === true });
     const notReady = await selectNotReadyWebsiteRows(deps.pool, allowIds);
     const reporting = await resolveReporting(candidates, limit, {
       providerCheck: deps.providerCheck, confirmed: confirmedIds, rotation: deps.rotation, shouldStop: pastDeadline,

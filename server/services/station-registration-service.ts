@@ -14,6 +14,7 @@
 import { normalizeOwnerAddress } from './owner-address.js';
 import { isReservedMobileStationId } from '../../shared/mobile-station-messages.js';
 import { encryptData, decryptData, type EncryptionResult } from '../utils/crypto.js';
+import { verifyEcowittKey } from './ecowitt-client.js';
 
 // Minimal pg.Pool-like surface used by this service.
 export interface QueryablePool {
@@ -47,6 +48,13 @@ export interface RegisterStationInput {
   provider?: unknown;
   ambientApiKey?: unknown;
   ambientAppKey?: unknown;
+  /**
+   * Generic credential fields (frontend #855). For `ecowitt`: apiKey = the
+   * owner's Ecowitt API Key, appKey = their Application Key. For `ambient` they
+   * are used only when the legacy ambient* fields are absent.
+   */
+  apiKey?: unknown;
+  appKey?: unknown;
   hardware?: unknown;
   mac?: unknown;
   stationId?: unknown;
@@ -116,6 +124,14 @@ export interface RegisterStationOptions {
    * for good once the station is registered there.
    */
   neutralStationId?: () => string;
+  /**
+   * ECOWITT_INGESTION_ENABLED, read by the route. When true, `ecowitt` is a
+   * live provider: its keys are checked against the owner's Ecowitt account,
+   * the MAC must be on that account, and the keys are stored encrypted like
+   * Ambient's. When false (the default) `ecowitt` stays a pending provider,
+   * exactly as before.
+   */
+  ecowittEnabled?: boolean;
 }
 
 /**
@@ -176,8 +192,58 @@ export function isSupportedProvider(provider: string): boolean {
   return SUPPORTED_PROVIDERS.includes(provider);
 }
 
-export function isLiveIngestionProvider(provider: string): boolean {
-  return (LIVE_INGESTION_PROVIDERS as readonly string[]).includes(provider);
+/** Ecowitt is a live provider only behind its switch (ECOWITT_INGESTION_ENABLED, default off). */
+export const SWITCHED_LIVE_PROVIDERS = ['ecowitt'] as const;
+
+export function isLiveIngestionProvider(provider: string, options: { ecowittEnabled?: boolean } = {}): boolean {
+  if ((LIVE_INGESTION_PROVIDERS as readonly string[]).includes(provider)) return true;
+  return provider === 'ecowitt' && options.ecowittEnabled === true;
+}
+
+/** The live providers whose device MACs share one namespace (one device, one active station). */
+export function liveMacProviders(options: { ecowittEnabled?: boolean } = {}): string[] {
+  return options.ecowittEnabled === true ? ['ambient', 'ecowitt'] : ['ambient'];
+}
+
+/**
+ * The active station (other than $2) holding device $1 among the live
+ * providers. One physical device is one active station across Ambient and
+ * Ecowitt. With only Ambient live the text is exactly the historical query.
+ */
+export function macHeldSql(providers: readonly string[]): string {
+  const known = providers.filter((p) => p === 'ambient' || p === 'ecowitt');
+  const match = known.length <= 1 ? `= 'ambient'` : `IN (${known.map((p) => `'${p}'`).join(', ')})`;
+  return `SELECT station_id FROM weather_stations
+          WHERE regexp_replace(lower(btrim(metadata->>'mac')), '[^0-9a-f]', '', 'g') = $1 AND is_active = true
+            AND lower(btrim(COALESCE(metadata->>'provider', 'ambient'))) ${match}
+            AND station_id <> $2 LIMIT 1`;
+}
+
+/** Provider wording for owner-facing errors. */
+function providerLabel(provider: string): string {
+  return provider === 'ecowitt' ? 'Ecowitt' : 'Ambient Weather';
+}
+
+/**
+ * Check a provider key pair against the provider and return its device list.
+ * Only for live providers: `ambient` always, `ecowitt` when switched on.
+ */
+export async function verifyProviderKey(
+  provider: string,
+  fetchFn: FetchLike,
+  apiKey: string,
+  appKey: string
+): Promise<VerifyKeyResult> {
+  if (provider === 'ecowitt') {
+    const result = await verifyEcowittKey(fetchFn, appKey, apiKey);
+    return {
+      valid: result.valid,
+      devices: result.devices.map(({ name, mac, latitude, longitude }) => ({ name, mac, latitude, longitude })),
+      ...(result.status !== undefined ? { status: result.status } : {}),
+      ...(result.emptyAccount ? { emptyAccount: true } : {}),
+    };
+  }
+  return verifyAmbientKey(fetchFn, apiKey, appKey);
 }
 
 export function slug(name: string): string {
@@ -441,8 +507,15 @@ export async function registerStation(
   const location = typeof input.location === 'string' && input.location.trim() ? input.location.trim() : null;
   const hardware = typeof input.hardware === 'string' ? input.hardware : null;
   const mac = typeof input.mac === 'string' && input.mac.trim() ? input.mac.trim().toLowerCase() : null;
-  const ambientApiKey = typeof input.ambientApiKey === 'string' ? input.ambientApiKey : '';
-  const ambientAppKey = typeof input.ambientAppKey === 'string' ? input.ambientAppKey : '';
+  const ecowittEnabled = options.ecowittEnabled === true;
+  // The provider's key pair. Ambient reads only its legacy fields (unchanged);
+  // Ecowitt reads the generic apiKey / appKey (appKey = Ecowitt's Application Key).
+  const providerApiKey = provider === 'ecowitt'
+    ? (typeof input.apiKey === 'string' ? input.apiKey.trim() : '')
+    : (typeof input.ambientApiKey === 'string' ? input.ambientApiKey : '');
+  const providerAppKey = provider === 'ecowitt'
+    ? (typeof input.appKey === 'string' ? input.appKey.trim() : '')
+    : (typeof input.ambientAppKey === 'string' ? input.ambientAppKey : '');
   const hardwarePubkeyRaw = input.hardwarePubkey;
   const elevationOverride = parseOptionalNumber(
     pickDefined(input.elevation_meters, input.elevationMeters),
@@ -529,7 +602,7 @@ export async function registerStation(
     };
   }
 
-  const liveIngestion = isLiveIngestionProvider(provider);
+  const liveIngestion = isLiveIngestionProvider(provider, { ecowittEnabled });
   if (!liveIngestion && mac) return {
     status: 422,
     body: { error: 'MAC_PROVIDER_UNVERIFIED', message: 'This provider cannot verify a device MAC; omit it for pending registration' },
@@ -540,23 +613,28 @@ export async function registerStation(
   // wired live-ingestion path (currently only 'ambient'). For pending
   // providers we deliberately do NOT validate or store keys, so we never imply
   // a data flow that does not yet exist (#847).
-  const macMismatch = (): RegisterStationResult => ({
-    status: 422,
-    body: { error: 'AMBIENT_MAC_NOT_ON_ACCOUNT', message: 'The station MAC must belong to the validated Ambient account' },
-  });
+  const macMismatch = (): RegisterStationResult => (provider === 'ecowitt'
+    ? { status: 422, body: { error: 'PROVIDER_MAC_NOT_ON_ACCOUNT', message: 'The station MAC must belong to the validated Ecowitt account' } }
+    : { status: 422, body: { error: 'AMBIENT_MAC_NOT_ON_ACCOUNT', message: 'The station MAC must belong to the validated Ambient account' } });
   let verifiedDevices: AmbientDevice[] | null = null;
   let encryptedKey: EncryptionResult | null = null;
   let encryptedApp: EncryptionResult | null = null;
-  if (liveIngestion && ambientApiKey) {
-    const verify = await verifyAmbientKey(fetchFn, ambientApiKey, ambientAppKey);
+  // Ecowitt needs both keys: the Application Key alone, or the API Key alone, reads nothing.
+  if (liveIngestion && provider === 'ecowitt' && Boolean(providerApiKey) !== Boolean(providerAppKey)) {
+    return { status: 400, body: { error: 'INVALID_PROVIDER_KEY', message: 'Enter both your Ecowitt API Key and Application Key' } };
+  }
+  if (liveIngestion && providerApiKey) {
+    const verify = await verifyProviderKey(provider, fetchFn, providerApiKey, providerAppKey);
     if (!verify.valid) {
       if (mac && verify.emptyAccount) return macMismatch();
-      return { status: 400, body: { error: 'INVALID_AMBIENT_KEY', message: 'Ambient Weather key validation failed' } };
+      return provider === 'ecowitt'
+        ? { status: 400, body: { error: 'INVALID_PROVIDER_KEY', message: 'Ecowitt key validation failed' } }
+        : { status: 400, body: { error: 'INVALID_AMBIENT_KEY', message: 'Ambient Weather key validation failed' } };
     }
     verifiedDevices = verify.devices;
-    encryptedKey = encryptData(ambientApiKey, encryptionKey);
-    if (ambientAppKey) {
-      encryptedApp = encryptData(ambientAppKey, encryptionKey);
+    encryptedKey = encryptData(providerApiKey, encryptionKey);
+    if (providerAppKey) {
+      encryptedApp = encryptData(providerAppKey, encryptionKey);
     }
   }
 
@@ -676,6 +754,44 @@ export async function registerStation(
   // One MAC = one active station (owner ruling 2026-09-27, #1267 review P2-1):
   // like HARDWARE_ROOT_TAKEN, any OTHER station_id holding the MAC refuses,
   // including the caller's own; re-binding the same station stays idempotent.
+  // Switching a station between two live providers is refused while Ecowitt is
+  // on: the old provider's stored keys would stay beside the new ones, and one
+  // device's readings could be collected twice. The owner registers a new
+  // station instead. (With the switch off nothing here changes.)
+  if (ecowittEnabled && liveIngestion && existing.rows.length > 0) {
+    const stored = await pool.query(`SELECT metadata FROM weather_stations WHERE station_id = $1 LIMIT 1`, [stationId]);
+    const storedMeta = stored.rows[0]?.metadata as Record<string, unknown> | undefined;
+    const storedProvider = typeof storedMeta?.provider === 'string' && storedMeta.provider.trim()
+      ? storedMeta.provider.trim().toLowerCase()
+      : 'ambient';
+    if (storedProvider !== provider && liveMacProviders({ ecowittEnabled }).includes(storedProvider)) {
+      return {
+        status: 409,
+        body: {
+          error: 'PROVIDER_CHANGE_REFUSED',
+          message: `This station is connected through ${providerLabel(storedProvider)}; register the ${providerLabel(provider)} station as a new station`,
+        },
+      };
+    }
+  }
+
+  // A keyless Ecowitt request is only a metadata edit of this owner's own,
+  // already-verified Ecowitt station. A NEW Ecowitt station (or someone else's,
+  // or a pending one) must bring both keys; otherwise it would be marked active
+  // with no credentials and could never be read.
+  if (ecowittEnabled && liveIngestion && provider === 'ecowitt' && !providerApiKey) {
+    let ownVerified = false;
+    if (existingOwner === ownerAddress) {
+      const stored = await pool.query(`SELECT metadata FROM weather_stations WHERE station_id = $1 LIMIT 1`, [stationId]);
+      const storedMeta = stored.rows[0]?.metadata as Record<string, unknown> | undefined;
+      ownVerified = typeof storedMeta?.provider === 'string' && storedMeta.provider.trim().toLowerCase() === 'ecowitt' &&
+        storedMeta.ingestionStatus === 'active' && typeof storedMeta.mac === 'string' && storedMeta.mac.trim() !== '';
+    }
+    if (!ownVerified) {
+      return { status: 400, body: { error: 'INVALID_PROVIDER_KEY', message: 'Enter both your Ecowitt API Key and Application Key' } };
+    }
+  }
+
   let effectiveMac = mac;
   let retainedProvider = 'ambient';
   if (liveIngestion && !effectiveMac && existing.rows.length > 0) {
@@ -687,31 +803,24 @@ export async function registerStation(
   // Credentials identify a physical device even when an older caller omits
   // mac. Bind an unambiguous one-device account; never pick the first device
   // from a multi-device account. A retained MAC takes precedence on updates.
-  if (liveIngestion && ambientApiKey && !effectiveMac) {
+  if (liveIngestion && providerApiKey && !effectiveMac) {
     const accountMacs = [...new Set((verifiedDevices ?? []).map(device => device.mac.trim().toLowerCase()).filter(Boolean))];
-    if (accountMacs.length !== 1) return {
-      status: 422,
-      body: { error: 'AMBIENT_MAC_REQUIRED', message: 'Select a MAC from the Ambient account device list' },
-    };
+    if (accountMacs.length !== 1) return provider === 'ecowitt'
+      ? { status: 422, body: { error: 'PROVIDER_MAC_REQUIRED', message: 'Select a MAC from the Ecowitt account device list' } }
+      : { status: 422, body: { error: 'AMBIENT_MAC_REQUIRED', message: 'Select a MAC from the Ambient account device list' } };
     effectiveMac = accountMacs[0];
   }
   // Omitting mac must not allow a new key to take over the retained device.
   // A metadata-only same-owner update without new credentials retains the
   // prior validation; supplying a key always revalidates the retained MAC.
-  if (liveIngestion && effectiveMac && (ambientApiKey || retainedProvider !== 'ambient') && !ownsMac(effectiveMac)) return macMismatch();
+  if (liveIngestion && effectiveMac && (providerApiKey || retainedProvider !== provider) && !ownsMac(effectiveMac)) return macMismatch();
   if (effectiveMac) {
     try {
       // #1272: every spelling of one device ('aa:bb:..', 'AA-BB-..', 'aabb..') shares one lock
       // and one uniqueness key, and a legacy row tagged 'Ambient' still reserves its MAC.
       const macKey = canonicalMac(effectiveMac);
       await pool.query(`SELECT pg_advisory_xact_lock(1261, hashtext($1))`, [macKey]);
-      const held = await pool.query(
-        `SELECT station_id FROM weather_stations
-          WHERE regexp_replace(lower(btrim(metadata->>'mac')), '[^0-9a-f]', '', 'g') = $1 AND is_active = true
-            AND lower(btrim(COALESCE(metadata->>'provider', 'ambient'))) = 'ambient'
-            AND station_id <> $2 LIMIT 1`,
-        [macKey, stationId]
-      );
+      const held = await pool.query(macHeldSql(liveMacProviders({ ecowittEnabled })), [macKey, stationId]);
       if (held.rows.length > 0) return {
         status: 409,
         body: { error: 'MAC_TAKEN', message: 'This MAC is already bound to another active station (one MAC, one active station)' },
@@ -1163,7 +1272,8 @@ export async function listStationCredentials(
             c.encrypted_app_key, c.app_iv, c.app_tag,
             s.owner_address, s.latitude, s.longitude, s.metadata
        FROM station_provider_credentials c
-       JOIN weather_stations s ON s.station_id = c.station_id`
+       JOIN weather_stations s ON s.station_id = c.station_id
+      WHERE c.provider = 'ambient'`
   );
 
   const out: Array<Record<string, unknown>> = [];
