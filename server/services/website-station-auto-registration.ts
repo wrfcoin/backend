@@ -24,13 +24,18 @@
  *     never names a brand API.
  *  3. The device (provider + canonical device id) is not claimed by another
  *     station here, and no other station with the same device is on chain.
- *     A claim is `pending` while the registrar is asked and is released if it
- *     refuses or cannot be reached; it becomes `accepted` once the registrar
- *     holds the request. A pending claim left by a crash expires after
- *     CLAIM_PENDING_TTL; an accepted claim whose station still exists but never
- *     reached the chain expires after CLAIM_ACCEPTED_TTL. An accepted claim of
- *     a DELETED station never expires, so deleting a station does not free its
- *     device for a second automatic registration.
+ *     A claim is a fenced reservation: each attempt writes its own random
+ *     `attempt` id, and only that attempt may accept or release it. While a
+ *     claim is `pending` (the registrar is being asked) a second attempt for
+ *     the same device is refused (REQUEST_IN_PROGRESS), so at most one is in
+ *     flight. A definitive registrar refusal releases the claim; an UNKNOWN
+ *     outcome (no answer, a 5xx without a known code, an unreadable
+ *     acceptance) keeps it pending, because the registrar may hold the
+ *     request. A pending claim older than CLAIM_PENDING_TTL, or an accepted
+ *     claim whose station still exists but is not on chain after
+ *     CLAIM_ACCEPTED_TTL, is taken over only after the registrar confirms it
+ *     has no live request for the holder; if it has one, the claim is marked
+ *     accepted instead. An accepted claim of a DELETED station never expires.
  *
  * What leaves the backend: the nine public row fields (coordinates already on
  * the 0.1 degree grid) and a salted hash of the device. The visitor's raw
@@ -46,7 +51,7 @@
  * registration is on, and the registrar URL, shared secret and device-hash salt
  * are set. Migration 0048 must be applied first.
  */
-import { createHmac } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { isIP } from 'node:net';
 import { isReservedMobileStationId } from '../../shared/mobile-station-messages.js';
 import {
@@ -148,44 +153,57 @@ export const SELECT_AUTO_CANDIDATE_SQL = `SELECT r.station_id, r.owner_address, 
         AND r.station_id ~ '^pws-[0-9a-f]{16}$'
       LIMIT 1`;
 
-/** A pending claim older than this was left by a request that never finished. */
-export const CLAIM_PENDING_TTL = '1 hour';
-/** An accepted claim whose station is not on chain this long after the hold has failed. */
+/** A pending claim older than this was left by an attempt that never finished (the registrar call times out at 90 s). */
+export const CLAIM_PENDING_TTL = '10 minutes';
+/** An accepted claim whose station is not on chain this long after acceptance has failed. */
 export const CLAIM_ACCEPTED_TTL = '7 days';
 
-/**
- * Claim a device for a station, as `pending`. Returns a row only when this
- * station now holds the claim: a new device, its own claim again (an accepted
- * one stays accepted), or another station's claim that has expired (see the
- * module comment). Otherwise no row: the device belongs to another station.
- * $1 device hash, $2 station, $3 provider.
- */
-export const CLAIM_DEVICE_SQL = `INSERT INTO website_station_device_claims AS c (device_hash, station_id, provider, status)
-     VALUES ($1, $2, $3, 'pending')
-     ON CONFLICT (device_hash) DO UPDATE
-       SET station_id = EXCLUDED.station_id,
-           provider = EXCLUDED.provider,
-           status = CASE WHEN c.station_id = EXCLUDED.station_id THEN c.status ELSE 'pending' END,
-           updated_at = CASE WHEN c.station_id = EXCLUDED.station_id THEN c.updated_at ELSE now() END
-     WHERE c.station_id = EXCLUDED.station_id
-        OR (c.status = 'pending' AND c.updated_at < now() - interval '${CLAIM_PENDING_TTL}')
-        OR (c.status = 'accepted' AND c.updated_at < now() - interval '${CLAIM_ACCEPTED_TTL}'
-            AND EXISTS (SELECT 1 FROM weather_stations w WHERE w.station_id = c.station_id)
-            AND NOT EXISTS (SELECT 1 FROM website_station_chain_registrations r
-                             WHERE r.station_id = c.station_id AND r.status = 'on_chain'))
-     RETURNING station_id`;
+/** The claim on a device, if any, with whether it may be taken over. $1 device hash. */
+export const SELECT_CLAIM_SQL = `SELECT c.station_id, c.status, c.attempt,
+            (c.status = 'pending' AND c.updated_at < now() - interval '${CLAIM_PENDING_TTL}') AS pending_expired,
+            (c.status = 'accepted' AND c.updated_at < now() - interval '${CLAIM_ACCEPTED_TTL}'
+              AND EXISTS (SELECT 1 FROM weather_stations w WHERE w.station_id = c.station_id)
+              AND NOT EXISTS (SELECT 1 FROM website_station_chain_registrations r
+                               WHERE r.station_id = c.station_id AND r.status = 'on_chain')) AS accepted_expired
+       FROM website_station_device_claims c
+      WHERE c.device_hash = $1`;
 
-/** The registrar holds the request: the claim stays. */
+/** A new claim. No row back: someone else claimed the device first. $1 hash, $2 station, $3 provider, $4 attempt. */
+export const INSERT_CLAIM_SQL = `INSERT INTO website_station_device_claims (device_hash, station_id, provider, status, attempt)
+     VALUES ($1, $2, $3, 'pending', $4)
+     ON CONFLICT (device_hash) DO NOTHING
+     RETURNING attempt`;
+
+/** Take over an expired claim, fenced on the attempt that was read. $5 = that attempt. */
+export const TAKE_OVER_CLAIM_SQL = `UPDATE website_station_device_claims
+        SET station_id = $2, provider = $3, status = 'pending', attempt = $4, updated_at = now()
+      WHERE device_hash = $1 AND attempt = $5
+      RETURNING attempt`;
+
+/** The registrar holds the request: the claim becomes durable. Fenced on the attempt. */
 export const ACCEPT_CLAIM_SQL = `UPDATE website_station_device_claims
         SET status = 'accepted', updated_at = now()
-      WHERE device_hash = $1 AND station_id = $2`;
+      WHERE device_hash = $1 AND attempt = $2
+      RETURNING attempt`;
 
-/** The registrar refused or could not be reached: free the device again (a pending claim only). */
+/** A definitive refusal: free the device again. Fenced on the attempt, pending only. */
 export const RELEASE_CLAIM_SQL = `DELETE FROM website_station_device_claims
-      WHERE device_hash = $1 AND station_id = $2 AND status = 'pending'`;
+      WHERE device_hash = $1 AND attempt = $2 AND status = 'pending'`;
+
+/** The status read saw the registrar holding this station's request: its pending claims are accepted. */
+export const ACCEPT_STATION_CLAIMS_SQL = `UPDATE website_station_device_claims
+        SET status = 'accepted', updated_at = now()
+      WHERE station_id = $1 AND status = 'pending'`;
 
 /** Registrar answers that mean the request already exists there: the claim stays. */
 const KEEP_CLAIM_CODES = new Set(['ALREADY_REQUESTED', 'STATION_ALREADY_REGISTERED']);
+/** 503 codes the registrar answers before it stores anything: a definitive refusal. */
+const DEFINITIVE_503_CODES = new Set([
+  'REGISTRAR_STOPPED', 'REGISTRAR_WEB_DISABLED', 'REGISTRAR_UNAVAILABLE', 'REGISTRAR_CHAIN_UNAVAILABLE',
+  'REGISTRAR_WRONG_CHAIN', 'REGISTRAR_WEB_NOT_ACTIVE', 'REGISTRAR_FORMAT_UNSUPPORTED',
+]);
+/** Registrar request states that mean it holds (or held and sent) the request. */
+const LIVE_STATUSES = new Set(['held', 'submitted', 'registered', 'needs_review']);
 
 /**
  * Another station (however it was registered, the manual batch included) with
@@ -220,7 +238,7 @@ export const REGISTRAR_CODES = new Set([
   'REGISTRAR_WEB_DISABLED', 'REGISTRAR_WEB_NOT_ACTIVE', 'REGISTRAR_FORMAT_UNSUPPORTED', 'REGISTRATION_REFUSED',
   'STATION_ALREADY_REGISTERED', 'STATION_NOT_NEW', 'REGISTRAR_CEILING', 'REGISTRAR_OWNER_LIMIT',
   'ALREADY_REQUESTED', 'DUPLICATE_DEVICE', 'DAILY_TOTAL', 'DAILY_PER_IP', 'DAILY_PER_CELL', 'DAILY_PER_OWNER',
-  'NOT_REQUESTED',
+  'NOT_REQUESTED', 'REQUEST_IN_PROGRESS',
 ]);
 
 /** Fixed wording per code; upstream messages are never relayed. */
@@ -248,6 +266,7 @@ export const MESSAGES: Record<string, string> = {
   DAILY_PER_CELL: 'Too many requests from this area today; try later',
   DAILY_PER_OWNER: 'Too many requests from this wallet today; try later',
   NOT_REQUESTED: 'No automatic registration was requested for this station',
+  REQUEST_IN_PROGRESS: 'A registration request for this device is already in progress; try again in a few minutes',
 };
 
 function fail(status: number, code: string, extra: Record<string, unknown> = {}): ServiceResult {
@@ -356,6 +375,67 @@ function relay(response: RegistrarResponse): ServiceResult {
   return fail(status, known, retry ? { retryAfterSeconds: retry } : {});
 }
 
+/** Does the registrar hold a live request for `stationId`? null = it could not be asked. */
+async function registrarHolds(
+  deps: Pick<AutoRegistrationDeps, 'config' | 'transport'>,
+  stationId: string,
+): Promise<boolean | null> {
+  let response: RegistrarResponse;
+  try {
+    response = await deps.transport({
+      method: 'GET',
+      url: new URL(`/station-registrar/requests/${stationId}`, deps.config.registrarUrl),
+      headers: {},
+    });
+  } catch {
+    return null;
+  }
+  if (response.status === 404) return false;
+  if (response.status !== 200) return null;
+  const data = statusOf((response.body as { data?: unknown } | null)?.data, stationId);
+  if (!data) return null;
+  return LIVE_STATUSES.has(String(data.status));
+}
+
+type Reservation = { attempt: string | null } | { result: ServiceResult };
+
+/**
+ * Reserve `hash` for `stationId` (see the module comment). `attempt` is this
+ * attempt's fence, or null when the station already holds an accepted claim.
+ */
+async function reserveDevice(
+  deps: AutoRegistrationDeps,
+  hash: string,
+  stationId: string,
+  provider: string,
+): Promise<Reservation> {
+  const attempt = randomBytes(16).toString('hex');
+  for (let round = 0; round < 2; round += 1) {
+    const current = (await deps.pool.query(SELECT_CLAIM_SQL, [hash])).rows?.[0];
+    if (!current) {
+      const inserted = await deps.pool.query(INSERT_CLAIM_SQL, [hash, stationId, provider, attempt]);
+      if ((inserted.rows ?? []).length === 1) return { attempt };
+      continue; // Another attempt inserted first: read what it holds.
+    }
+    const mine = current.station_id === stationId;
+    if (mine && current.status === 'accepted') return { attempt: null };
+    if (current.pending_expired !== true && current.accepted_expired !== true) {
+      return { result: fail(409, mine ? 'REQUEST_IN_PROGRESS' : 'DUPLICATE_DEVICE') };
+    }
+    // Expired: only take it after the registrar says it holds nothing for the holder.
+    const holds = await registrarHolds(deps, current.station_id);
+    if (holds === null) return { result: fail(503, 'REGISTRAR_UNAVAILABLE') };
+    if (holds) {
+      await deps.pool.query(ACCEPT_CLAIM_SQL, [hash, current.attempt]);
+      return mine ? { attempt: null } : { result: fail(409, 'DUPLICATE_DEVICE') };
+    }
+    const taken = await deps.pool.query(TAKE_OVER_CLAIM_SQL, [hash, stationId, provider, attempt, current.attempt]);
+    if ((taken.rows ?? []).length === 1) return { attempt };
+    return { result: fail(409, 'REQUEST_IN_PROGRESS') };
+  }
+  return { result: fail(409, 'REQUEST_IN_PROGRESS') };
+}
+
 /**
  * Ask for this station to be registered automatically. `clientIp` is the
  * visitor's address as Express resolved it; it is sent to the registrar, which
@@ -422,11 +502,15 @@ export async function requestAutoRegistration(
   // 3. The device is new: never claimed by another station, not on chain elsewhere.
   const elsewhere = await deps.pool.query(DEVICE_ON_CHAIN_ELSEWHERE_SQL, [stationId, row.provider, device]);
   if ((elsewhere.rows ?? []).length > 0) return fail(409, 'DUPLICATE_DEVICE');
-  const claimed = await deps.pool.query(CLAIM_DEVICE_SQL, [hash, stationId, row.provider]);
-  if ((claimed.rows ?? []).length !== 1) return fail(409, 'DUPLICATE_DEVICE');
+  const reservation = await reserveDevice(deps, hash, stationId, row.provider);
+  if ('result' in reservation) return reservation.result;
+  const attempt = reservation.attempt;
   const release = async () => {
-    // Best effort: a release that fails leaves a pending claim, which expires.
-    await deps.pool.query(RELEASE_CLAIM_SQL, [hash, stationId]).catch(() => undefined);
+    // Fenced and best effort: a release that fails leaves a pending claim, which expires.
+    if (attempt) await deps.pool.query(RELEASE_CLAIM_SQL, [hash, attempt]).catch(() => undefined);
+  };
+  const accept = async () => {
+    if (attempt) await deps.pool.query(ACCEPT_CLAIM_SQL, [hash, attempt]);
   };
 
   let response: RegistrarResponse;
@@ -442,14 +526,16 @@ export async function requestAutoRegistration(
       body,
     });
   } catch {
-    await release();
+    // Unknown outcome: the registrar may have stored it. The claim stays pending.
     return fail(503, 'REGISTRAR_UNAVAILABLE');
   }
   if (response.status !== 202) {
     const result = relay(response);
-    const code = (result.body as { error?: { code?: string } }).error?.code ?? '';
-    if (KEEP_CLAIM_CODES.has(code)) await deps.pool.query(ACCEPT_CLAIM_SQL, [hash, stationId]);
-    else await release();
+    const raw = (response.body as { error?: { code?: unknown } } | null)?.error?.code;
+    const code = typeof raw === 'string' ? raw : '';
+    if (KEEP_CLAIM_CODES.has(code)) await accept();
+    else if (response.status < 500 || (response.status === 503 && DEFINITIVE_503_CODES.has(code))) await release();
+    // Anything else is an unknown outcome: the claim stays pending.
     return result;
   }
   const data = statusOf((response.body as { data?: unknown } | null)?.data, stationId);
@@ -458,7 +544,7 @@ export async function requestAutoRegistration(
     // pending; it expires if nothing comes of it.
     return fail(503, 'REGISTRAR_UNAVAILABLE');
   }
-  await deps.pool.query(ACCEPT_CLAIM_SQL, [hash, stationId]);
+  await accept();
   return { status: 202, body: { success: true, autoRegistration: data } };
 }
 
@@ -489,6 +575,8 @@ export async function readAutoRegistrationStatus(
   if (response.status !== 200) return relay(response);
   const data = statusOf((response.body as { data?: unknown } | null)?.data, stationId);
   if (!data) return fail(503, 'REGISTRAR_UNAVAILABLE');
+  // The registrar holds it: a claim left pending by an unknown outcome becomes durable.
+  if (LIVE_STATUSES.has(String(data.status))) await deps.pool.query(ACCEPT_STATION_CLAIMS_SQL, [stationId]);
   return { status: 200, body: { success: true, autoRegistration: data } };
 }
 

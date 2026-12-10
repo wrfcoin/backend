@@ -17,7 +17,10 @@ import { buildStationOwnershipMessage } from '../shared/mobile-station-messages'
 import { submitOwnershipProof } from '../server/services/website-station-chain-registration';
 import {
   ACCEPT_CLAIM_SQL,
-  CLAIM_DEVICE_SQL,
+  INSERT_CLAIM_SQL,
+  RELEASE_CLAIM_SQL,
+  SELECT_CLAIM_SQL,
+  TAKE_OVER_CLAIM_SQL,
   requestAutoRegistration,
   type RegistrarResponse,
 } from '../server/services/website-station-auto-registration';
@@ -115,59 +118,92 @@ d('automatic website station registration against real Postgres', () => {
     return id;
   }
 
-  it('migration 0048 is rerunnable and its constraints hold', async () => {
-    await pool.query(MIGRATION_0048);
-    await expect(pool.query(CLAIM_DEVICE_SQL, ['not-hex', neutralId(), 'ambient'])).rejects.toThrow(/device_hash/);
-    await expect(pool.query(CLAIM_DEVICE_SQL, ['a'.repeat(64), 'my-backyard', 'ambient'])).rejects.toThrow(/station_id/);
-    await expect(pool.query(CLAIM_DEVICE_SQL, ['b'.repeat(64), neutralId(), 'Ambient Weather'])).rejects.toThrow(/provider/);
-    await expect(pool.query(
-      `INSERT INTO website_station_device_claims (device_hash, station_id, provider, status) VALUES ($1, $2, 'ambient', 'done')`,
-      ['e'.repeat(64), neutralId()])).rejects.toThrow(/status/);
-    const id = neutralId();
-    expect((await pool.query(CLAIM_DEVICE_SQL, ['c'.repeat(64), id, 'ambient'])).rows).toEqual([{ station_id: id }]);
-    expect((await pool.query(CLAIM_DEVICE_SQL, ['c'.repeat(64), neutralId(), 'ambient'])).rows).toEqual([]);
-    // Its own claim again: still its own.
-    expect((await pool.query(CLAIM_DEVICE_SQL, ['c'.repeat(64), id, 'ambient'])).rows).toEqual([{ station_id: id }]);
-  });
-
+  const att = () => crypto.randomBytes(16).toString('hex');
+  const insert = (hash: string, id: string, attempt = att()) =>
+    pool.query(INSERT_CLAIM_SQL, [hash, id, 'ambient', attempt]).then((r) => r.rows);
   const age = (hash: string, interval: string) =>
     pool.query(`UPDATE website_station_device_claims SET updated_at = now() - $2::interval WHERE device_hash = $1`, [hash, interval]);
-  const claim = (hash: string, id: string) => pool.query(CLAIM_DEVICE_SQL, [hash, id, 'ambient']).then((r) => r.rows);
+  const expiry = (hash: string) => pool.query(SELECT_CLAIM_SQL, [hash]).then((r) => r.rows[0]);
 
-  it('a pending claim expires after an hour; an accepted one only while its station exists and is not on chain', async () => {
+  it('migration 0048 is rerunnable and its constraints hold', async () => {
+    await pool.query(MIGRATION_0048);
+    await expect(insert('not-hex', neutralId())).rejects.toThrow(/device_hash/);
+    await expect(insert('a'.repeat(64), 'my-backyard')).rejects.toThrow(/station_id/);
+    await expect(pool.query(INSERT_CLAIM_SQL, ['b'.repeat(64), neutralId(), 'Ambient Weather', att()])).rejects.toThrow(/provider/);
+    await expect(insert('d'.repeat(64), neutralId(), 'short')).rejects.toThrow(/attempt/);
+    const a = att();
+    expect(await insert('c'.repeat(64), neutralId(), a)).toEqual([{ attempt: a }]);
+    expect(await insert('c'.repeat(64), neutralId())).toEqual([]);
+  });
+
+  it('accept, release and take-over are fenced on the attempt', async () => {
+    const hash = crypto.randomBytes(32).toString('hex');
+    const a = att();
+    const b = att();
+    await insert(hash, neutralId(), a);
+    expect((await pool.query(ACCEPT_CLAIM_SQL, [hash, b])).rows).toEqual([]);
+    await pool.query(RELEASE_CLAIM_SQL, [hash, b]);
+    expect(await expiry(hash)).toMatchObject({ attempt: a, status: 'pending' });
+    const winner = neutralId();
+    expect((await pool.query(TAKE_OVER_CLAIM_SQL, [hash, winner, 'ambient', b, a])).rows).toEqual([{ attempt: b }]);
+    expect((await pool.query(TAKE_OVER_CLAIM_SQL, [hash, neutralId(), 'ambient', att(), a])).rows).toEqual([]);
+    await pool.query(RELEASE_CLAIM_SQL, [hash, a]);
+    expect((await pool.query(ACCEPT_CLAIM_SQL, [hash, a])).rows).toEqual([]);
+    expect(await expiry(hash)).toMatchObject({ station_id: winner, attempt: b, status: 'pending' });
+    await pool.query(ACCEPT_CLAIM_SQL, [hash, b]);
+    await pool.query(RELEASE_CLAIM_SQL, [hash, b]);
+    expect(await expiry(hash)).toMatchObject({ status: 'accepted' });
+  });
+
+  it('a pending claim expires after 10 minutes; an accepted one only while its station exists and is not on chain', async () => {
     const w = wallet();
-    // Pending: fresh holds, an hour old can be taken over.
     const p = crypto.randomBytes(32).toString('hex');
     const a = await station(w, 'AA:00:00:00:00:01');
-    const b = await station(w, 'AA:00:00:00:00:02');
-    expect(await claim(p, a)).toEqual([{ station_id: a }]);
-    expect(await claim(p, b)).toEqual([]);
-    await age(p, '61 minutes');
-    expect(await claim(p, b)).toEqual([{ station_id: b }]);
-
-    // Accepted: holds for 7 days, then frees only while the station exists and is not on chain.
+    await insert(p, a);
+    expect(await expiry(p)).toMatchObject({ pending_expired: false, accepted_expired: false });
+    await age(p, '11 minutes');
+    expect(await expiry(p)).toMatchObject({ pending_expired: true });
     const q = crypto.randomBytes(32).toString('hex');
-    expect(await claim(q, a)).toEqual([{ station_id: a }]);
-    await pool.query(ACCEPT_CLAIM_SQL, [q, a]);
+    const qa = att();
+    await insert(q, a, qa);
+    await pool.query(ACCEPT_CLAIM_SQL, [q, qa]);
     await age(q, '2 hours');
-    expect(await claim(q, b)).toEqual([]);
+    expect(await expiry(q)).toMatchObject({ pending_expired: false, accepted_expired: false });
     await age(q, '8 days');
     await pool.query(`UPDATE website_station_chain_registrations SET status = 'on_chain' WHERE station_id = $1`, [a]);
-    expect(await claim(q, b)).toEqual([], 'on chain: never');
+    expect(await expiry(q)).toMatchObject({ accepted_expired: false });
     await pool.query(`UPDATE website_station_chain_registrations SET status = 'db_only' WHERE station_id = $1`, [a]);
-    expect(await claim(q, b)).toEqual([{ station_id: b }]);
-    // Taken over: pending again for the new station.
-    expect((await pool.query('SELECT status FROM website_station_device_claims WHERE device_hash = $1', [q])).rows)
-      .toEqual([{ status: 'pending' }]);
+    expect(await expiry(q)).toMatchObject({ accepted_expired: true });
+    await pool.query('DELETE FROM weather_stations WHERE station_id = $1', [a]);
+    expect(await expiry(q)).toMatchObject({ accepted_expired: false });
+  });
 
-    // An accepted claim of a DELETED station never expires.
-    const r = crypto.randomBytes(32).toString('hex');
-    const c = await station(w, 'AA:00:00:00:00:03');
-    expect(await claim(r, c)).toEqual([{ station_id: c }]);
-    await pool.query(ACCEPT_CLAIM_SQL, [r, c]);
-    await pool.query('DELETE FROM weather_stations WHERE station_id = $1', [c]);
-    await age(r, '30 days');
-    expect(await claim(r, b)).toEqual([]);
+  it('concurrent requests for one device under two stations: exactly one reaches the registrar', async () => {
+    const w = wallet();
+    const other = wallet();
+    const id1 = await station(w, 'AA:BB:CC:00:00:77');
+    const id2 = await station(other, 'aa-bb-cc-00-00-77');
+    let posts = 0;
+    const slow = async (req: { method?: string; body?: string }): Promise<RegistrarResponse> => {
+      if (req.method === 'GET') return { status: 404, retryAfter: null, body: null };
+      posts += 1;
+      await new Promise((r) => setTimeout(r, 50));
+      const id = JSON.parse(req.body ?? '{}').row?.station_id;
+      return { status: 202, retryAfter: null, body: { ok: true, data: { stationId: id, status: 'held', releaseAt: '2026-12-11T00:00:00.000Z' } } };
+    };
+    const results = await Promise.all([
+      requestAutoRegistration({ ...deps(), transport: slow }, w.address, id1, IP),
+      requestAutoRegistration({ ...deps(), transport: slow }, other.address, id2, IP),
+      requestAutoRegistration({ ...deps(), transport: slow }, w.address, id1, IP),
+    ]);
+    expect(posts).toBe(1);
+    expect(results.filter((r) => r.status === 202)).toHaveLength(1);
+    const codes = results.filter((r) => r.status !== 202).map((r) => (r.body as any).error.code);
+    expect(codes.every((c) => ['DUPLICATE_DEVICE', 'REQUEST_IN_PROGRESS'].includes(c))).toBe(true);
+    const claims = (await pool.query(
+      'SELECT station_id, status FROM website_station_device_claims WHERE station_id = ANY($1)', [[id1, id2]])).rows;
+    expect(claims).toHaveLength(1);
+    expect(claims[0].status).toBe('accepted');
   });
 
   it('a registrar refusal releases the claim in the real table', async () => {
