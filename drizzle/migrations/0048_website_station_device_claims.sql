@@ -1,7 +1,7 @@
 -- Duplicate-device guard for automatic website station registration
 -- (server/services/website-station-auto-registration.ts).
 --
--- One row per device that was ever handed to the station registrar service. device_hash is a
+-- One row per device that was ever handed to the station registrar service, and at most one per station. device_hash is a
 -- salted HMAC of provider + canonical device id (a MAC becomes 12 hex), salt in
 -- WEBSITE_STATION_DEVICE_HASH_SALT: the raw device id is never stored here. The primary key is what
 -- stops the same device being registered automatically for a second station.
@@ -30,5 +30,8 @@ CREATE TABLE IF NOT EXISTS "website_station_device_claims" (
   "updated_at"  timestamp with time zone NOT NULL DEFAULT now()
 );
 
-CREATE INDEX IF NOT EXISTS "website_station_device_claims_station_idx"
+-- One claim per station: the registrar's status for a station is then about the one request sent under
+-- that claim. A station whose device changed waits until its earlier claim is resolved (accepted, or
+-- expired and confirmed unknown to the registrar).
+CREATE UNIQUE INDEX IF NOT EXISTS "website_station_device_claims_station_key"
   ON "website_station_device_claims" ("station_id");

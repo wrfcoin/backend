@@ -17,9 +17,12 @@ import { buildStationOwnershipMessage } from '../shared/mobile-station-messages'
 import { submitOwnershipProof } from '../server/services/website-station-chain-registration';
 import {
   ACCEPT_CLAIM_SQL,
+  ACCEPT_STATION_CLAIMS_SQL,
+  DROP_EXPIRED_CLAIM_SQL,
   INSERT_CLAIM_SQL,
   RELEASE_CLAIM_SQL,
   SELECT_CLAIM_SQL,
+  SELECT_STATION_OTHER_CLAIM_SQL,
   TAKE_OVER_CLAIM_SQL,
   requestAutoRegistration,
   type RegistrarResponse,
@@ -145,8 +148,13 @@ d('automatic website station registration against real Postgres', () => {
     await pool.query(RELEASE_CLAIM_SQL, [hash, b]);
     expect(await expiry(hash)).toMatchObject({ attempt: a, status: 'pending' });
     const winner = neutralId();
-    expect((await pool.query(TAKE_OVER_CLAIM_SQL, [hash, winner, 'ambient', b, a])).rows).toEqual([{ attempt: b }]);
-    expect((await pool.query(TAKE_OVER_CLAIM_SQL, [hash, neutralId(), 'ambient', att(), a])).rows).toEqual([]);
+    // Not expired yet: nobody takes it.
+    expect((await pool.query(TAKE_OVER_CLAIM_SQL, [hash, winner, 'ambient', b, a, 'pending'])).rows).toEqual([]);
+    await age(hash, '11 minutes');
+    expect((await pool.query(TAKE_OVER_CLAIM_SQL, [hash, winner, 'ambient', b, a, 'accepted'])).rows).toEqual([]);
+    expect((await pool.query(TAKE_OVER_CLAIM_SQL, [hash, winner, 'ambient', b, a, 'pending'])).rows).toEqual([{ attempt: b }]);
+    await age(hash, '11 minutes');
+    expect((await pool.query(TAKE_OVER_CLAIM_SQL, [hash, neutralId(), 'ambient', att(), a, 'pending'])).rows).toEqual([]);
     await pool.query(RELEASE_CLAIM_SQL, [hash, a]);
     expect((await pool.query(ACCEPT_CLAIM_SQL, [hash, a])).rows).toEqual([]);
     expect(await expiry(hash)).toMatchObject({ station_id: winner, attempt: b, status: 'pending' });
@@ -165,6 +173,7 @@ d('automatic website station registration against real Postgres', () => {
     expect(await expiry(p)).toMatchObject({ pending_expired: true });
     const q = crypto.randomBytes(32).toString('hex');
     const qa = att();
+    await pool.query('DELETE FROM website_station_device_claims WHERE device_hash = $1', [p]);
     await insert(q, a, qa);
     await pool.query(ACCEPT_CLAIM_SQL, [q, qa]);
     await age(q, '2 hours');
@@ -176,6 +185,76 @@ d('automatic website station registration against real Postgres', () => {
     expect(await expiry(q)).toMatchObject({ accepted_expired: true });
     await pool.query('DELETE FROM weather_stations WHERE station_id = $1', [a]);
     expect(await expiry(q)).toMatchObject({ accepted_expired: false });
+  });
+
+  it('a take-over read before its holder accepted or refreshed the claim changes nothing', async () => {
+    const w = wallet();
+    const id = await station(w, 'AA:00:00:00:0A:01');
+    for (const [status, ttl] of [['pending', '11 minutes'], ['accepted', '8 days']] as const) {
+      const hash = crypto.randomBytes(32).toString('hex');
+      const a = att();
+      await pool.query('DELETE FROM website_station_device_claims WHERE station_id = $1', [id]);
+      await insert(hash, id, a);
+      if (status === 'accepted') await pool.query(ACCEPT_CLAIM_SQL, [hash, a]);
+      await age(hash, ttl);
+      const seen = await expiry(hash);
+      expect(seen.pending_expired || seen.accepted_expired).toBe(true);
+      // The holder accepts (or refreshes) after the read, with the same attempt.
+      expect((await pool.query(ACCEPT_CLAIM_SQL, [hash, a])).rows).toEqual([{ attempt: a }]);
+      const rival = neutralId();
+      expect((await pool.query(TAKE_OVER_CLAIM_SQL, [hash, rival, 'ambient', att(), seen.attempt, seen.status])).rows).toEqual([]);
+      expect((await pool.query(DROP_EXPIRED_CLAIM_SQL, [hash, seen.attempt, seen.status])).rows).toEqual([]);
+      expect(await expiry(hash)).toMatchObject({ station_id: id, attempt: a, status: 'accepted' });
+    }
+  });
+
+  it('one claim per station; status reconciliation touches only that claim', async () => {
+    const w = wallet();
+    const id = await station(w, 'AA:00:00:00:0B:01');
+    const d1 = crypto.randomBytes(32).toString('hex');
+    const d2 = crypto.randomBytes(32).toString('hex');
+    const a = att();
+    expect(await insert(d1, id, a)).toEqual([{ attempt: a }]);
+    expect(await insert(d2, id)).toEqual([]);
+    expect((await pool.query(SELECT_STATION_OTHER_CLAIM_SQL, [id, d2])).rows).toMatchObject([{ device_hash: d1, attempt: a }]);
+    expect((await pool.query(SELECT_STATION_OTHER_CLAIM_SQL, [id, d1])).rows).toEqual([]);
+    // Another station's expired claim cannot be taken over by a station that already holds one.
+    const other = neutralId();
+    const d3 = crypto.randomBytes(32).toString('hex');
+    const c = att();
+    await insert(d3, other, c);
+    await age(d3, '11 minutes');
+    await expect(pool.query(TAKE_OVER_CLAIM_SQL, [d3, id, 'ambient', att(), c, 'pending'])).rejects.toMatchObject({ code: '23505' });
+    expect((await pool.query(ACCEPT_STATION_CLAIMS_SQL, [id])).rows).toEqual([{ device_hash: d1 }]);
+    // Dropping the earlier claim needs it expired and unchanged.
+    expect((await pool.query(DROP_EXPIRED_CLAIM_SQL, [d1, a, 'accepted'])).rows).toEqual([]);
+    await age(d1, '8 days');
+    expect((await pool.query(DROP_EXPIRED_CLAIM_SQL, [d1, a, 'pending'])).rows).toEqual([]);
+    expect((await pool.query(DROP_EXPIRED_CLAIM_SQL, [d1, a, 'accepted'])).rows).toEqual([{ device_hash: d1 }]);
+    expect(await insert(d2, id)).toHaveLength(1);
+  });
+
+  it('concurrent: the holder accepting and five stale take-overs race; exactly one outcome lands', async () => {
+    for (let round = 0; round < 10; round += 1) {
+      const hash = crypto.randomBytes(32).toString('hex');
+      const holder = neutralId();
+      const a = att();
+      await insert(hash, holder, a);
+      await age(hash, '11 minutes');
+      const rivals = Array.from({ length: 5 }, () => ({ id: neutralId(), attempt: att() }));
+      const [accepted, ...taken] = await Promise.all([
+        pool.query(ACCEPT_CLAIM_SQL, [hash, a]).then((r) => r.rows.length),
+        ...rivals.map((r) => pool.query(TAKE_OVER_CLAIM_SQL, [hash, r.id, 'ambient', r.attempt, a, 'pending']).then((x) => x.rows.length)),
+      ]);
+      const wins = taken.reduce((n, x) => n + x, 0) + accepted;
+      expect(wins).toBe(1);
+      const final = await expiry(hash);
+      if (accepted === 1) expect(final).toMatchObject({ station_id: holder, attempt: a, status: 'accepted' });
+      else {
+        const winner = rivals[taken.indexOf(1)];
+        expect(final).toMatchObject({ station_id: winner.id, attempt: winner.attempt, status: 'pending' });
+      }
+    }
   });
 
   it('concurrent requests for one device under two stations: exactly one reaches the registrar', async () => {

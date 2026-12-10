@@ -35,7 +35,12 @@
  *     claim whose station still exists but is not on chain after
  *     CLAIM_ACCEPTED_TTL, is taken over only after the registrar confirms it
  *     has no live request for the holder; if it has one, the claim is marked
- *     accepted instead. An accepted claim of a DELETED station never expires.
+ *     accepted instead. Every write that acts on an expired claim checks the
+ *     status and expiry again, so a claim its holder accepted meanwhile is
+ *     left alone. A station holds at most one claim: if its device changed,
+ *     the new device is claimed only once the earlier claim is resolved, so
+ *     the registrar's status for the station is about that one claim.
+ *     An accepted claim of a DELETED station never expires.
  *
  * What leaves the backend: the nine public row fields (coordinates already on
  * the 0.1 degree grid) and a salted hash of the device. The visitor's raw
@@ -158,27 +163,56 @@ export const CLAIM_PENDING_TTL = '10 minutes';
 /** An accepted claim whose station is not on chain this long after acceptance has failed. */
 export const CLAIM_ACCEPTED_TTL = '7 days';
 
-/** The claim on a device, if any, with whether it may be taken over. $1 device hash. */
-export const SELECT_CLAIM_SQL = `SELECT c.station_id, c.status, c.attempt,
-            (c.status = 'pending' AND c.updated_at < now() - interval '${CLAIM_PENDING_TTL}') AS pending_expired,
-            (c.status = 'accepted' AND c.updated_at < now() - interval '${CLAIM_ACCEPTED_TTL}'
+const PENDING_EXPIRED = `(c.status = 'pending' AND c.updated_at < now() - interval '${CLAIM_PENDING_TTL}')`;
+const ACCEPTED_EXPIRED = `(c.status = 'accepted' AND c.updated_at < now() - interval '${CLAIM_ACCEPTED_TTL}'
               AND EXISTS (SELECT 1 FROM weather_stations w WHERE w.station_id = c.station_id)
               AND NOT EXISTS (SELECT 1 FROM website_station_chain_registrations r
-                               WHERE r.station_id = c.station_id AND r.status = 'on_chain')) AS accepted_expired
+                               WHERE r.station_id = c.station_id AND r.status = 'on_chain'))`;
+/** Re-checked inside every write that acts on an expired claim, so a claim refreshed meanwhile is left alone. */
+const STILL_EXPIRED = `(${PENDING_EXPIRED} OR ${ACCEPTED_EXPIRED})`;
+
+/** The claim on a device, if any, with whether it may be taken over. $1 device hash. */
+export const SELECT_CLAIM_SQL = `SELECT c.station_id, c.status, c.attempt,
+            ${PENDING_EXPIRED} AS pending_expired,
+            ${ACCEPTED_EXPIRED} AS accepted_expired
        FROM website_station_device_claims c
       WHERE c.device_hash = $1`;
 
-/** A new claim. No row back: someone else claimed the device first. $1 hash, $2 station, $3 provider, $4 attempt. */
+/**
+ * The station's claim on a DIFFERENT device, if any (one claim per station: a
+ * station whose device changed waits until its earlier request is resolved).
+ * $1 station, $2 this device hash.
+ */
+export const SELECT_STATION_OTHER_CLAIM_SQL = `SELECT c.device_hash, c.status, c.attempt,
+            ${PENDING_EXPIRED} AS pending_expired,
+            ${ACCEPTED_EXPIRED} AS accepted_expired
+       FROM website_station_device_claims c
+      WHERE c.station_id = $1 AND c.device_hash <> $2`;
+
+/** Drop the station's expired claim on its earlier device. Fenced on attempt and status, expiry re-checked. */
+export const DROP_EXPIRED_CLAIM_SQL = `DELETE FROM website_station_device_claims c
+      WHERE c.device_hash = $1 AND c.attempt = $2 AND c.status = $3 AND ${STILL_EXPIRED}
+      RETURNING c.device_hash`;
+
+/**
+ * A new claim. No row back: someone else claimed the device, or the station
+ * holds a claim, first. $1 hash, $2 station, $3 provider, $4 attempt.
+ */
 export const INSERT_CLAIM_SQL = `INSERT INTO website_station_device_claims (device_hash, station_id, provider, status, attempt)
      VALUES ($1, $2, $3, 'pending', $4)
-     ON CONFLICT (device_hash) DO NOTHING
+     ON CONFLICT DO NOTHING
      RETURNING attempt`;
 
-/** Take over an expired claim, fenced on the attempt that was read. $5 = that attempt. */
-export const TAKE_OVER_CLAIM_SQL = `UPDATE website_station_device_claims
+/**
+ * Take over an expired claim. Fenced on the attempt AND the status that were
+ * read, and the expiry is checked again here: a claim its own attempt accepted
+ * or refreshed after the read is not expired any more and is left alone.
+ * $5 = the attempt read, $6 = the status read.
+ */
+export const TAKE_OVER_CLAIM_SQL = `UPDATE website_station_device_claims c
         SET station_id = $2, provider = $3, status = 'pending', attempt = $4, updated_at = now()
-      WHERE device_hash = $1 AND attempt = $5
-      RETURNING attempt`;
+      WHERE c.device_hash = $1 AND c.attempt = $5 AND c.status = $6 AND ${STILL_EXPIRED}
+      RETURNING c.attempt`;
 
 /** The registrar holds the request: the claim becomes durable. Fenced on the attempt. */
 export const ACCEPT_CLAIM_SQL = `UPDATE website_station_device_claims
@@ -190,10 +224,16 @@ export const ACCEPT_CLAIM_SQL = `UPDATE website_station_device_claims
 export const RELEASE_CLAIM_SQL = `DELETE FROM website_station_device_claims
       WHERE device_hash = $1 AND attempt = $2 AND status = 'pending'`;
 
-/** The status read saw the registrar holding this station's request: its pending claims are accepted. */
+/**
+ * The status read saw the registrar holding this station's request. A station
+ * holds at most one claim (unique index, and a device change waits for the
+ * earlier claim to be resolved), and every request the registrar holds for it
+ * was sent under that claim, so this is the claim the request was sent with.
+ */
 export const ACCEPT_STATION_CLAIMS_SQL = `UPDATE website_station_device_claims
         SET status = 'accepted', updated_at = now()
-      WHERE station_id = $1 AND status = 'pending'`;
+      WHERE station_id = $1 AND status = 'pending'
+      RETURNING device_hash`;
 
 /** Registrar answers that mean the request already exists there: the claim stays. */
 const KEEP_CLAIM_CODES = new Set(['ALREADY_REQUESTED', 'STATION_ALREADY_REGISTERED']);
@@ -409,6 +449,40 @@ async function reserveDevice(
   stationId: string,
   provider: string,
 ): Promise<Reservation> {
+  try {
+    return await reserveDeviceOnce(deps, hash, stationId, provider);
+  } catch (error) {
+    // A unique index refused the write: another attempt won a race for this
+    // device or this station.
+    if ((error as { code?: unknown } | null)?.code === '23505') return { result: fail(409, 'REQUEST_IN_PROGRESS') };
+    throw error;
+  }
+}
+
+async function reserveDeviceOnce(
+  deps: AutoRegistrationDeps,
+  hash: string,
+  stationId: string,
+  provider: string,
+): Promise<Reservation> {
+  // One claim per station. A claim on the station's earlier device stays until
+  // that request is resolved; the registrar's answer about the station is about
+  // the request sent under that claim, never about this device.
+  const earlier = (await deps.pool.query(SELECT_STATION_OTHER_CLAIM_SQL, [stationId, hash])).rows?.[0];
+  if (earlier) {
+    if (earlier.pending_expired !== true && earlier.accepted_expired !== true) {
+      return { result: fail(409, 'REQUEST_IN_PROGRESS') };
+    }
+    const holds = await registrarHolds(deps, stationId);
+    if (holds === null) return { result: fail(503, 'REGISTRAR_UNAVAILABLE') };
+    if (holds) {
+      await deps.pool.query(ACCEPT_CLAIM_SQL, [earlier.device_hash, earlier.attempt]);
+      return { result: fail(409, 'ALREADY_REQUESTED') };
+    }
+    const dropped = await deps.pool.query(DROP_EXPIRED_CLAIM_SQL, [earlier.device_hash, earlier.attempt, earlier.status]);
+    if ((dropped.rows ?? []).length !== 1) return { result: fail(409, 'REQUEST_IN_PROGRESS') };
+  }
+
   const attempt = randomBytes(16).toString('hex');
   for (let round = 0; round < 2; round += 1) {
     const current = (await deps.pool.query(SELECT_CLAIM_SQL, [hash])).rows?.[0];
@@ -426,10 +500,11 @@ async function reserveDevice(
     const holds = await registrarHolds(deps, current.station_id);
     if (holds === null) return { result: fail(503, 'REGISTRAR_UNAVAILABLE') };
     if (holds) {
-      await deps.pool.query(ACCEPT_CLAIM_SQL, [hash, current.attempt]);
+      const accepted = await deps.pool.query(ACCEPT_CLAIM_SQL, [hash, current.attempt]);
+      if ((accepted.rows ?? []).length !== 1) continue; // Changed meanwhile: read it again.
       return mine ? { attempt: null } : { result: fail(409, 'DUPLICATE_DEVICE') };
     }
-    const taken = await deps.pool.query(TAKE_OVER_CLAIM_SQL, [hash, stationId, provider, attempt, current.attempt]);
+    const taken = await deps.pool.query(TAKE_OVER_CLAIM_SQL, [hash, stationId, provider, attempt, current.attempt, current.status]);
     if ((taken.rows ?? []).length === 1) return { attempt };
     return { result: fail(409, 'REQUEST_IN_PROGRESS') };
   }
@@ -509,8 +584,10 @@ export async function requestAutoRegistration(
     // Fenced and best effort: a release that fails leaves a pending claim, which expires.
     if (attempt) await deps.pool.query(RELEASE_CLAIM_SQL, [hash, attempt]).catch(() => undefined);
   };
-  const accept = async () => {
-    if (attempt) await deps.pool.query(ACCEPT_CLAIM_SQL, [hash, attempt]);
+  // true only when this attempt's claim is (now) accepted.
+  const accept = async (): Promise<boolean> => {
+    if (!attempt) return true;
+    return ((await deps.pool.query(ACCEPT_CLAIM_SQL, [hash, attempt])).rows ?? []).length === 1;
   };
 
   let response: RegistrarResponse;
@@ -544,7 +621,10 @@ export async function requestAutoRegistration(
     // pending; it expires if nothing comes of it.
     return fail(503, 'REGISTRAR_UNAVAILABLE');
   }
-  await accept();
+  // Success only once the claim is durable. If it changed meanwhile (it
+  // cannot within the claim's TTL), the outcome is reported as unknown and the
+  // status read settles it.
+  if (!(await accept())) return fail(503, 'REGISTRAR_UNAVAILABLE');
   return { status: 202, body: { success: true, autoRegistration: data } };
 }
 
