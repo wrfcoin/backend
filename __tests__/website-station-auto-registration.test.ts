@@ -407,12 +407,39 @@ describe('requestAutoRegistration', () => {
     expect(db.claims.get(hash)).toMatchObject({ station: OTHER_STATION, status: 'accepted' });
   });
 
-  it('keeps the claim when the registrar already has the request', async () => {
-    const w = wallet(15);
-    const db = fakeDb([candidate(w)]);
-    const already = registrar({ status: 409, retryAfter: null, body: { error: { code: 'ALREADY_REQUESTED' } } });
-    expect((await requestAutoRegistration(deps(db.pool, already.transport), w.address, STATION, IP)).status).toBe(409);
-    expect([...db.claims.values()][0]).toMatchObject({ station: STATION, status: 'accepted' });
+  it('a duplicate answer about an earlier record never makes this claim durable', async () => {
+    for (const code of ['ALREADY_REQUESTED', 'STATION_ALREADY_REGISTERED']) {
+      const w = wallet(15);
+      const db = fakeDb([candidate(w)]);
+      const already = registrar({ status: 409, retryAfter: null, body: { error: { code } } });
+      const result = await requestAutoRegistration(deps(db.pool, already.transport), w.address, STATION, IP);
+      expect(result.status).toBe(409);
+      expect((result.body as any).error.code).toBe(code);
+      expect(db.claims.size).toBe(0);
+    }
+  });
+
+  it('an expired claim whose request was refused, then a different device: the old record never accepts the new one', async () => {
+    const w = wallet(36);
+    const station = candidate(w, STATION, { mac: 'AA:00:00:00:00:E1' });
+    const db = fakeDb([station], { owned: [STATION] });
+    const held: Record<string, string> = {};
+    const lost = registrarWith(async (req) => {
+      held[JSON.parse(req.body).row.station_id] = 'held';
+      throw new Error('socket hang up');
+    }, held);
+    await requestAutoRegistration(deps(db.pool, lost.transport), w.address, STATION, IP);
+    const [d1] = [...db.claims.keys()];
+    // The old request is refused later; its claim expires.
+    held[STATION] = 'refused';
+    db.claims.get(d1)!.stale = true;
+    station.mac = 'AA:00:00:00:00:E2';
+    // The registrar dedupes on the station id: the retained refused record answers ALREADY_REQUESTED.
+    const dedupe = registrarWith(() => ({ status: 409, retryAfter: null, body: { error: { code: 'ALREADY_REQUESTED' } } }), held);
+    expect(((await requestAutoRegistration(deps(db.pool, dedupe.transport), w.address, STATION, IP)).body as any)
+      .error.code).toBe('ALREADY_REQUESTED');
+    expect(dedupe.calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+    expect(db.claims.size).toBe(0);
   });
 
   it('concurrent attempts: one in flight per device, and a stale attempt cannot release or accept a new claim', async () => {

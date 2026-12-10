@@ -241,8 +241,6 @@ export const ACCEPT_STATION_CLAIMS_SQL = `UPDATE website_station_device_claims
       WHERE station_id = $1 AND device_hash = $2 AND attempt = $3 AND status = 'pending'
       RETURNING device_hash`;
 
-/** Registrar answers that mean the request already exists there: the claim stays. */
-const KEEP_CLAIM_CODES = new Set(['ALREADY_REQUESTED', 'STATION_ALREADY_REGISTERED']);
 /** 503 codes the registrar answers before it stores anything: a definitive refusal. */
 const DEFINITIVE_503_CODES = new Set([
   'REGISTRAR_STOPPED', 'REGISTRAR_WEB_DISABLED', 'REGISTRAR_UNAVAILABLE', 'REGISTRAR_CHAIN_UNAVAILABLE',
@@ -616,8 +614,12 @@ export async function requestAutoRegistration(
     const result = relay(response);
     const raw = (response.body as { error?: { code?: unknown } } | null)?.error?.code;
     const code = typeof raw === 'string' ? raw : '';
-    if (KEEP_CLAIM_CODES.has(code)) await accept();
-    else if (response.status < 500 || (response.status === 503 && DEFINITIVE_503_CODES.has(code))) await release();
+    // A 4xx stored nothing for THIS request. That includes ALREADY_REQUESTED and
+    // STATION_ALREADY_REGISTERED: they describe an earlier record under the
+    // station id (perhaps a refused one, for another device), not this attempt,
+    // so they never make this claim durable. A live earlier request is
+    // reconciled by the status read, fenced on the claim it was sent under.
+    if (response.status < 500 || (response.status === 503 && DEFINITIVE_503_CODES.has(code))) await release();
     // Anything else is an unknown outcome: the claim stays pending.
     return result;
   }
