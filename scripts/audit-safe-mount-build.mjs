@@ -72,7 +72,8 @@ const reachedHeader = 'x-safe-mount-build-reached';
 // 75: owner decision 2026-11-01 mounts the default-OFF /api/public/network-status read (./routes/public-network-status-routes).
 // 76: epic 6 option B mounts the default-OFF node address record POST /api/node-addresses (./routes/node-address-routes).
 // 77: default-OFF station registrar proxy /api/station-registrar (./routes/station-registrar-routes).
-const expectedMountCount = 77;
+// 78: epic 14 mounts the default-OFF points-only bucket forecasts /api/bucket-forecasts (./routes/bucket-forecast-routes).
+const expectedMountCount = 78;
 
 // Removed by #935/#937 — each of these now PASSES this gate, and the gate
 // itself instructed the removal ("known failures now pass; remove their
