@@ -118,6 +118,7 @@
     "/api/weather/leaderboard/",
     "/api/weather/providers",
     "/api/weather/stations",
+    "/api/weather/stations/:stationId/chain-registration/auto",
     "/health",
     "inline:/api/auth/nonce/*",
     "inline:/api/contracts/*",
