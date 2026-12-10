@@ -13,6 +13,7 @@ import {
   RELEASE_CLAIM_SQL,
   SELECT_CLAIM_SQL,
   SELECT_STATION_OTHER_CLAIM_SQL,
+  SELECT_STATION_PENDING_CLAIM_SQL,
   TAKE_OVER_CLAIM_SQL,
   DEVICE_ON_CHAIN_ELSEWHERE_SQL,
   OWNED_WEBSITE_STATION_SQL,
@@ -141,14 +142,16 @@ function fakeDb(candidates: Candidate[], opts: { onChainElsewhere?: boolean; own
         if (c && c.attempt === attempt && c.status === 'pending') claims.delete(hash);
         return { rows: [] };
       }
+      if (sql === SELECT_STATION_PENDING_CLAIM_SQL) {
+        const hit = [...claims.entries()].find(([, c]) => c.station === (params as string[])[0] && c.status === 'pending');
+        return { rows: hit ? [{ device_hash: hit[0], attempt: hit[1].attempt }] : [] };
+      }
       if (sql === ACCEPT_STATION_CLAIMS_SQL) {
-        const rows: Array<{ device_hash: string }> = [];
-        for (const [h, c] of claims.entries()) {
-          if (c.station === (params as string[])[0] && c.status === 'pending') {
-            c.status = 'accepted'; c.stale = false; rows.push({ device_hash: h });
-          }
-        }
-        return { rows };
+        const [id, hash, attempt] = params as string[];
+        const c = claims.get(hash);
+        if (!c || c.station !== id || c.attempt !== attempt || c.status !== 'pending') return { rows: [] };
+        c.status = 'accepted'; c.stale = false;
+        return { rows: [{ device_hash: hash }] };
       }
       if (sql === OWNED_WEBSITE_STATION_SQL) {
         const [id] = params as [string];
@@ -541,6 +544,33 @@ describe('requestAutoRegistration', () => {
     expect(d2).not.toBe(d1);
     expect(db.claims.get(d2)).toMatchObject({ station: STATION, status: 'accepted' });
     expect(fresh.calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+  });
+
+  it('a delayed status answer cannot accept a claim reserved after it was asked', async () => {
+    const w = wallet(35);
+    const db = fakeDb([candidate(w)], { owned: [STATION] });
+    const lost = registrarWith(async () => { throw new Error('lost'); });
+    await requestAutoRegistration(deps(db.pool, lost.transport), w.address, STATION, IP);
+    const [hash] = [...db.claims.keys()];
+    const oldAttempt = db.claims.get(hash)!.attempt;
+    // The status read asks the registrar; its answer ("held") is delayed.
+    let answer: () => void = () => undefined;
+    const delayed = async (): Promise<RegistrarResponse> => {
+      await new Promise<void>((resolve) => { answer = resolve; });
+      return { status: 200, retryAfter: null, body: { ok: true, data: { stationId: STATION, status: 'held' } } };
+    };
+    const read = readAutoRegistrationStatus(deps(db.pool, delayed), w.address, STATION);
+    for (let i = 0; i < 3; i += 1) await new Promise((r) => setImmediate(r));
+    // Meanwhile the old request went terminal, the claim expired and a replacement was reserved.
+    db.claims.get(hash)!.stale = true;
+    const replacement = registrarWith(async () => { throw new Error('lost again'); }, { [STATION]: 'refused' });
+    expect((await requestAutoRegistration(deps(db.pool, replacement.transport), w.address, STATION, IP)).status).toBe(503);
+    const fresh = db.claims.get(hash)!;
+    expect(fresh.attempt).not.toBe(oldAttempt);
+    expect(fresh.status).toBe('pending');
+    answer();
+    expect((await read).status).toBe(200);
+    expect(db.claims.get(hash)).toMatchObject({ status: 'pending', attempt: fresh.attempt });
   });
 
   it('the status read makes a claim durable when the registrar holds the request', async () => {

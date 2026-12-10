@@ -224,15 +224,21 @@ export const ACCEPT_CLAIM_SQL = `UPDATE website_station_device_claims
 export const RELEASE_CLAIM_SQL = `DELETE FROM website_station_device_claims
       WHERE device_hash = $1 AND attempt = $2 AND status = 'pending'`;
 
+/** The station's pending claim, read BEFORE the status request is sent. $1 station. */
+export const SELECT_STATION_PENDING_CLAIM_SQL = `SELECT device_hash, attempt
+       FROM website_station_device_claims
+      WHERE station_id = $1 AND status = 'pending'`;
+
 /**
- * The status read saw the registrar holding this station's request. A station
- * holds at most one claim (unique index, and a device change waits for the
- * earlier claim to be resolved), and every request the registrar holds for it
- * was sent under that claim, so this is the claim the request was sent with.
+ * The status read saw the registrar holding this station's request. Fenced on
+ * the claim read before the request went out (station, device and attempt):
+ * every new or taken-over claim gets a fresh attempt, so a delayed answer can
+ * never accept a claim reserved after it was asked. $1 station, $2 device
+ * hash, $3 attempt.
  */
 export const ACCEPT_STATION_CLAIMS_SQL = `UPDATE website_station_device_claims
         SET status = 'accepted', updated_at = now()
-      WHERE station_id = $1 AND status = 'pending'
+      WHERE station_id = $1 AND device_hash = $2 AND attempt = $3 AND status = 'pending'
       RETURNING device_hash`;
 
 /** Registrar answers that mean the request already exists there: the claim stays. */
@@ -642,6 +648,9 @@ export async function readAutoRegistrationStatus(
   if (!NEUTRAL_STATION_ID_RE.test(stationId)) return { status: 404, body: { success: false, error: { code: 'NOT_FOUND', message: 'Station not found' } } };
   const found = await deps.pool.query(OWNED_WEBSITE_STATION_SQL, [stationId, caller]);
   if (!found.rows?.[0]) return { status: 404, body: { success: false, error: { code: 'NOT_FOUND', message: 'Station not found' } } };
+  // The claim this read may reconcile is fixed now, before the registrar is asked.
+  const pending = (await deps.pool.query(SELECT_STATION_PENDING_CLAIM_SQL, [stationId])).rows?.[0] as
+    { device_hash: string; attempt: string } | undefined;
   let response: RegistrarResponse;
   try {
     response = await deps.transport({
@@ -656,7 +665,9 @@ export async function readAutoRegistrationStatus(
   const data = statusOf((response.body as { data?: unknown } | null)?.data, stationId);
   if (!data) return fail(503, 'REGISTRAR_UNAVAILABLE');
   // The registrar holds it: a claim left pending by an unknown outcome becomes durable.
-  if (LIVE_STATUSES.has(String(data.status))) await deps.pool.query(ACCEPT_STATION_CLAIMS_SQL, [stationId]);
+  if (pending && LIVE_STATUSES.has(String(data.status))) {
+    await deps.pool.query(ACCEPT_STATION_CLAIMS_SQL, [stationId, pending.device_hash, pending.attempt]);
+  }
   return { status: 200, body: { success: true, autoRegistration: data } };
 }
 

@@ -225,7 +225,8 @@ d('automatic website station registration against real Postgres', () => {
     await insert(d3, other, c);
     await age(d3, '11 minutes');
     await expect(pool.query(TAKE_OVER_CLAIM_SQL, [d3, id, 'ambient', att(), c, 'pending'])).rejects.toMatchObject({ code: '23505' });
-    expect((await pool.query(ACCEPT_STATION_CLAIMS_SQL, [id])).rows).toEqual([{ device_hash: d1 }]);
+    expect((await pool.query(ACCEPT_STATION_CLAIMS_SQL, [id, d1, att()])).rows).toEqual([]);
+    expect((await pool.query(ACCEPT_STATION_CLAIMS_SQL, [id, d1, a])).rows).toEqual([{ device_hash: d1 }]);
     // Dropping the earlier claim needs it expired and unchanged.
     expect((await pool.query(DROP_EXPIRED_CLAIM_SQL, [d1, a, 'accepted'])).rows).toEqual([]);
     await age(d1, '8 days');
