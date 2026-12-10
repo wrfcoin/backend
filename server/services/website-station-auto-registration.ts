@@ -32,9 +32,13 @@
  *     a DELETED station never expires, so deleting a station does not free its
  *     device for a second automatic registration.
  *
- * No personal data leaves the backend: the registrar gets the nine public row
- * fields (coordinates already on the 0.1 degree grid), a salted hash of the
- * device and the visitor's address (it keeps only a salted hash of that). The
+ * What leaves the backend: the nine public row fields (coordinates already on
+ * the 0.1 degree grid) and a salted hash of the device. The visitor's raw
+ * network address is also sent, in X-Forwarded-For, so the registrar can apply
+ * its per-address limit: the registrar keeps only a salted HMAC of it (of the
+ * /64 for IPv6), for 30 days, and never logs or stores the address itself
+ * (infra STATION_REGISTRAR.md). No device id, brand key or finer position is
+ * sent. The
  * request is authenticated to the service with an HMAC over the exact body,
  * so nothing else on the internal network can skip the ownership check.
  *
@@ -354,8 +358,8 @@ function relay(response: RegistrarResponse): ServiceResult {
 
 /**
  * Ask for this station to be registered automatically. `clientIp` is the
- * visitor's address as Express resolved it; the service keeps only a salted
- * hash of it.
+ * visitor's address as Express resolved it; it is sent to the registrar, which
+ * keeps only a salted hash of it.
  */
 export async function requestAutoRegistration(
   deps: AutoRegistrationDeps,
@@ -390,30 +394,19 @@ export async function requestAutoRegistration(
   if (seen.kind === 'stale') return fail(409, 'NOT_REPORTING');
   if (seen.kind !== 'fresh') return fail(503, 'PROVIDER_UNREACHABLE');
 
-  // 3. The device is new: never claimed by another station, not on chain elsewhere.
   const device = canonicalDeviceId(row.mac);
   if (!device) return fail(409, 'CREDENTIALS_INCOMPLETE');
   const hash = deviceHash(deps.config.deviceSalt, row.provider, device);
-  const elsewhere = await deps.pool.query(DEVICE_ON_CHAIN_ELSEWHERE_SQL, [stationId, row.provider, device]);
-  if ((elsewhere.rows ?? []).length > 0) return fail(409, 'DUPLICATE_DEVICE');
-  const claimed = await deps.pool.query(CLAIM_DEVICE_SQL, [hash, stationId, row.provider]);
-  if ((claimed.rows ?? []).length !== 1) return fail(409, 'DUPLICATE_DEVICE');
-  const release = async () => {
-    // Best effort: a release that fails leaves a pending claim, which expires.
-    await deps.pool.query(RELEASE_CLAIM_SQL, [hash, stationId]).catch(() => undefined);
-  };
 
-  // The row: the export's own builder, so the grid and every field rule are the batch's.
+  // The row first: the export's own builder re-verifies the proof and puts the
+  // position on the grid. Nothing is reserved for a row that cannot be sent.
   const { artifact } = buildWebsiteExportArtifact([row], {
     chainId: deps.config.chain.chainId,
     networkId: deps.config.chain.networkId,
     batchId: 'auto',
   });
   const s = artifact.stations[0];
-  if (!s) {
-    await release();
-    return fail(409, 'NOT_READY');
-  }
+  if (!s) return fail(409, 'NOT_READY');
   const body = registrarWebBody({
     station_id: s.station_id,
     owner_address: s.owner_address,
@@ -425,6 +418,16 @@ export async function requestAutoRegistration(
     provenance_class: s.provenance_class,
     data_quality_tier: s.data_quality_tier,
   }, hash);
+
+  // 3. The device is new: never claimed by another station, not on chain elsewhere.
+  const elsewhere = await deps.pool.query(DEVICE_ON_CHAIN_ELSEWHERE_SQL, [stationId, row.provider, device]);
+  if ((elsewhere.rows ?? []).length > 0) return fail(409, 'DUPLICATE_DEVICE');
+  const claimed = await deps.pool.query(CLAIM_DEVICE_SQL, [hash, stationId, row.provider]);
+  if ((claimed.rows ?? []).length !== 1) return fail(409, 'DUPLICATE_DEVICE');
+  const release = async () => {
+    // Best effort: a release that fails leaves a pending claim, which expires.
+    await deps.pool.query(RELEASE_CLAIM_SQL, [hash, stationId]).catch(() => undefined);
+  };
 
   let response: RegistrarResponse;
   try {

@@ -350,6 +350,8 @@ describe('requestAutoRegistration', () => {
     const reg2 = registrar(HELD);
     expect((await requestAutoRegistration(deps(bad.pool, reg2.transport), w.address, STATION, IP)).status).toBe(409);
     expect(reg2.calls).toHaveLength(0);
+    // Verified before anything is reserved: no device claim for a row that cannot be sent.
+    expect(bad.claims.size).toBe(0);
   });
 
   it('relays only known registrar codes, with fixed wording', async () => {
