@@ -1,10 +1,10 @@
 /**
  * Bucket forecasts (epic 14): the integer bucket rule (bucket-score.ts). Pure functions, no I/O.
- * The key property: points are proper, so reporting the odds you believe earns the most points on average.
+ * The key property: the ranked loss is proper and exact, so reporting the odds you believe does best on average.
  */
 import { describe, expect, it } from '@jest/globals';
 import {
-  DAY_S, MIN_COVERED_HOURS, POINTS_MAX, PROB_TOTAL, bucketIndex, dailyHigh, localDayStart, scoreBuckets, validProbs, validQuestion,
+  DAY_S, LOSS_SCALE, MIN_COVERED_HOURS, POINTS_MAX, PROB_TOTAL, bucketIndex, compareLoss, dailyHigh, localDayStart, scoreBuckets, validProbs, validQuestion,
   type BucketQuestion, type DayReading,
 } from '../server/services/forecast-score/bucket-score';
 
@@ -73,7 +73,7 @@ describe('buckets and the day', () => {
 
 describe('scores', () => {
   it('a sure, right forecast scores full points; a sure, far-wrong one scores zero', () => {
-    expect(scoreBuckets(Q, bp(0, 0, 10000, 0, 0), 1150n)).toEqual({ outcome: 2, rps: 0n, brier: 0n, points: POINTS_MAX });
+    expect(scoreBuckets(Q, bp(0, 0, 10000, 0, 0), 1150n)).toEqual({ outcome: 2, rps: 0n, loss: 0n, brier: 0n, points: POINTS_MAX });
     const worst = scoreBuckets(Q, bp(10000, 0, 0, 0, 0), 1400n);
     expect(worst).toMatchObject({ outcome: 4, rps: 4n * PROB_TOTAL * PROB_TOTAL, brier: 2n * PROB_TOTAL * PROB_TOTAL, points: 0n });
   });
@@ -90,18 +90,49 @@ describe('scores', () => {
     // p = 10/20/40/20/10 %, truth in bucket 2. P = 1000, 3000, 7000, 9000; O = 0, 0, 10000, 10000.
     // rps = 1000² + 3000² + 3000² + 1000² = 20_000_000; points = 1e6 − 2e7·1e6/4e8 = 950_000.
     // brier = 1000² + 2000² + 6000² + 2000² + 1000² = 46_000_000.
-    expect(scoreBuckets(Q, bp(1000, 2000, 4000, 2000, 1000), 1100n)).toEqual({ outcome: 2, rps: 20_000_000n, brier: 46_000_000n, points: 950_000n });
+    expect(scoreBuckets(Q, bp(1000, 2000, 4000, 2000, 1000), 1100n)).toEqual({ outcome: 2, rps: 20_000_000n, loss: 20_000_000n * 360_360n / 4n, brier: 46_000_000n, points: 950_000n });
   });
 
   it('refuses a bad forecast', () => {
     expect(() => scoreBuckets(Q, bp(5000, 5000), 1100n)).toThrow(RangeError);
   });
 
-  it('honest odds earn the most expected points (proper score)', () => {
+  it('ranking uses the exact loss, not the rounded points', () => {
+    // Both round to 1,000,000 points, but the second spread is slightly worse and must rank lower.
+    const sure = scoreBuckets(Q, bp(0, 0, 10000, 0, 0), 1150n);
+    const nearly = scoreBuckets(Q, bp(0, 1, 9999, 0, 0), 1150n);
+    expect(nearly.points).toBe(sure.points);
+    expect(nearly.loss).toBeGreaterThan(sure.loss);
+    expect(compareLoss(sure, nearly)).toBeLessThan(0);
+    expect(compareLoss(nearly, sure)).toBeGreaterThan(0);
+    expect(compareLoss(sure, sure)).toBe(0);
+    // loss = rps · LOSS_SCALE / (K − 1), exactly, for every K.
+    for (let count = 2; count <= 16; count += 1) {
+      const q = { lo: 1000n, width: 100n, count };
+      const probs = Array.from({ length: count }, (_, i) => (i === 0 ? PROB_TOTAL - BigInt(count - 1) : 1n));
+      const s = scoreBuckets(q, probs, 1000n + 100n * BigInt(count));
+      expect(s.loss * BigInt(count - 1)).toBe(s.rps * LOSS_SCALE);
+    }
+  });
+
+  it('near-neighbour reports never beat honest odds on expected exact loss (2 buckets, belief 0.1 %)', () => {
+    const q2 = { lo: 1000n, width: 100n, count: 2 };
+    const belief = [10, 9990];
+    const truthIn = [500n, 1500n];
+    const expectedLoss = (report: number[]) =>
+      belief.reduce((acc, b, i) => acc + BigInt(b) * scoreBuckets(q2, report.map(BigInt), truthIn[i]).loss, 0n);
+    const honest = expectedLoss(belief);
+    for (let d = -5; d <= 5; d += 1) {
+      if (d === 0) continue;
+      expect(expectedLoss([10 + d, 9990 - d])).toBeGreaterThan(honest);
+    }
+  });
+
+  it('honest odds earn the lowest expected loss (proper score)', () => {
     const belief = [500, 1500, 4000, 3000, 1000];
     const truthIn = [500n, 1050n, 1150n, 1250n, 1350n]; // one truth value inside each bucket
     const expected = (report: number[]) =>
-      belief.reduce((acc, b, i) => acc + BigInt(b) * scoreBuckets(Q, report.map(BigInt), truthIn[i]).points, 0n);
+      belief.reduce((acc, b, i) => acc + BigInt(b) * scoreBuckets(Q, report.map(BigInt), truthIn[i]).loss, 0n);
     const honest = expected(belief);
     const others = [
       [0, 0, 10000, 0, 0], // all-in on the most likely bucket
@@ -110,6 +141,6 @@ describe('scores', () => {
       [1000, 2000, 3500, 2500, 1000], // a little flatter
       [500, 1000, 4500, 3000, 1000], // a little sharper
     ];
-    for (const r of others) expect(honest).toBeGreaterThan(expected(r));
+    for (const r of others) expect(honest).toBeLessThan(expected(r));
   });
 });

@@ -25,12 +25,16 @@
  * 6. Scores, with P_k = p_0 + … + p_k and O_k = 10000 if k >= outcome else 0:
  *      rps    = Σ_{k=0}^{K−2} (P_k − O_k)²                      0 ..= (K−1)·10000²
  *      brier  = Σ_{i=0}^{K−1} (p_i − 10000·[i = outcome])²      0 ..= 2·10000²   (shown, not ranked)
- *      points = 1_000_000 − rps · 1_000_000 / ((K−1)·10000²)    0 ..= 1_000_000  (ranked)
- *    The divisor depends only on the question, never on the outcome, so points stay an affine function of
- *    rps and keep it proper (a divisor that depended on the outcome, like a "skill vs uniform" ratio, would
- *    not). Truncation costs under one point.
+ *      loss   = rps · LOSS_SCALE / (K−1)                        exact: LOSS_SCALE = lcm(1..15) = 360360  (RANKED)
+ *      points = 1_000_000 − rps · 1_000_000 / ((K−1)·10000²)    0 ..= 1_000_000  (DISPLAY ONLY)
+ * 7. Ranking (compareLoss). Lower loss ranks higher; totals add loss exactly. `loss` is rps times a constant
+ *    that depends only on the question (never on the outcome), with no rounding, so it is exactly as proper as
+ *    RPS: the honest report has the lowest expected loss. `points` is rounded per outcome, and rounding can
+ *    reward a report one basis point away from the truth (2 buckets, belief [10, 9990]: [9, 9991] has higher
+ *    expected rounded points), so points are never ranked or summed for ranking.
  *
- * Integer division truncates toward zero. Widths: (K−1)·10000² <= 15·10^8; rps·10^6 <= 1.5·10^15 < 2^63.
+ * Integer division truncates toward zero. Widths: (K−1)·10000² <= 15·10^8; rps·10^6 <= 1.5·10^15;
+ * loss <= 360360·10^8 ≈ 3.6·10^13 per question, so 250,000 summed questions stay below 2^63.
  */
 
 export const PROB_TOTAL = 10_000n;
@@ -39,6 +43,8 @@ export const MAX_BUCKETS = 16;
 export const POINTS_MAX = 1_000_000n;
 export const DAY_S = 86_400;
 export const MIN_COVERED_HOURS = 18;
+/** lcm(1..=MAX_BUCKETS−1): every K−1 divides it, so loss is an exact integer. */
+export const LOSS_SCALE = 360_360n;
 
 export interface BucketQuestion {
   /** Lower edge of bucket 1, in 0.01 °C. */
@@ -99,7 +105,20 @@ export function bucketIndex(q: BucketQuestion, value: bigint): number {
   return Number(i > last ? last : i);
 }
 
-export interface BucketScore { outcome: number; rps: bigint; brier: bigint; points: bigint }
+export interface BucketScore {
+  outcome: number;
+  rps: bigint;
+  /** Exact, comparable across questions: rank and sum this. */
+  loss: bigint;
+  brier: bigint;
+  /** Rounded, for display only: never rank on it. */
+  points: bigint;
+}
+
+/** Rule 7: negative when `a` ranks above `b` (lower loss). */
+export function compareLoss(a: Pick<BucketScore, 'loss'>, b: Pick<BucketScore, 'loss'>): number {
+  return a.loss < b.loss ? -1 : a.loss > b.loss ? 1 : 0;
+}
 
 /** Rule 6. */
 export function scoreBuckets(q: BucketQuestion, probs: ReadonlyArray<bigint>, truth: bigint): BucketScore {
@@ -119,5 +138,6 @@ export function scoreBuckets(q: BucketQuestion, probs: ReadonlyArray<bigint>, tr
     }
   }
   const rpsMax = BigInt(q.count - 1) * PROB_TOTAL * PROB_TOTAL;
-  return { outcome, rps, brier, points: POINTS_MAX - (rps * POINTS_MAX) / rpsMax };
+  const loss = rps * (LOSS_SCALE / BigInt(q.count - 1));
+  return { outcome, rps, loss, brier, points: POINTS_MAX - (rps * POINTS_MAX) / rpsMax };
 }
