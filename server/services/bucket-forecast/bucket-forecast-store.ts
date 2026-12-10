@@ -14,7 +14,8 @@ export interface Question {
   status: QuestionStatus; highFp: bigint | null; outcome: number | null;
 }
 
-export interface StationDay { stationId: string; day: string; status: 'settled' | 'void'; highFp: bigint | null; coveredHours: number }
+/** One read window [dayStart, dayStart + 1 day) and its result. Keyed by the window, never rewritten. */
+export interface StationDay { stationId: string; dayStart: number; day: string; status: 'settled' | 'void'; highFp: bigint | null; coveredHours: number }
 
 export interface StoredForecast {
   stationId: string; stationAlias: string; day: string; forecaster: string; walletScheme: string; probs: bigint[];
@@ -31,19 +32,23 @@ export interface BucketStore {
   stations(entries: string[]): Promise<OpenStation[]>;
   question(stationId: string, day: string): Promise<Question | null>;
   questionsOn(stationIds: string[], days: string[]): Promise<Question[]>;
-  /** Questions still open whose local day has ended before `beforeDay` (oldest first). */
-  unsettled(stationId: string, beforeDay: string, limit: number): Promise<Question[]>;
+  /** Open questions whose stored window started at or before `endedBy` (unix s), oldest first. */
+  unsettled(stationId: string, endedBy: number, limit: number): Promise<Question[]>;
   insertQuestion(q: Omit<Question, 'status' | 'highFp' | 'outcome'>, nowSec: number): Promise<boolean>;
   /** Insert or replace the wallet's forecast while the question is open at nowSec; false when closed or missing. */
   upsertForecast(f: { stationId: string; day: string; forecaster: string; walletScheme: string; probs: bigint[] }, nowSec: number): Promise<boolean>;
   entries(stationId: string, day: string): Promise<number>;
   forecastsFor(stationId: string, day: string): Promise<Array<{ forecaster: string; probs: bigint[] }>>;
-  /** Write every score and mark the question settled (or void, with no scores) in one statement. */
-  settle(stationId: string, day: string, result: { status: 'settled'; highFp: bigint; outcome: number; scores: ForecastScoreRow[] } | { status: 'void' }, nowSec: number): Promise<void>;
-  stationDay(stationId: string, day: string): Promise<StationDay | null>;
-  saveStationDay(d: StationDay, nowSec: number): Promise<void>;
-  /** Newest settled high on or after `sinceDay`, before `beforeDay`. */
-  latestHigh(stationId: string, sinceDay: string, beforeDay: string): Promise<bigint | null>;
+  /**
+   * Move an open question to settled (with every score) or void, in one statement. Scores are written only by
+   * the call that wins the open -> settled transition; any later or losing call changes nothing and returns false.
+   */
+  settle(stationId: string, day: string, result: { status: 'settled'; highFp: bigint; outcome: number; scores: ForecastScoreRow[] } | { status: 'void' }, nowSec: number): Promise<boolean>;
+  stationDay(stationId: string, dayStart: number): Promise<StationDay | null>;
+  /** First write wins; returns the persisted record (which may be another worker's). */
+  saveStationDay(d: StationDay, nowSec: number): Promise<StationDay>;
+  /** Newest settled high of a window starting in [sinceStart, beforeStart). */
+  latestHigh(stationId: string, sinceStart: number, beforeStart: number): Promise<bigint | null>;
   mine(forecaster: string, limit: number): Promise<StoredForecast[]>;
   scoredSince(fromDay: string, toDay: string): Promise<Array<{ forecaster: string; loss: bigint; points: number }>>;
 }
@@ -63,7 +68,7 @@ function toQuestion(r: any): Question {
 }
 
 export function sqlBucketStore(query: Query): BucketStore {
-  return {
+  const store: BucketStore = {
     async stations(entries) {
       if (entries.length === 0) return [];
       const mod: any = await import('../../utils/station-alias.js');
@@ -87,9 +92,9 @@ export function sqlBucketStore(query: Query): BucketStore {
       return (await query(`SELECT ${QUESTION_COLS} FROM bucket_questions WHERE station_id = ANY($1::text[]) AND day = ANY($2::date[])
         ORDER BY day, station_alias`, [stationIds, days])).rows.map(toQuestion);
     },
-    async unsettled(stationId, beforeDay, limit) {
-      return (await query(`SELECT ${QUESTION_COLS} FROM bucket_questions WHERE station_id = $1 AND status = 'open' AND day < $2::date
-        ORDER BY day ASC LIMIT $3`, [stationId, beforeDay, limit])).rows.map(toQuestion);
+    async unsettled(stationId, endedBy, limit) {
+      return (await query(`SELECT ${QUESTION_COLS} FROM bucket_questions WHERE station_id = $1 AND status = 'open' AND day_start <= to_timestamp($2)
+        ORDER BY day_start ASC LIMIT $3`, [stationId, endedBy, limit])).rows.map(toQuestion);
     },
     async insertQuestion(q, nowSec) {
       const rows = (await query(`INSERT INTO bucket_questions (station_id, station_alias, day, lon_tenths, day_start, closes_at, lo_fp, width_fp,
@@ -121,36 +126,46 @@ export function sqlBucketStore(query: Query): BucketStore {
     },
     async settle(stationId, day, result, nowSec) {
       if (result.status === 'void') {
-        await query(`UPDATE bucket_questions SET status = 'void', settled_at = to_timestamp($3)
-          WHERE station_id = $1 AND day = $2::date AND status = 'open'`, [stationId, day, nowSec]);
-        return;
+        const rows = (await query(`UPDATE bucket_questions SET status = 'void', settled_at = to_timestamp($3)
+          WHERE station_id = $1 AND day = $2::date AND status = 'open' RETURNING station_id`, [stationId, day, nowSec])).rows;
+        return rows.length === 1;
       }
-      // One statement: the scores and the question's status land together or not at all.
-      await query(`WITH s AS (
+      // One statement. The scores join the question row this statement moved out of 'open': a call that does not
+      // win that transition (already settled or void, or a racing worker that committed first) writes nothing.
+      const rows = (await query(`WITH q AS (
+          UPDATE bucket_questions SET status = 'settled', high_fp = $3, outcome = $4, settled_at = to_timestamp($6)
+          WHERE station_id = $1 AND day = $2::date AND status = 'open'
+          RETURNING station_id, day
+        ), s AS (
           SELECT * FROM jsonb_to_recordset($5::text::jsonb) AS x(forecaster text, rps text, loss text, brier text, points integer)
-        ), upd AS (
+        ), f AS (
           UPDATE bucket_forecasts f SET rps = s.rps, loss = s.loss, brier = s.brier, points = s.points, scored_at = to_timestamp($6)
-          FROM s WHERE f.station_id = $1 AND f.day = $2::date AND f.forecaster = s.forecaster
+          FROM s, q WHERE f.station_id = q.station_id AND f.day = q.day AND f.forecaster = s.forecaster
           RETURNING f.forecaster
         )
-        UPDATE bucket_questions SET status = 'settled', high_fp = $3, outcome = $4, settled_at = to_timestamp($6)
-        WHERE station_id = $1 AND day = $2::date AND status = 'open'`,
+        SELECT station_id FROM q`,
       [stationId, day, result.highFp.toString(), result.outcome,
-        JSON.stringify(result.scores.map((s) => ({ forecaster: s.forecaster, rps: s.rps.toString(), loss: s.loss.toString(), brier: s.brier.toString(), points: s.points }))),
-        nowSec]);
+        JSON.stringify(result.scores.map((x) => ({ forecaster: x.forecaster, rps: x.rps.toString(), loss: x.loss.toString(), brier: x.brier.toString(), points: x.points }))),
+        nowSec])).rows;
+      return rows.length === 1;
     },
-    async stationDay(stationId, day) {
-      const r = (await query('SELECT station_id, day::text AS day, status, high_fp, covered_hours FROM bucket_station_days WHERE station_id = $1 AND day = $2::date', [stationId, day])).rows[0];
-      return r ? { stationId: String(r.station_id), day: isoDay(r.day), status: r.status, highFp: big(r.high_fp), coveredHours: Number(r.covered_hours) } : null;
+    async stationDay(stationId, dayStart) {
+      const r = (await query(`SELECT station_id, extract(epoch FROM day_start)::bigint AS day_start, day::text AS day, status, high_fp, covered_hours
+        FROM bucket_station_days WHERE station_id = $1 AND day_start = to_timestamp($2)`, [stationId, dayStart])).rows[0];
+      return r ? { stationId: String(r.station_id), dayStart: Number(r.day_start), day: isoDay(r.day), status: r.status, highFp: big(r.high_fp), coveredHours: Number(r.covered_hours) } : null;
     },
     async saveStationDay(d, nowSec) {
-      await query(`INSERT INTO bucket_station_days (station_id, day, status, high_fp, covered_hours, read_at)
-        VALUES ($1, $2::date, $3, $4, $5, to_timestamp($6)) ON CONFLICT (station_id, day) DO NOTHING`,
-      [d.stationId, d.day, d.status, d.highFp === null ? null : d.highFp.toString(), d.coveredHours, nowSec]);
+      await query(`INSERT INTO bucket_station_days (station_id, day_start, day, status, high_fp, covered_hours, read_at)
+        VALUES ($1, to_timestamp($2), $3::date, $4, $5, $6, to_timestamp($7)) ON CONFLICT (station_id, day_start) DO NOTHING`,
+      [d.stationId, d.dayStart, d.day, d.status, d.highFp === null ? null : d.highFp.toString(), d.coveredHours, nowSec]);
+      // A separate statement, so it sees a row another worker committed while this insert waited on it.
+      const kept = await store.stationDay(d.stationId, d.dayStart);
+      if (!kept) throw new Error('station day not persisted');
+      return kept;
     },
-    async latestHigh(stationId, sinceDay, beforeDay) {
+    async latestHigh(stationId, sinceStart, beforeStart) {
       const r = (await query(`SELECT high_fp FROM bucket_station_days WHERE station_id = $1 AND status = 'settled'
-        AND day >= $2::date AND day < $3::date ORDER BY day DESC LIMIT 1`, [stationId, sinceDay, beforeDay])).rows[0];
+        AND day_start >= to_timestamp($2) AND day_start < to_timestamp($3) ORDER BY day_start DESC LIMIT 1`, [stationId, sinceStart, beforeStart])).rows[0];
       return r ? BigInt(String(r.high_fp)) : null;
     },
     async mine(forecaster, limit) {
@@ -174,4 +189,5 @@ export function sqlBucketStore(query: Query): BucketStore {
         .map((r) => ({ forecaster: String(r.forecaster), loss: BigInt(String(r.loss)), points: Number(r.points) }));
     },
   };
+  return store;
 }

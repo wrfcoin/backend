@@ -24,7 +24,7 @@ import { nodeJobReadsPerMinute, processNodeReadClock, reserveNodeReads, type Nod
 import { countsAsReading, numberToFixedPoint } from '../forecast-score/practice-score.js';
 import { DAY_S, MIN_COVERED_HOURS, bucketIndex, dailyHigh, scoreBuckets, type DayReading } from '../forecast-score/bucket-score.js';
 import {
-  CENTRE_LOOKBACK_DAYS, SETTLE_DELAY_S, bucketForecastsEnabled, dayFromIso, dayIso, localDayAt, openStationEntries, questionAround, questionTimes,
+  CENTRE_LOOKBACK_DAYS, SETTLE_DELAY_S, bucketForecastsEnabled, dayIso, localDayAt, openStationEntries, questionAround, questionTimes,
 } from './bucket-forecast.js';
 import { sqlBucketStore, type BucketStore, type OpenStation, type StationDay } from './bucket-forecast-store.js';
 
@@ -46,9 +46,12 @@ export interface PassDeps {
 }
 export interface PassCounts { settled: number; voided: number; created: number; daysRead: number; failed: number; nodeReads: number; nodeBusy: boolean }
 
-/** The station's high for `day` from chain readings, or 'not_yet' while the tip is before day end + delay. */
-export async function readStationDay(get: Core4Get, station: OpenStation, day: number): Promise<StationDay | 'not_yet'> {
-  const { dayStart, settleAfter } = questionTimes(station.lonTenths, day);
+/**
+ * The station's high over the window [dayStart, dayStart + 1 day) from chain readings, or 'not_yet' while the
+ * tip is before the window end + SETTLE_DELAY_S. `day` is only the label stored with it.
+ */
+export async function readStationDay(get: Core4Get, stationId: string, dayStart: number, day: string): Promise<StationDay | 'not_yet'> {
+  const settleAfter = dayStart + DAY_S + SETTLE_DELAY_S;
   const tip = await chainTip(get);
   if (tip.time < settleAfter) return 'not_yet';
   const from = await firstHeightAtOrAfter(get, dayStart, tip);
@@ -56,7 +59,7 @@ export async function readStationDay(get: Core4Get, station: OpenStation, day: n
   const readings: DayReading[] = [];
   if (from <= to) {
     const calls = Math.ceil((to - from + 1) / HEIGHTS_PER_CALL) * 4 + 4;
-    for (const r of await stationReadings(get, station.stationId, from, to, calls)) {
+    for (const r of await stationReadings(get, stationId, from, to, calls)) {
       const value = numberToFixedPoint(r.values.temperature_c);
       if (value === null) continue;
       readings.push({ observedAt: r.observedAt, value, counts: countsAsReading('temperature_c', { value, hasQuorum: r.hasQuorum, provenance: r.provenanceClass }) });
@@ -65,7 +68,7 @@ export async function readStationDay(get: Core4Get, station: OpenStation, day: n
   const hours = new Set(readings.filter((r) => r.counts && r.observedAt >= dayStart && r.observedAt < dayStart + DAY_S)
     .map((r) => Math.floor((r.observedAt - dayStart) / 3600))).size;
   const high = dailyHigh(readings, dayStart);
-  return { stationId: station.stationId, day: dayIso(day), status: high === null ? 'void' : 'settled', highFp: high, coveredHours: hours };
+  return { stationId, dayStart, day, status: high === null ? 'void' : 'settled', highFp: high, coveredHours: hours };
 }
 
 export async function runBucketPass(deps: PassDeps): Promise<PassCounts> {
@@ -85,30 +88,29 @@ export async function runBucketPass(deps: PassDeps): Promise<PassCounts> {
   };
   const { store, nowSec } = deps;
 
-  /** Stored day, else read it (within the pass budget), else null. */
-  const dayFor = async (station: OpenStation, day: number): Promise<StationDay | null> => {
-    const kept = await store.stationDay(station.stationId, dayIso(day));
+  /** The persisted result for this window, else read and persist it (within the pass budget), else null. */
+  const dayFor = async (stationId: string, dayStart: number, day: string): Promise<StationDay | null> => {
+    const kept = await store.stationDay(stationId, dayStart);
     if (kept) return kept;
-    if (nowSec < questionTimes(station.lonTenths, day).settleAfter || counts.daysRead >= maxDays) return null;
-    const read = await readStationDay(get, station, day);
+    if (nowSec < dayStart + DAY_S + SETTLE_DELAY_S || counts.daysRead >= maxDays) return null;
+    const read = await readStationDay(get, stationId, dayStart, day);
     if (read === 'not_yet') return null;
     counts.daysRead += 1;
-    await store.saveStationDay(read, nowSec);
-    return read;
+    // First write wins: settle on what was persisted, which may be another worker's result.
+    return store.saveStationDay(read, nowSec);
   };
 
   for (const station of deps.stations) {
     if (counts.nodeBusy) break;
     try {
       const today = localDayAt(station.lonTenths, nowSec);
-      for (const q of await store.unsettled(station.stationId, dayIso(today), UNSETTLED_PER_STATION)) {
-        const qDay = dayFromIso(q.day);
-        if (qDay === null) continue;
-        const d = await dayFor(station, qDay);
+      // Each question settles over the window it advertised (its stored day_start), whatever the station's
+      // longitude is now.
+      for (const q of await store.unsettled(station.stationId, nowSec - DAY_S - SETTLE_DELAY_S, UNSETTLED_PER_STATION)) {
+        const d = await dayFor(station.stationId, q.dayStart, q.day);
         if (!d) continue;
         if (d.status === 'void' || d.highFp === null) {
-          await store.settle(station.stationId, q.day, { status: 'void' }, nowSec);
-          counts.voided += 1;
+          if (await store.settle(station.stationId, q.day, { status: 'void' }, nowSec)) counts.voided += 1;
           continue;
         }
         const question = { lo: q.loFp, width: q.widthFp, count: q.count };
@@ -118,16 +120,16 @@ export async function runBucketPass(deps: PassDeps): Promise<PassCounts> {
           const s = scoreBuckets(question, f.probs, d.highFp);
           scores.push({ forecaster: f.forecaster, rps: s.rps, loss: s.loss, brier: s.brier, points: Number(s.points) });
         }
-        await store.settle(station.stationId, q.day, { status: 'settled', highFp: d.highFp, outcome, scores }, nowSec);
-        counts.settled += 1;
+        if (await store.settle(station.stationId, q.day, { status: 'settled', highFp: d.highFp, outcome, scores }, nowSec)) counts.settled += 1;
       }
 
       const tomorrow = today + 1;
       if (!(await store.question(station.stationId, dayIso(tomorrow)))) {
-        const prev = await dayFor(station, today - 1);
+        // Centring only: yesterday in the station's current local day.
+        const prev = await dayFor(station.stationId, questionTimes(station.lonTenths, today - 1).dayStart, dayIso(today - 1));
         const high = prev?.status === 'settled' && prev.highFp !== null
           ? prev.highFp
-          : await store.latestHigh(station.stationId, dayIso(today - CENTRE_LOOKBACK_DAYS), dayIso(today));
+          : await store.latestHigh(station.stationId, questionTimes(station.lonTenths, today - CENTRE_LOOKBACK_DAYS).dayStart, questionTimes(station.lonTenths, today).dayStart);
         if (high !== null) {
           const b = questionAround(high);
           const t = questionTimes(station.lonTenths, tomorrow);

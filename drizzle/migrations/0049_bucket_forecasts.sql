@@ -10,6 +10,9 @@
 CREATE TABLE IF NOT EXISTS bucket_station_days (
   -- Raw chain station id: internal only. Public output uses the station alias.
   station_id text NOT NULL CHECK (length(station_id) BETWEEN 1 AND 128),
+  -- The window read: [day_start, day_start + 1 day). A question settles on the window it advertised (its own
+  -- day_start), so the key is the window, not the day: a station that moves gets a new window, not a rewrite.
+  day_start timestamptz NOT NULL,
   -- The station's local standard day (bucket-score.ts rule 3), as the UTC calendar date of the same number.
   day date NOT NULL,
   status text NOT NULL CHECK (status IN ('settled', 'void')),
@@ -17,7 +20,7 @@ CREATE TABLE IF NOT EXISTS bucket_station_days (
   high_fp text CHECK (high_fp ~ '^-?[0-9]{1,6}$'),
   covered_hours integer NOT NULL CHECK (covered_hours BETWEEN 0 AND 24),
   read_at timestamptz NOT NULL,
-  PRIMARY KEY (station_id, day),
+  PRIMARY KEY (station_id, day_start),
   CHECK ((status = 'settled') = (high_fp IS NOT NULL))
 );
 --> statement-breakpoint

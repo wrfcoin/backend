@@ -109,7 +109,7 @@ function memoryStore(stations: OpenStation[] = [ST]) {
     async stations(entries) { return stations.filter((s) => entries.includes(s.stationId) || entries.includes(s.stationAlias)); },
     async question(s, d) { return questions.get(k(s, d)) ?? null; },
     async questionsOn(ids, ds) { return [...questions.values()].filter((q) => ids.includes(q.stationId) && ds.includes(q.day)); },
-    async unsettled(s, before, limit) { return [...questions.values()].filter((q) => q.stationId === s && q.status === 'open' && q.day < before).sort((a, b) => (a.day < b.day ? -1 : 1)).slice(0, limit); },
+    async unsettled(s, endedBy, limit) { return [...questions.values()].filter((q) => q.stationId === s && q.status === 'open' && q.dayStart <= endedBy).sort((a, b) => a.dayStart - b.dayStart).slice(0, limit); },
     async insertQuestion(q) { if (questions.has(k(q.stationId, q.day))) return false; questions.set(k(q.stationId, q.day), { ...q, status: 'open', highFp: null, outcome: null }); return true; },
     async upsertForecast(f, nowSec) {
       const q = questions.get(k(f.stationId, f.day));
@@ -121,15 +121,20 @@ function memoryStore(stations: OpenStation[] = [ST]) {
     async forecastsFor(s, d) { return [...forecasts.entries()].filter(([x]) => x.startsWith(`${k(s, d)}|`)).map(([, f]) => ({ forecaster: f.forecaster, probs: f.probs })); },
     async settle(s, d, result) {
       const q = questions.get(k(s, d));
-      if (!q || q.status !== 'open') return;
-      if (result.status === 'void') { q.status = 'void'; return; }
+      if (!q || q.status !== 'open') return false;
+      if (result.status === 'void') { q.status = 'void'; return true; }
       for (const sc of result.scores) { const f = forecasts.get(`${k(s, d)}|${sc.forecaster}`); if (f) f.score = sc; }
       Object.assign(q, { status: 'settled', highFp: result.highFp, outcome: result.outcome });
+      return true;
     },
-    async stationDay(s, d) { return days.get(k(s, d)) ?? null; },
-    async saveStationDay(d) { if (!days.has(k(d.stationId, d.day))) days.set(k(d.stationId, d.day), d); },
+    async stationDay(s, start) { return days.get(`${s}|${start}`) ?? null; },
+    async saveStationDay(d) {
+      const key = `${d.stationId}|${d.dayStart}`;
+      if (!days.has(key)) days.set(key, d);
+      return days.get(key) as StationDay;
+    },
     async latestHigh(s, since, before) {
-      const hit = [...days.values()].filter((d) => d.stationId === s && d.status === 'settled' && d.day >= since && d.day < before).sort((a, b) => (a.day < b.day ? 1 : -1))[0];
+      const hit = [...days.values()].filter((d) => d.stationId === s && d.status === 'settled' && d.dayStart >= since && d.dayStart < before).sort((a, b) => b.dayStart - a.dayStart)[0];
       return hit ? hit.highFp : null;
     },
     async mine(forecaster) {
@@ -337,7 +342,7 @@ describe('settle job', () => {
     const chain = fakeChain(now, hourly(D0 - 1, 24));
     const c = await pass(store, now, chain);
     expect(c).toMatchObject({ created: 1, daysRead: 1, failed: 0, nodeBusy: false });
-    expect(await store.stationDay(STATION, dayIso(D0 - 1))).toEqual({ stationId: STATION, day: dayIso(D0 - 1), status: 'settled', highFp: 1230n, coveredHours: 24 });
+    expect(await store.stationDay(STATION, localDayStart(LON, D0 - 1))).toEqual({ stationId: STATION, dayStart: localDayStart(LON, D0 - 1), day: dayIso(D0 - 1), status: 'settled', highFp: 1230n, coveredHours: 24 });
     expect(await store.question(STATION, dayIso(D0 + 1))).toMatchObject({ loFp: 900n, widthFp: 100n, count: 8, status: 'open', closesAt: questionTimes(LON, D0 + 1).closesAt });
     // Next pass: nothing more to read or make.
     expect(await pass(store, now + 600, chain)).toMatchObject({ created: 0, daysRead: 0, nodeReads: 0 });
@@ -373,18 +378,18 @@ describe('settle job', () => {
     const late = { observedAt: START - 120, temperature: 20, landedAt: START + SETTLE_DELAY_S - 300 };
     const tooLate = { observedAt: START - 60, temperature: 25, landedAt: START + SETTLE_DELAY_S + 60 };
     await pass(store, now, fakeChain(now, [...hourly(D0 - 1, 24), late, tooLate]));
-    expect((await store.stationDay(STATION, dayIso(D0 - 1)))?.highFp).toBe(2000n);
+    expect((await store.stationDay(STATION, localDayStart(LON, D0 - 1)))?.highFp).toBe(2000n);
   });
 
   it('a day with too few hours is void: the question gets no points, and tomorrow is centred on an older high', async () => {
     const store = memoryStore();
     await addQuestion(store, D0 - 1);
-    await store.saveStationDay({ stationId: STATION, day: dayIso(D0 - 3), status: 'settled', highFp: -250n, coveredHours: 24 }, 0);
+    await store.saveStationDay({ stationId: STATION, dayStart: localDayStart(LON, D0 - 3), day: dayIso(D0 - 3), status: 'settled', highFp: -250n, coveredHours: 24 }, 0);
     const now = START + 2 * 3600;
     const c = await pass(store, now, fakeChain(now, hourly(D0 - 1, 17)));
     expect(c).toMatchObject({ voided: 1, created: 1 });
     expect((await store.question(STATION, dayIso(D0 - 1)))?.status).toBe('void');
-    expect((await store.stationDay(STATION, dayIso(D0 - 1)))).toMatchObject({ status: 'void', highFp: null, coveredHours: 17 });
+    expect((await store.stationDay(STATION, localDayStart(LON, D0 - 1)))).toMatchObject({ status: 'void', highFp: null, coveredHours: 17 });
     expect((await store.question(STATION, dayIso(D0 + 1)))?.loFp).toBe(-600n);
   });
 
@@ -394,6 +399,37 @@ describe('settle job', () => {
     const now = START + SETTLE_DELAY_S - 1;
     const chain = fakeChain(now, hourly(D0 - 1, 24));
     expect(await pass(store, now, chain)).toMatchObject({ settled: 0, created: 0, daysRead: 0, nodeReads: 0 });
+  });
+
+  it('settles on the day result that was persisted, even when another worker saved a different one first', async () => {
+    const store = memoryStore();
+    await addQuestion(store, D0 - 1);
+    store.forecasts.set(`${STATION}|${dayIso(D0 - 1)}|${W1}`, { forecaster: W1, walletScheme: 'ed25519', probs: bp(0, 0, 0, 0, 10000, 0, 0, 0), submittedAt: 0 });
+    const start = localDayStart(LON, D0 - 1);
+    const save = store.saveStationDay.bind(store);
+    // The other worker's result lands between our cache check and our insert.
+    store.saveStationDay = async (d, n) => {
+      await save({ ...d, status: 'settled', highFp: 1500n, coveredHours: 20 }, n);
+      return save(d, n);
+    };
+    const now = START + 2 * 3600;
+    await pass(store, now, fakeChain(now, hourly(D0 - 1, 24)));
+    const q = await store.question(STATION, dayIso(D0 - 1));
+    expect(q).toMatchObject({ status: 'settled', highFp: 1500n, outcome: 7 });
+    expect(store.forecasts.get(`${STATION}|${dayIso(D0 - 1)}|${W1}`)?.score.loss).toBe(scoreBuckets({ lo: 900n, width: 100n, count: 8 }, bp(0, 0, 0, 0, 10000, 0, 0, 0), 1500n).loss);
+    expect((await store.stationDay(STATION, start))?.highFp).toBe(1500n);
+  });
+
+  it('settles over the window the question advertised, even if the station has since moved across an offset boundary', async () => {
+    const moved = { ...ST, lonTenths: -990 }; // −99.0°: now UTC−7, the question was made at UTC−6
+    expect(localDayStart(moved.lonTenths, D0 - 1)).toBe(localDayStart(LON, D0 - 1) + 3600);
+    const store = memoryStore([moved]);
+    await addQuestion(store, D0 - 1);
+    const hot = { observedAt: START + 1800, temperature: 30 }; // inside the UTC−7 day D0−1, after the advertised one
+    const now = START + 3 * 3600;
+    await pass(store, now, fakeChain(now, [...hourly(D0 - 1, 24), hot]), { maxDaysRead: 1, stations: [moved] });
+    expect(await store.question(STATION, dayIso(D0 - 1))).toMatchObject({ status: 'settled', highFp: 1230n, outcome: 4 });
+    expect((await store.stationDay(STATION, localDayStart(LON, D0 - 1)))?.highFp).toBe(1230n);
   });
 
   it('a 429 ends the pass and keeps nothing half-done', async () => {
@@ -461,19 +497,21 @@ const PG_URL = process.env.BACKFILL_TEST_PG_URL;
     expect(await store.upsertForecast({ stationId: STATION, day: dayIso(D0 + 9), forecaster: W3, walletScheme: 'ed25519', probs: even }, 0)).toBe(false);
     expect(await store.entries(STATION, day)).toBe(2);
     expect(await store.forecastsFor(STATION, day)).toEqual([{ forecaster: W1, probs: sharp }, { forecaster: W2, probs: even }]);
-    expect((await store.unsettled(STATION, dayIso(D0 + 1), 5)).map((x) => x.day)).toEqual([day]);
-    expect(await store.unsettled(STATION, day, 5)).toEqual([]);
+    expect((await store.unsettled(STATION, t.dayStart, 5)).map((x) => x.day)).toEqual([day]);
+    expect(await store.unsettled(STATION, t.dayStart - 1, 5)).toEqual([]);
 
     const rule = { lo: -300n, width: 100n, count: 8 };
     const scores = (await store.forecastsFor(STATION, day)).map((f) => {
       const s = scoreBuckets(rule, f.probs, 50n);
       return { forecaster: f.forecaster, rps: s.rps, loss: s.loss, brier: s.brier, points: Number(s.points) };
     });
-    await store.settle(STATION, day, { status: 'settled', highFp: 50n, outcome: 4, scores }, t.settleAfter);
+    expect(await store.settle(STATION, day, { status: 'settled', highFp: 50n, outcome: 4, scores }, t.settleAfter)).toBe(true);
     expect(await store.question(STATION, day)).toMatchObject({ status: 'settled', highFp: 50n, outcome: 4 });
-    // A second settle is a no-op (status guard).
-    await store.settle(STATION, day, { status: 'void' }, t.settleAfter + 1);
-    expect((await store.question(STATION, day))?.status).toBe('settled');
+    // A second settle changes nothing: not the status, and not one score (different scores are offered).
+    expect(await store.settle(STATION, day, { status: 'void' }, t.settleAfter + 1)).toBe(false);
+    const other = scores.map((x) => ({ ...x, rps: 1n, loss: 1n, brier: 1n, points: 7 }));
+    expect(await store.settle(STATION, day, { status: 'settled', highFp: 999n, outcome: 7, scores: other }, t.settleAfter + 2)).toBe(false);
+    expect((await store.question(STATION, day))).toMatchObject({ status: 'settled', highFp: 50n, outcome: 4 });
 
     const mine = await store.mine(W1, 10);
     expect(mine).toHaveLength(1);
@@ -483,12 +521,44 @@ const PG_URL = process.env.BACKFILL_TEST_PG_URL;
     const rows = await store.scoredSince(dayIso(D0 - 1), dayIso(D0));
     expect(rows.sort((a, b) => (a.forecaster < b.forecaster ? -1 : 1))).toEqual(scores.map((s) => ({ forecaster: s.forecaster, loss: s.loss, points: s.points })));
 
-    await store.saveStationDay({ stationId: STATION, day: dayIso(D0 - 2), status: 'settled', highFp: -250n, coveredHours: 20 }, 0);
-    await store.saveStationDay({ stationId: STATION, day: dayIso(D0 - 1), status: 'void', highFp: null, coveredHours: 3 }, 0);
-    await store.saveStationDay({ stationId: STATION, day: dayIso(D0 - 1), status: 'settled', highFp: 9n, coveredHours: 24 }, 0); // kept: first write wins
-    expect(await store.stationDay(STATION, dayIso(D0 - 1))).toEqual({ stationId: STATION, day: dayIso(D0 - 1), status: 'void', highFp: null, coveredHours: 3 });
-    expect(await store.latestHigh(STATION, dayIso(D0 - 7), dayIso(D0))).toBe(-250n);
-    expect(await store.latestHigh(STATION, dayIso(D0 - 1), dayIso(D0))).toBeNull();
+    const s2 = localDayStart(LON, D0 - 2);
+    const s1 = localDayStart(LON, D0 - 1);
+    await store.saveStationDay({ stationId: STATION, dayStart: s2, day: dayIso(D0 - 2), status: 'settled', highFp: -250n, coveredHours: 20 }, 0);
+    const first = { stationId: STATION, dayStart: s1, day: dayIso(D0 - 1), status: 'void' as const, highFp: null, coveredHours: 3 };
+    expect(await store.saveStationDay(first, 0)).toEqual(first);
+    // First write wins, and the caller gets the persisted row back, not its own.
+    expect(await store.saveStationDay({ ...first, status: 'settled', highFp: 9n, coveredHours: 24 }, 0)).toEqual(first);
+    expect(await store.stationDay(STATION, s1)).toEqual(first);
+    // Another window for the same local day (a station that moved) is its own record.
+    expect(await store.stationDay(STATION, s1 + 3600)).toBeNull();
+    expect(await store.latestHigh(STATION, s1 - 7 * DAY_S, s1 + DAY_S)).toBe(-250n);
+    expect(await store.latestHigh(STATION, s1, s1 + DAY_S)).toBeNull();
+  });
+
+  it('a concurrent settle and void: exactly one wins, and the scores agree with the winner', async () => {
+    const sql2 = postgres(PG_URL as string, { max: 1, onnotice: () => {} });
+    try {
+      await sql2.unsafe(`SET search_path TO ${schema}`);
+      const store2 = sqlBucketStore(async (text, params = []) => ({ rows: await sql2.unsafe(text, params as any[]) }));
+      for (let round = 0; round < 6; round += 1) {
+        const d = D0 + 10 + round;
+        const t = questionTimes(LON, d);
+        const day = dayIso(d);
+        await store.insertQuestion({ stationId: STATION, stationAlias: ALIAS, day, lonTenths: LON, dayStart: t.dayStart, closesAt: t.closesAt, loFp: 0n, widthFp: 100n, count: 8 }, 0);
+        await store.upsertForecast({ stationId: STATION, day, forecaster: W1, walletScheme: 'ed25519', probs: bp(0, 0, 0, 0, 10000, 0, 0, 0) }, 0);
+        const score = { forecaster: W1, rps: 0n, loss: 0n, brier: 0n, points: 1_000_000 };
+        const [a, b] = round % 2 === 0
+          ? await Promise.all([store.settle(STATION, day, { status: 'settled', highFp: 350n, outcome: 4, scores: [score] }, t.settleAfter), store2.settle(STATION, day, { status: 'void' }, t.settleAfter)])
+          : await Promise.all([store2.settle(STATION, day, { status: 'void' }, t.settleAfter), store.settle(STATION, day, { status: 'settled', highFp: 350n, outcome: 4, scores: [score] }, t.settleAfter)]);
+        expect([a, b].filter(Boolean)).toHaveLength(1);
+        const q = await store.question(STATION, day);
+        const mine = (await store.mine(W1, 100)).find((f) => f.day === day);
+        if (q?.status === 'settled') expect(mine?.points).toBe(1_000_000);
+        else { expect(q?.status).toBe('void'); expect(mine?.points).toBeNull(); }
+      }
+    } finally {
+      await sql2.end({ timeout: 5 });
+    }
   });
 
   it('a void question keeps forecasts unscored', async () => {
@@ -499,5 +569,50 @@ const PG_URL = process.env.BACKFILL_TEST_PG_URL;
     await store.settle(STATION, day, { status: 'void' }, t.settleAfter);
     expect((await store.question(STATION, day))?.status).toBe('void');
     expect((await store.mine(W3, 5))[0]).toMatchObject({ points: null, loss: null });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------
+// The repo's migration runner (drizzle migrate, scripts/run-migrations.ts) from a database at 0047: it applies
+// the registrar's 0048 and then 0049, in journal order, and nothing twice.
+// ---------------------------------------------------------------------------------------------------
+(PG_URL ? describe : describe.skip)('migration runner from 0047', () => {
+  it('applies 0048_website_station_device_claims then 0049_bucket_forecasts', async () => {
+    const { Client } = require('pg');
+    const { drizzle } = require('drizzle-orm/node-postgres');
+    const { migrate } = require('drizzle-orm/node-postgres/migrator');
+    const { readFileSync } = require('node:fs');
+    const schema = `bucket_runner_${process.pid}`;
+    const client = new Client({ connectionString: PG_URL });
+    await client.connect();
+    try {
+      await client.query(`CREATE SCHEMA ${schema}`);
+      await client.query(`SET search_path TO ${schema}`);
+      const journal = JSON.parse(readFileSync('drizzle/migrations/meta/_journal.json', 'utf8'));
+      const tags = journal.entries.map((e: any) => e.tag);
+      expect(tags.slice(-3)).toEqual(['0047_bond_payout_history', '0048_website_station_device_claims', '0049_bucket_forecasts']);
+      // The runner applies entries whose `when` is newer than the last applied: 0047 < 0048 < 0049, and both newer
+      // than every earlier entry. (Older entries are not all in time order on main; that predates this change.)
+      const whens = journal.entries.map((e: any) => e.when);
+      const [w47, w48, w49] = whens.slice(-3);
+      expect(w47 < w48 && w48 < w49).toBe(true);
+      expect(Math.max(...whens.slice(0, -3))).toBeLessThan(w48);
+      expect(new Set(journal.entries.map((e: any) => e.idx)).size).toBe(journal.entries.length);
+      // A database at 0047: the runner's table with 0047 as the newest applied migration.
+      await client.query(`CREATE TABLE ${schema}.__drizzle_migrations (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at bigint)`);
+      const at47 = journal.entries.find((e: any) => e.tag === '0047_bond_payout_history');
+      await client.query(`INSERT INTO ${schema}.__drizzle_migrations (hash, created_at) VALUES ('seed-0047', $1)`, [at47.when]);
+      await migrate(drizzle(client), { migrationsFolder: 'drizzle/migrations', migrationsSchema: schema });
+      const applied = (await client.query(`SELECT created_at::text AS created_at FROM ${schema}.__drizzle_migrations ORDER BY id`)).rows.map((r: any) => Number(r.created_at));
+      expect(applied).toEqual([at47.when, ...journal.entries.slice(-2).map((e: any) => e.when)]);
+      const tables = (await client.query(`SELECT table_name FROM information_schema.tables WHERE table_schema = $1 ORDER BY table_name`, [schema])).rows.map((r: any) => r.table_name);
+      expect(tables).toEqual(expect.arrayContaining(['website_station_device_claims', 'bucket_questions', 'bucket_forecasts', 'bucket_station_days']));
+      // Run again: nothing more is applied.
+      await migrate(drizzle(client), { migrationsFolder: 'drizzle/migrations', migrationsSchema: schema });
+      expect(Number((await client.query(`SELECT count(*) AS n FROM ${schema}.__drizzle_migrations`)).rows[0].n)).toBe(3);
+    } finally {
+      await client.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await client.end();
+    }
   });
 });
