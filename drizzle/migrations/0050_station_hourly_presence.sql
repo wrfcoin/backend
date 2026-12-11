@@ -11,8 +11,11 @@
 -- Down (reversible): DROP TABLE station_hourly_presence;
 CREATE TABLE IF NOT EXISTS station_hourly_presence (
   station_id text NOT NULL CHECK (length(station_id) BETWEEN 1 AND 128),
-  -- Start of the hour (UTC). The hour is the finest time this table holds.
-  sampled_hour timestamptz NOT NULL CHECK (date_trunc('hour', sampled_hour) = sampled_hour),
+  -- Start of the hour (UTC). The hour is the finest time this table holds. Checked on the epoch,
+  -- which does not depend on the session time zone (date_trunc on a timestamptz would, and a
+  -- half-hour zone would then refuse every UTC hour).
+  sampled_hour timestamptz NOT NULL
+    CHECK (extract(epoch FROM sampled_hour) / 3600 = floor(extract(epoch FROM sampled_hour) / 3600)),
   reading_seen boolean NOT NULL,
   PRIMARY KEY (station_id, sampled_hour)
 );

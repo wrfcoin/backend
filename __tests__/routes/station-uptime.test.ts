@@ -50,7 +50,7 @@ describe('sampler: one presence row per station read', () => {
   const startMs = Math.floor((NOW_S * 1000) / HOUR_MS) * HOUR_MS + 10 * 60_000;
   const hourIso = new Date(startMs - 10 * 60_000).toISOString();
 
-  function setup(readings: Record<string, number | 'down' | 'refused' | null>, failPresence = false) {
+  function setup(readings: Record<string, number | 'down' | 'refused' | null>, failPresence = false, partial: string[] = []) {
     const presence: unknown[][] = [];
     const sql: string[] = [];
     const query = jest.fn(async (text: string, params: unknown[] = []) => {
@@ -70,7 +70,7 @@ describe('sampler: one presence row per station read', () => {
       if (r === 'down') return { kind: 'unavailable' as const, reason: 'CORE4_UNREACHABLE' };
       if (r === 'refused') return { kind: 'rejected' as const, status: 404, payload: {} };
       const items = r === null ? [] : [{ observed_at: nowS - r, values: { temperature_c: 10, humidity_percent: 70 } }];
-      return { kind: 'ok' as const, items, chainHeight: 100, fromHeight: 0, toHeight: 100, complete: true };
+      return { kind: 'ok' as const, items, chainHeight: 100, fromHeight: 0, toHeight: 100, complete: !partial.includes(id) };
     });
     const nws = { latest: jest.fn(async () => ({ stationIdentifier: 'KAAA', observedAt: nowS - 600, temperatureC: 9, humidityPct: 72, barometricHpa: 1010 })) };
     return { presence, sql, deps: { query, chainTail: { latest, lastSeenMs: async () => null } as any, nws, now: () => startMs, state: newSamplerState() } };
@@ -98,6 +98,13 @@ describe('sampler: one presence row per station read', () => {
     expect(counts).toMatchObject({ stored: 2, presence: 0, presenceErrors: 2 });
   });
 
+  it('a partial tail read is "not sampled" unless it already found a fresh reading', async () => {
+    const s = setup({ freshPartial: 300, emptyPartial: null, oldPartial: 2 * 3600 }, false, ['freshPartial', 'emptyPartial', 'oldPartial']);
+    const counts = await sampleStations({ ...s.deps, uptime: true });
+    expect(s.presence).toEqual([['freshPartial', hourIso, true]]);
+    expect(counts).toMatchObject({ presence: 1, presenceInconclusive: 2 });
+  });
+
   it('writes nothing when uptime is off', async () => {
     const s = setup({ fresh: 300 });
     const counts = await sampleStations({ ...s.deps, uptime: false });
@@ -111,7 +118,7 @@ describe('sampler: one presence row per station read', () => {
 });
 
 describe('GET /api/stations/:alias/uptime', () => {
-  function app(enabled: boolean, counts: Record<string, unknown> | null = { sampled_7: 160, seen_7: 150, sampled_30: 700, seen_30: 650 }) {
+  function app(enabled: boolean, counts: Record<string, unknown> | null = { sampled_7: 160, seen_7: 150, sampled_30: 700, seen_30: 650 }, authenticated = false) {
     const calls: Array<{ sql: string; params: unknown[] }> = [];
     const db = {
       execute: jest.fn(async (sql: string, params: unknown[] = []) => {
@@ -126,7 +133,7 @@ describe('GET /api/stations/:alias/uptime', () => {
     };
     const a = express();
     a.use('/api', createStationDetailRouter({
-      db, now: () => NOW_S * 1000, uptimeEnabled: () => enabled, isAuthenticated: () => false, readerToken: () => undefined,
+      db, now: () => NOW_S * 1000, uptimeEnabled: () => enabled, isAuthenticated: () => authenticated, readerToken: () => undefined,
     } as any));
     return { a, calls };
   }
@@ -161,9 +168,49 @@ describe('GET /api/stations/:alias/uptime', () => {
     expect((await request(app(true).a).get('/api/stations/alice-backyard-ws/uptime')).status).toBe(404);
   });
 
+  it('takes no query string and no raw id, even from an operator or reader bearer', async () => {
+    const anon = app(true);
+    for (const q of ['?days=90', '?x=1', '?a']) {
+      expect((await request(anon.a).get(`/api/stations/${alias}/uptime${q}`)).status).toBe(404);
+    }
+    const authed = app(true, undefined, true);
+    expect((await request(authed.a).get('/api/stations/alice-backyard-ws/uptime')).status).toBe(404);
+    expect(authed.calls.some((c) => c.sql === UPTIME_COUNTS_SQL)).toBe(false);
+    expect((await request(authed.a).get(`/api/stations/${alias}/uptime`)).status).toBe(200);
+  });
+
   it('answers the fixed 503 when the table is missing', async () => {
     const res = await request(app(true, null).a).get(`/api/stations/${alias}/uptime`);
     expect(res.status).toBe(503);
     expect(JSON.stringify(res.body)).not.toMatch(/relation|station_hourly_presence/);
+  });
+});
+
+// Migration 0050 against a real Postgres (CI's service; skipped without BACKFILL_TEST_PG_URL). The hour check
+// must hold in any session time zone, including a half-hour one.
+const PG_URL = process.env.BACKFILL_TEST_PG_URL;
+(PG_URL ? describe : describe.skip)('migration 0050 hour check', () => {
+  it('accepts a UTC hour and refuses anything finer, in a +05:30 session', async () => {
+    const { Client } = require('pg');
+    const { readFileSync } = require('node:fs');
+    const schema = `uptime_tz_${process.pid}`;
+    const client = new Client({ connectionString: PG_URL });
+    await client.connect();
+    try {
+      await client.query(`CREATE SCHEMA ${schema}`);
+      await client.query(`SET search_path TO ${schema}`);
+      await client.query('SET TIME ZONE \'Asia/Kolkata\'');
+      for (const stmt of readFileSync('drizzle/migrations/0050_station_hourly_presence.sql', 'utf8').split('--> statement-breakpoint')) {
+        await client.query(stmt);
+      }
+      const insert = (hour: string) => client.query('INSERT INTO station_hourly_presence (station_id, sampled_hour, reading_seen) VALUES ($1, $2, true)', ['s', hour]);
+      await expect(insert('2026-12-11T10:00:00Z')).resolves.toBeDefined();
+      await expect(insert('2026-12-11T11:30:00Z')).rejects.toThrow(/check constraint/);
+      await expect(insert('2026-12-11T12:00:00.5Z')).rejects.toThrow(/check constraint/);
+      await expect(insert('2026-12-11T13:00:30Z')).rejects.toThrow(/check constraint/);
+    } finally {
+      await client.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await client.end();
+    }
   });
 });

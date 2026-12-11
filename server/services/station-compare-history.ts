@@ -317,6 +317,8 @@ export interface SamplerCounts {
   nodeUnavailable: boolean; nodeBusy: boolean; backingOff: boolean;
   /** Uptime rows stored, and uptime writes that failed (a failure never stops the pass). */
   presence: number; presenceErrors: number;
+  /** Station reads that could not say "no reading" for sure (partial tail): no uptime row. */
+  presenceInconclusive: number;
 }
 
 const INSERT_SQL = `INSERT INTO station_compare_samples
@@ -332,7 +334,7 @@ export async function sampleStations(deps: SamplerDeps): Promise<SamplerCounts> 
   const counts: SamplerCounts = {
     stations: 0, alreadySampled: 0, alreadyTried: 0, read: 0, stored: 0, noReading: 0, noReference: 0,
     referenceOnHold: 0, referenceErrors: 0, refused: 0, nodeUnavailable: false, nodeBusy: false, backingOff: false,
-    presence: 0, presenceErrors: 0,
+    presence: 0, presenceErrors: 0, presenceInconclusive: 0,
   };
   const uptime = deps.uptime ?? stationUptimeEnabled();
   if (state.resumeAt > now()) { counts.backingOff = true; return counts; }
@@ -421,12 +423,18 @@ export async function sampleStations(deps: SamplerDeps): Promise<SamplerCounts> 
       // The node answered for this station this hour: one uptime row, whatever happens to the NWS pair below.
       // Seen = the newest chain reading is at most an hour old (the same freshness the pair uses).
       const seen = mine !== null && nowS - mine.observedAt <= SAMPLE_MAX_AGE_S && mine.observedAt <= nowS + 300;
-      try {
-        await deps.query(PRESENCE_UPSERT_SQL, [stationId, hourIso, seen]);
-        counts.presence += 1;
-      } catch {
-        // Table missing or database busy: uptime is best effort and must not cost the comparison its pass.
-        counts.presenceErrors += 1;
+      if (!seen && tail.complete !== true) {
+        // The walk stopped early (call cap or deadline): a fresh reading may be in the part not read.
+        // That is our uncertainty, not the station's downtime, so the hour stays "not sampled".
+        counts.presenceInconclusive += 1;
+      } else {
+        try {
+          await deps.query(PRESENCE_UPSERT_SQL, [stationId, hourIso, seen]);
+          counts.presence += 1;
+        } catch {
+          // Table missing or database busy: uptime is best effort and must not cost the comparison its pass.
+          counts.presenceErrors += 1;
+        }
       }
     }
     if (!mine || nowS - mine.observedAt > SAMPLE_MAX_AGE_S || mine.observedAt > nowS + 300

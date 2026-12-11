@@ -915,8 +915,14 @@ export function createStationDetailRouter(deps: {
   // reading, over 7 and 30 days. Public, by alias, no query string. Counts only: no timestamp, no location,
   // no reading. Off (404, no database read beyond the alias lookup) unless STATION_UPTIME_ENABLED=true.
   const uptimeEnabled = deps.uptimeEnabled ?? stationUptimeEnabled;
-  router.get('/stations/:stationId/uptime', failSafe(async (_req, res) => {
-    if (!uptimeEnabled()) return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'not found' } });
+  router.get('/stations/:stationId/uptime', failSafe(async (req, res) => {
+    const notFoundBody = { error: { code: 'NOT_FOUND', message: 'not found' } };
+    if (!uptimeEnabled()) return res.status(404).json(notFoundBody);
+    // Alias only and no query string, for every caller: the shared station middleware lets an
+    // operator/reader bearer use a raw id, which this public read does not take.
+    if (!isStationAlias(String(req.params.stationId ?? '')) || req.originalUrl.includes('?')) {
+      return res.status(404).json(notFoundBody);
+    }
     const view = await readUptime(
       (sql, params) => db.execute(sql, params) as Promise<{ rows: any[] }>,
       stationIdOf(res),
