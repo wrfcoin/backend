@@ -77,14 +77,16 @@ export const SET_ASIDE_STORED_MAC_SQL = `UPDATE weather_stations
   WHERE station_id = $1 AND metadata->'mac' = $2::jsonb`;
 
 /**
- * Stations with a website device claim or on chain through the website path,
- * among $1. Only run when both tables exist (they are created by migrations
- * 0045 and 0048, which may not be applied yet).
+ * Which of the two protecting tables exist. Each is checked on its own:
+ * migration 0045 (on-chain registrations) can be applied before 0048 (claims).
  */
-export const SELECT_LOCKED_STATIONS_SQL = `SELECT station_id FROM website_station_device_claims WHERE station_id = ANY($1::text[])
-  UNION SELECT station_id FROM website_station_chain_registrations WHERE status = 'on_chain' AND station_id = ANY($1::text[])`;
-export const CLAIM_TABLES_EXIST_SQL = `SELECT to_regclass('website_station_device_claims') IS NOT NULL
-  AND to_regclass('website_station_chain_registrations') IS NOT NULL AS present`;
+export const CLAIM_TABLES_EXIST_SQL = `SELECT to_regclass('website_station_device_claims') IS NOT NULL AS claims,
+  to_regclass('website_station_chain_registrations') IS NOT NULL AS chain`;
+/** Stations with a website device claim, among $1. */
+export const SELECT_CLAIMED_STATIONS_SQL = `SELECT station_id FROM website_station_device_claims WHERE station_id = ANY($1::text[])`;
+/** Stations on chain through the website path, among $1. */
+export const SELECT_ON_CHAIN_STATIONS_SQL = `SELECT station_id FROM website_station_chain_registrations
+  WHERE status = 'on_chain' AND station_id = ANY($1::text[])`;
 
 export interface MacNormalizationClient {
   query(sql: string, params?: unknown[]): Promise<{ rows: Array<Record<string, unknown>>; rowCount?: number | null }>;
@@ -102,9 +104,11 @@ export async function runStationMacNormalization(client: MacNormalizationClient,
     const read = await client.query(SELECT_STORED_MACS_SQL);
     const rows = read.rows.map((r) => ({ stationId: String(r.station_id), mac: r.mac }));
     const locked = new Set<string>();
-    if ((await client.query(CLAIM_TABLES_EXIST_SQL)).rows[0]?.present === true) {
-      const ids = rows.map((r) => r.stationId);
-      for (const r of (await client.query(SELECT_LOCKED_STATIONS_SQL, [ids])).rows) locked.add(String(r.station_id));
+    const tables = (await client.query(CLAIM_TABLES_EXIST_SQL)).rows[0] ?? {};
+    const ids = rows.map((r) => r.stationId);
+    for (const [present, sql] of [[tables.claims, SELECT_CLAIMED_STATIONS_SQL], [tables.chain, SELECT_ON_CHAIN_STATIONS_SQL]] as const) {
+      if (present !== true) continue;
+      for (const r of (await client.query(sql, [ids])).rows) locked.add(String(r.station_id));
     }
     const plan = planStationMacNormalization(rows, locked);
     let rewritten = 0;

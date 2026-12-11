@@ -86,3 +86,24 @@ export function deviceClaimHashes(salt: string, deviceId: string, provider?: str
  */
 export const CLAIMED_DEVICE_ELSEWHERE_SQL = `SELECT station_id FROM website_station_device_claims
       WHERE device_hash = ANY($1::text[]) AND station_id <> $2 LIMIT 1`;
+
+/**
+ * SQL: the key a stored value had under the rule used before MACs were
+ * checked (case and every non-hex character dropped), so 'aa:bb:cc:dd:ee:ffg'
+ * gives 'aabbccddeeff'. Only for stations already on chain: a manual batch
+ * could put such a value on chain under the device it matched then, and that
+ * station keeps holding that device until a person resolves it.
+ */
+export function legacyMacHexSql(expression: string): string {
+  return `regexp_replace(lower(COALESCE(${expression}, '')), '[^0-9a-f]', '', 'g')`;
+}
+
+/**
+ * SQL condition: the stored row (alias-qualified `mac` / `mac_invalid` jsonb
+ * fields of `metadata`) of an ON-CHAIN station matches device $param under the
+ * pre-check rule, whether the value is still in `mac` or was moved to
+ * `mac_invalid`.
+ */
+export function legacyOnChainMacMatchSql(metadata: string, param: string): string {
+  return `(${legacyMacHexSql(`${metadata}->>'mac'`)} = ${param} OR ${legacyMacHexSql(`${metadata}->>'mac_invalid'`)} = ${param})`;
+}

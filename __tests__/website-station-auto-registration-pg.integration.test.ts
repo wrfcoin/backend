@@ -331,6 +331,24 @@ d('automatic website station registration against real Postgres', () => {
     expect(((await requestAutoRegistration(ecoDeps, w.address, eco, IP)).body as any).error.code).toBe('DUPLICATE_DEVICE');
   });
 
+  it('a legacy on-chain station whose stored value is malformed keeps holding the device it matched', async () => {
+    const w = wallet();
+    for (const meta of [{ mac: 'AA:BB:CC:00:00:0Fg' }, { mac_invalid: 'AA:BB:CC:00:00:0Fg' }]) {
+      const onChain = neutralId();
+      await pool.query(
+        `INSERT INTO weather_stations (station_id, owner_address, location, metadata) VALUES ($1, $2, 'fixture', $3::jsonb)`,
+        [onChain, w.address, JSON.stringify(meta)],
+      );
+      await pool.query(
+        `INSERT INTO website_station_chain_registrations (station_id, owner_address, status) VALUES ($1, $2, 'on_chain')`,
+        [onChain, w.address],
+      );
+      const id = await station(w, 'aabbcc00000f');
+      expect(((await requestAutoRegistration(deps(), w.address, id, IP)).body as any).error.code).toBe('DUPLICATE_DEVICE');
+      await pool.query('DELETE FROM website_station_chain_registrations WHERE station_id = $1', [onChain]);
+    }
+  });
+
   it('one device claimed under two providers by two stations: only the first goes on', async () => {
     const w = wallet();
     const amb = await station(w, 'aabbcc000009');

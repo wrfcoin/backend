@@ -59,7 +59,9 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { isIP } from 'node:net';
 import { isReservedMobileStationId } from '../../shared/mobile-station-messages.js';
-import { CLAIMED_DEVICE_ELSEWHERE_SQL, deviceClaimHashes, deviceHash, macHexSql, storedMacHex } from '../utils/device-mac.js';
+import {
+  CLAIMED_DEVICE_ELSEWHERE_SQL, deviceClaimHashes, deviceHash, legacyOnChainMacMatchSql, macHexSql, storedMacHex,
+} from '../utils/device-mac.js';
 import {
   ACTIVE_INGESTION_SQL,
   NEUTRAL_STATION_ID_RE,
@@ -260,13 +262,15 @@ const LIVE_STATUSES = new Set(['held', 'submitted', 'registered', 'needs_review'
 /**
  * Another station (however it was registered, the manual batch included, and
  * under any provider: one physical device is one station) with the same device
- * that the chain sync has seen on chain. $1 this station, $2 canonical device id.
+ * that the chain sync has seen on chain. A malformed legacy value matches the
+ * device it matched before MACs were checked (see legacyOnChainMacMatchSql).
+ * $1 this station, $2 canonical device id.
  */
 export const DEVICE_ON_CHAIN_ELSEWHERE_SQL = `SELECT 1
        FROM weather_stations w
        JOIN website_station_chain_registrations r ON r.station_id = w.station_id
       WHERE w.station_id <> $1
-        AND ${macHexSql("w.metadata->>'mac'")} = $2
+        AND (${macHexSql("w.metadata->>'mac'")} = $2 OR ${legacyOnChainMacMatchSql('w.metadata', '$2')})
         AND r.status = 'on_chain'
       LIMIT 1`;
 

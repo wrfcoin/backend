@@ -2,7 +2,8 @@ import { describe, it, expect } from '@jest/globals';
 import { canonicalMac, canonicalMacText, macHex, macHexSql, sameMac } from '../server/utils/device-mac.js';
 import { hasProviderCredentials, type WebsiteExportRow } from '../server/services/website-station-export.js';
 import {
-  CLAIM_TABLES_EXIST_SQL, REWRITE_STORED_MAC_SQL, SELECT_LOCKED_STATIONS_SQL, SELECT_STORED_MACS_SQL, SET_ASIDE_STORED_MAC_SQL,
+  CLAIM_TABLES_EXIST_SQL, REWRITE_STORED_MAC_SQL, SELECT_CLAIMED_STATIONS_SQL, SELECT_ON_CHAIN_STATIONS_SQL, SELECT_STORED_MACS_SQL,
+  SET_ASIDE_STORED_MAC_SQL,
   legacyCanonicalMac, planStationMacNormalization, runStationMacNormalization,
 } from '../server/services/station-mac-normalization.js';
 
@@ -124,8 +125,9 @@ describe('stored MAC normalization (one-off)', () => {
       async query(sql: string, params?: unknown[]) {
         calls.push([sql, params]);
         if (sql === SELECT_STORED_MACS_SQL) return { rows: read };
-        if (sql === CLAIM_TABLES_EXIST_SQL) return { rows: [{ present: true }] };
-        if (sql === SELECT_LOCKED_STATIONS_SQL) return { rows: [{ station_id: 'pws-0000000000000004' }] };
+        if (sql === CLAIM_TABLES_EXIST_SQL) return { rows: [{ claims: true, chain: true }] };
+        if (sql === SELECT_CLAIMED_STATIONS_SQL) return { rows: [{ station_id: 'pws-0000000000000004' }] };
+        if (sql === SELECT_ON_CHAIN_STATIONS_SQL) return { rows: [] };
         return { rows: [], rowCount: 1 };
       },
     };
@@ -134,5 +136,28 @@ describe('stored MAC normalization (one-off)', () => {
     expect(out.plan.locked).toEqual(['pws-0000000000000004']);
     expect(calls.some(([sql]) => sql === SET_ASIDE_STORED_MAC_SQL)).toBe(false);
     expect(calls.filter(([sql]) => sql === REWRITE_STORED_MAC_SQL)).toHaveLength(3);
+  });
+
+  it.each([
+    ['only the on-chain table (0045 without 0048)', { claims: false, chain: true }, SELECT_ON_CHAIN_STATIONS_SQL],
+    ['only the claims table', { claims: true, chain: false }, SELECT_CLAIMED_STATIONS_SQL],
+  ])('with %s, a protected station is still reported and left unchanged', async (_label, tables, sqlThatFinds) => {
+    const calls: string[] = [];
+    const c = {
+      async query(sql: string) {
+        calls.push(sql);
+        if (sql === SELECT_STORED_MACS_SQL) return { rows: read };
+        if (sql === CLAIM_TABLES_EXIST_SQL) return { rows: [tables] };
+        if (sql === SELECT_CLAIMED_STATIONS_SQL || sql === SELECT_ON_CHAIN_STATIONS_SQL) {
+          if (!(sql === SELECT_CLAIMED_STATIONS_SQL ? tables.claims : tables.chain)) throw new Error('relation does not exist');
+          return { rows: sql === sqlThatFinds ? [{ station_id: 'pws-0000000000000004' }] : [] };
+        }
+        return { rows: [], rowCount: 1 };
+      },
+    };
+    const out = await runStationMacNormalization(c, { apply: true });
+    expect(out.plan.locked).toEqual(['pws-0000000000000004']);
+    expect(out.setAside).toBe(0);
+    expect(calls).not.toContain(SET_ASIDE_STORED_MAC_SQL);
   });
 });

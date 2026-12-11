@@ -281,4 +281,21 @@ describePg('one MAC = one active station on real PostgreSQL (#1261 P2-1)', () =>
     // The claimed station re-enters its device.
     expect((await registerWeb('pws-00000000000000e1', 'owner-b', {}, [MAC])).status).toBe(201);
   });
+
+  it.each([
+    ['still in mac', { mac: 'aa:bb:cc:dd:ee:ffg' }],
+    ['moved to mac_invalid', { mac_invalid: 'aa:bb:cc:dd:ee:ffg' }],
+  ])('a legacy on-chain station whose stored value is malformed (%s) keeps holding the device it matched', async (_label, meta) => {
+    await sql.query(
+      `INSERT INTO weather_stations (station_id, owner_address, location, is_active, metadata, latitude, longitude, name)
+       VALUES ('pws-00000000000000f1', 'owner-b', 'x', true, $1::jsonb, 1, 2, 'f1')`,
+      [JSON.stringify({ ...meta, provider: 'ambient' })]);
+    await sql.query(`INSERT INTO website_station_chain_registrations (station_id, status) VALUES ('pws-00000000000000f1', 'on_chain')`);
+    const taken = await registerWeb('pws-00000000000000f2', 'owner-a', {}, [MAC]);
+    expect(taken.status).toBe(409);
+    expect(taken.body.error).toBe('MAC_TAKEN');
+    // Not on chain: a malformed value holds nothing.
+    await sql.query(`UPDATE website_station_chain_registrations SET status = 'db_only' WHERE station_id = 'pws-00000000000000f1'`);
+    expect((await registerWeb('pws-00000000000000f3', 'owner-a', {}, [MAC])).status).toBe(201);
+  });
 });

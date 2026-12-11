@@ -16,7 +16,8 @@ import { isReservedMobileStationId } from '../../shared/mobile-station-messages.
 import { encryptData, decryptData, type EncryptionResult } from '../utils/crypto.js';
 import { verifyEcowittKey } from './ecowitt-client.js';
 import {
-  CLAIMED_DEVICE_ELSEWHERE_SQL, canonicalMac, canonicalMacText, deviceClaimHashes, deviceHash, macHexSql, sameMac, storedMacHex,
+  CLAIMED_DEVICE_ELSEWHERE_SQL, canonicalMac, canonicalMacText, deviceClaimHashes, deviceHash, legacyOnChainMacMatchSql, macHexSql,
+  sameMac, storedMacHex,
   storedMacText,
 } from '../utils/device-mac.js';
 
@@ -237,12 +238,18 @@ export function macHeldSql(providers: readonly string[], options: { websiteClaim
             AND lower(btrim(COALESCE(metadata->>'provider', 'ambient'))) ${match}
             AND station_id <> $2 LIMIT 1`;
   }
+  // A station on chain also holds the device its stored value matched under the
+  // rule used before MACs were checked (a malformed legacy value, still in
+  // `mac` or moved to `mac_invalid`): it stays held until a person resolves it.
   return `SELECT station_id FROM weather_stations
-          WHERE ${macHexSql("metadata->>'mac'")} = $1
-            AND ((is_active = true AND lower(btrim(COALESCE(metadata->>'provider', 'ambient'))) ${match})
-              OR EXISTS (SELECT 1 FROM website_station_device_claims c WHERE c.station_id = weather_stations.station_id)
-              OR EXISTS (SELECT 1 FROM website_station_chain_registrations r
-                          WHERE r.station_id = weather_stations.station_id AND r.status = 'on_chain'))
+          WHERE ((${macHexSql("metadata->>'mac'")} = $1
+              AND ((is_active = true AND lower(btrim(COALESCE(metadata->>'provider', 'ambient'))) ${match})
+                OR EXISTS (SELECT 1 FROM website_station_device_claims c WHERE c.station_id = weather_stations.station_id)
+                OR EXISTS (SELECT 1 FROM website_station_chain_registrations r
+                            WHERE r.station_id = weather_stations.station_id AND r.status = 'on_chain')))
+            OR (${legacyOnChainMacMatchSql('metadata', '$1')}
+              AND EXISTS (SELECT 1 FROM website_station_chain_registrations r
+                           WHERE r.station_id = weather_stations.station_id AND r.status = 'on_chain')))
             AND station_id <> $2 LIMIT 1`;
 }
 
