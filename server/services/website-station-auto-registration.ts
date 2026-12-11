@@ -59,7 +59,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { isIP } from 'node:net';
 import { isReservedMobileStationId } from '../../shared/mobile-station-messages.js';
-import { deviceHash, macHexSql, storedMacHex } from '../utils/device-mac.js';
+import { CLAIMED_DEVICE_ELSEWHERE_SQL, deviceClaimHashes, deviceHash, macHexSql, storedMacHex } from '../utils/device-mac.js';
 import {
   ACTIVE_INGESTION_SQL,
   NEUTRAL_STATION_ID_RE,
@@ -258,16 +258,15 @@ const DEFINITIVE_503_CODES = new Set([
 const LIVE_STATUSES = new Set(['held', 'submitted', 'registered', 'needs_review']);
 
 /**
- * Another station (however it was registered, the manual batch included) with
- * the same provider and device that the chain sync has seen on chain. $1 this
- * station, $2 provider, $3 canonical device id.
+ * Another station (however it was registered, the manual batch included, and
+ * under any provider: one physical device is one station) with the same device
+ * that the chain sync has seen on chain. $1 this station, $2 canonical device id.
  */
 export const DEVICE_ON_CHAIN_ELSEWHERE_SQL = `SELECT 1
        FROM weather_stations w
        JOIN website_station_chain_registrations r ON r.station_id = w.station_id
       WHERE w.station_id <> $1
-        AND lower(btrim(COALESCE(w.metadata->>'provider', 'ambient'))) = $2
-        AND ${macHexSql("w.metadata->>'mac'")} = $3
+        AND ${macHexSql("w.metadata->>'mac'")} = $2
         AND r.status = 'on_chain'
       LIMIT 1`;
 
@@ -588,7 +587,7 @@ export async function requestAutoRegistration(
   }, hash);
 
   // 3. The device is new: never claimed by another station, not on chain elsewhere.
-  const elsewhere = await deps.pool.query(DEVICE_ON_CHAIN_ELSEWHERE_SQL, [stationId, row.provider, device]);
+  const elsewhere = await deps.pool.query(DEVICE_ON_CHAIN_ELSEWHERE_SQL, [stationId, device]);
   if ((elsewhere.rows ?? []).length > 0) return fail(409, 'DUPLICATE_DEVICE');
   const reservation = await reserveDevice(deps, hash, stationId, row.provider);
   if ('result' in reservation) return reservation.result;
@@ -610,6 +609,22 @@ export async function requestAutoRegistration(
   if (canonicalDeviceId(current) !== device) {
     await release();
     return fail(409, 'DEVICE_CHANGED');
+  }
+  // The claim key includes the provider, so the same device under another
+  // provider is a different row. Checked after this claim is written: of two
+  // stations claiming one device under two providers at once, the later check
+  // always sees the earlier claim, so at most one goes on.
+  let otherClaim: unknown[];
+  try {
+    otherClaim = (await deps.pool.query(CLAIMED_DEVICE_ELSEWHERE_SQL,
+      [deviceClaimHashes(deps.config.deviceSalt, device, row.provider), stationId])).rows ?? [];
+  } catch (error) {
+    await release();
+    throw error;
+  }
+  if (otherClaim.length > 0) {
+    await release();
+    return fail(409, 'DUPLICATE_DEVICE');
   }
   // true only when this attempt's claim is (now) accepted.
   const accept = async (): Promise<boolean> => {

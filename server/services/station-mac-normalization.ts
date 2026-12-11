@@ -11,10 +11,12 @@
  *  - any other non-blank string (a 13th character, a letter past 'f', too
  *    short) is moved to metadata.mac_invalid: it is not a device, so it holds
  *    nothing and is never exported or claimed. The owner can register the MAC
- *    again. On a station with a website device claim (or on chain through the
- *    website path) only the device the claim names is accepted again, and the
- *    registration accepts it when the stored MAC is missing (it checks the
- *    claim's device hash, not the stored value);
+ *    again;
+ *  - EXCEPT on a station that has a website device claim or is on chain
+ *    through the website path: such a value is left exactly as it is and the
+ *    station is reported (`locked`) for a person to look at. Restoring those
+ *    stations is a separate, explicit recovery step; until then registration
+ *    refuses any device change for them (fail closed);
  *  - blank and non-string values are left alone (the code already ignores them).
  *
  * Every write is fenced on the value that was read. Nothing else in the row
@@ -31,6 +33,8 @@ export interface MacNormalizationPlan {
   rewrite: Array<{ stationId: string; from: string; to: string }>;
   /** Rows whose value is not a MAC: moved to metadata.mac_invalid. */
   setAside: Array<{ stationId: string; from: string }>;
+  /** Rows whose value is not a MAC on a claimed or on-chain station: left unchanged, for a person. */
+  locked: string[];
   /** Rows already in the stored form, blank, or not a string. */
   unchanged: number;
   /** Station ids that share one device after normalization (for a person to look at; nothing is changed for them). */
@@ -40,13 +44,20 @@ export interface MacNormalizationPlan {
 /** The legacy reading: ':', '-', '.' and spaces are separators. Used only to rescue rows stored before MACs were checked. */
 export const legacyCanonicalMac = storedMacText;
 
-export function planStationMacNormalization(rows: readonly StoredMacRow[]): MacNormalizationPlan {
-  const plan: MacNormalizationPlan = { rewrite: [], setAside: [], unchanged: 0, sharedDevices: [] };
+export function planStationMacNormalization(
+  rows: readonly StoredMacRow[],
+  lockedStations: ReadonlySet<string> = new Set(),
+): MacNormalizationPlan {
+  const plan: MacNormalizationPlan = { rewrite: [], setAside: [], locked: [], unchanged: 0, sharedDevices: [] };
   const byDevice = new Map<string, string[]>();
   for (const row of rows) {
     if (typeof row.mac !== 'string' || row.mac.trim() === '') { plan.unchanged += 1; continue; }
     const to = legacyCanonicalMac(row.mac);
-    if (to === null) { plan.setAside.push({ stationId: row.stationId, from: row.mac }); continue; }
+    if (to === null) {
+      if (lockedStations.has(row.stationId)) plan.locked.push(row.stationId);
+      else plan.setAside.push({ stationId: row.stationId, from: row.mac });
+      continue;
+    }
     byDevice.set(to, [...(byDevice.get(to) ?? []), row.stationId]);
     if (to === row.mac) plan.unchanged += 1;
     else plan.rewrite.push({ stationId: row.stationId, from: row.mac, to });
@@ -65,6 +76,16 @@ export const SET_ASIDE_STORED_MAC_SQL = `UPDATE weather_stations
   SET metadata = (metadata - 'mac') || jsonb_build_object('mac_invalid', metadata->'mac')
   WHERE station_id = $1 AND metadata->'mac' = $2::jsonb`;
 
+/**
+ * Stations with a website device claim or on chain through the website path,
+ * among $1. Only run when both tables exist (they are created by migrations
+ * 0045 and 0048, which may not be applied yet).
+ */
+export const SELECT_LOCKED_STATIONS_SQL = `SELECT station_id FROM website_station_device_claims WHERE station_id = ANY($1::text[])
+  UNION SELECT station_id FROM website_station_chain_registrations WHERE status = 'on_chain' AND station_id = ANY($1::text[])`;
+export const CLAIM_TABLES_EXIST_SQL = `SELECT to_regclass('website_station_device_claims') IS NOT NULL
+  AND to_regclass('website_station_chain_registrations') IS NOT NULL AS present`;
+
 export interface MacNormalizationClient {
   query(sql: string, params?: unknown[]): Promise<{ rows: Array<Record<string, unknown>>; rowCount?: number | null }>;
 }
@@ -79,7 +100,13 @@ export async function runStationMacNormalization(client: MacNormalizationClient,
   await client.query('BEGIN');
   try {
     const read = await client.query(SELECT_STORED_MACS_SQL);
-    const plan = planStationMacNormalization(read.rows.map((r) => ({ stationId: String(r.station_id), mac: r.mac })));
+    const rows = read.rows.map((r) => ({ stationId: String(r.station_id), mac: r.mac }));
+    const locked = new Set<string>();
+    if ((await client.query(CLAIM_TABLES_EXIST_SQL)).rows[0]?.present === true) {
+      const ids = rows.map((r) => r.stationId);
+      for (const r of (await client.query(SELECT_LOCKED_STATIONS_SQL, [ids])).rows) locked.add(String(r.station_id));
+    }
+    const plan = planStationMacNormalization(rows, locked);
     let rewritten = 0;
     let setAside = 0;
     if (apply) {

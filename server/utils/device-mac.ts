@@ -70,3 +70,19 @@ export function macHexSql(expression: string): string {
 export function deviceHash(salt: string, provider: string, deviceId: string): string {
   return createHmac('sha256', salt).update(`${provider}:${deviceId}`).digest('hex');
 }
+
+/** Providers a website device claim can be made under (the claim hash includes the provider). */
+export const CLAIM_PROVIDERS: readonly string[] = ['ambient', 'ecowitt'];
+
+/** The claim hashes one device can have, one per provider: one physical device is one station whatever the provider. */
+export function deviceClaimHashes(salt: string, deviceId: string, provider?: string): string[] {
+  return [...new Set([...CLAIM_PROVIDERS, ...(provider ? [provider] : [])])].map((p) => deviceHash(salt, p, deviceId));
+}
+
+/**
+ * Another station holding a website device claim on this device under any
+ * provider, whatever its stored metadata says. $1 the device's claim hashes
+ * ({@link deviceClaimHashes}), $2 this station.
+ */
+export const CLAIMED_DEVICE_ELSEWHERE_SQL = `SELECT station_id FROM website_station_device_claims
+      WHERE device_hash = ANY($1::text[]) AND station_id <> $2 LIMIT 1`;

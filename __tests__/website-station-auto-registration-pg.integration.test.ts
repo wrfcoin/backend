@@ -325,10 +325,22 @@ d('automatic website station registration against real Postgres', () => {
     const id = await station(w, 'aabbcc000002');
     const result = await requestAutoRegistration(deps(), w.address, id, IP);
     expect((result.body as any).error.code).toBe('DUPLICATE_DEVICE');
-    // The same device id under ANOTHER provider is a different device.
+    // The same device under ANOTHER provider is the same physical device: refused too.
     const eco = await station(w, 'aabbcc000002', { provider: 'ecowitt' });
     const ecoDeps = { ...deps(), verifiers: new Map([['ecowitt', async () => ({ kind: 'fresh' as const, ageMinutes: 1 })]]) };
-    expect((await requestAutoRegistration(ecoDeps, w.address, eco, IP)).status).toBe(202);
+    expect(((await requestAutoRegistration(ecoDeps, w.address, eco, IP)).body as any).error.code).toBe('DUPLICATE_DEVICE');
+  });
+
+  it('one device claimed under two providers by two stations: only the first goes on', async () => {
+    const w = wallet();
+    const amb = await station(w, 'aabbcc000009');
+    const eco = await station(w, 'aabbcc000009', { provider: 'ecowitt' });
+    const ecoDeps = { ...deps(), verifiers: new Map([['ecowitt', async () => ({ kind: 'fresh' as const, ageMinutes: 1 })]]) };
+    expect((await requestAutoRegistration(deps(), w.address, amb, IP)).status).toBe(202);
+    const second = await requestAutoRegistration(ecoDeps, w.address, eco, IP);
+    expect((second.body as any).error.code).toBe('DUPLICATE_DEVICE');
+    // The second station's claim was given back.
+    expect((await pool.query('SELECT 1 FROM website_station_device_claims WHERE station_id = $1', [eco])).rows).toEqual([]);
   });
 
   it('only a waiting, neutral, owned station with active ingestion is a candidate', async () => {

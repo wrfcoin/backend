@@ -219,11 +219,11 @@ describe('Ambient MAC account binding and cross-wallet admission (#1261)',()=>{
       expect(result.status).toBe(422);expect(result.body.error).toBe('AMBIENT_MAC_NOT_ON_ACCOUNT');expect(db.rows).toHaveLength(0);
     }
   });
-  it('a claimed station may re-enter the device its claim names after its stored MAC was set aside, and nothing else',async()=>{
+  it('a claimed station with no stored MAC may re-enter the device its claim names, and nothing else',async()=>{
     const SALT='salt-0123456789abcdef';const OTHER='11:22:33:44:55:66';
-    // Normalization moved a stored value that is not a MAC to mac_invalid.
-    const plan=planStationMacNormalization([{stationId:'pws-00000000000000aa',mac:'aa:bb:cc:dd:ee:ffg'}]);
-    expect(plan.setAside.map(r=>r.stationId)).toEqual(['pws-00000000000000aa']);
+    // Normalization leaves a claimed station's non-MAC value alone and reports it.
+    const plan=planStationMacNormalization([{stationId:'pws-00000000000000aa',mac:'aa:bb:cc:dd:ee:ffg'}],new Set(['pws-00000000000000aa']));
+    expect(plan.setAside).toEqual([]);expect(plan.locked).toEqual(['pws-00000000000000aa']);
     const station=()=>({station_id:'pws-00000000000000aa',owner_address:'owner-a',is_active:true,claimed:true,
       claimHash:deviceHash(SALT,'ambient','aabbccddeeff'),metadata:{mac_invalid:'aa:bb:cc:dd:ee:ffg',provider:'ambient'}});
     const opts={websiteAutoRegistration:true,websiteDeviceHashSalt:SALT};

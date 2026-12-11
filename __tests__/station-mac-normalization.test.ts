@@ -2,7 +2,7 @@ import { describe, it, expect } from '@jest/globals';
 import { canonicalMac, canonicalMacText, macHex, macHexSql, sameMac } from '../server/utils/device-mac.js';
 import { hasProviderCredentials, type WebsiteExportRow } from '../server/services/website-station-export.js';
 import {
-  REWRITE_STORED_MAC_SQL, SELECT_STORED_MACS_SQL, SET_ASIDE_STORED_MAC_SQL,
+  CLAIM_TABLES_EXIST_SQL, REWRITE_STORED_MAC_SQL, SELECT_LOCKED_STATIONS_SQL, SELECT_STORED_MACS_SQL, SET_ASIDE_STORED_MAC_SQL,
   legacyCanonicalMac, planStationMacNormalization, runStationMacNormalization,
 } from '../server/services/station-mac-normalization.js';
 
@@ -97,7 +97,7 @@ describe('stored MAC normalization (one-off)', () => {
     const c = client(read);
     const out = await runStationMacNormalization(c, { apply: false });
     expect(out.plan.rewrite).toHaveLength(3);
-    expect(c.calls.map(([sql]) => sql)).toEqual(['BEGIN', SELECT_STORED_MACS_SQL, 'ROLLBACK']);
+    expect(c.calls.map(([sql]) => sql)).toEqual(['BEGIN', SELECT_STORED_MACS_SQL, CLAIM_TABLES_EXIST_SQL, 'ROLLBACK']);
     expect(SELECT_STORED_MACS_SQL).toContain('FOR UPDATE');
   });
 
@@ -111,5 +111,28 @@ describe('stored MAC normalization (one-off)', () => {
     expect(REWRITE_STORED_MAC_SQL).toContain("metadata->'mac' = $3::jsonb");
     expect(SET_ASIDE_STORED_MAC_SQL).toContain("metadata->'mac' = $2::jsonb");
     expect(c.calls[c.calls.length - 1][0]).toBe('COMMIT');
+  });
+
+  it('a value that is not a MAC on a claimed or on-chain station is reported and left unchanged', async () => {
+    const plan = planStationMacNormalization(rows, new Set(['pws-0000000000000004']));
+    expect(plan.setAside).toEqual([]);
+    expect(plan.locked).toEqual(['pws-0000000000000004']);
+    expect(plan.rewrite).toHaveLength(3);
+    // Applied with the claim tables present: no set-aside write for the locked station.
+    const calls: Array<[string, unknown[] | undefined]> = [];
+    const c = {
+      async query(sql: string, params?: unknown[]) {
+        calls.push([sql, params]);
+        if (sql === SELECT_STORED_MACS_SQL) return { rows: read };
+        if (sql === CLAIM_TABLES_EXIST_SQL) return { rows: [{ present: true }] };
+        if (sql === SELECT_LOCKED_STATIONS_SQL) return { rows: [{ station_id: 'pws-0000000000000004' }] };
+        return { rows: [], rowCount: 1 };
+      },
+    };
+    const out = await runStationMacNormalization(c, { apply: true });
+    expect(out.setAside).toBe(0);
+    expect(out.plan.locked).toEqual(['pws-0000000000000004']);
+    expect(calls.some(([sql]) => sql === SET_ASIDE_STORED_MAC_SQL)).toBe(false);
+    expect(calls.filter(([sql]) => sql === REWRITE_STORED_MAC_SQL)).toHaveLength(3);
   });
 });

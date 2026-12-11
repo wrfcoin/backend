@@ -35,6 +35,9 @@ async function main(): Promise<number> {
     console.log(`${apply ? 'APPLIED' : 'DRY RUN'}: ${plan.rewrite.length} to rewrite, ${plan.setAside.length} not a MAC `
       + `(moved to mac_invalid), ${plan.unchanged} unchanged`);
     if (plan.setAside.length > 0) console.log(`not a MAC: ${plan.setAside.map((r) => r.stationId).join(', ')}`);
+    if (plan.locked.length > 0) {
+      console.log(`not a MAC, LEFT UNCHANGED (claimed or on chain; needs a person): ${plan.locked.join(', ')}`);
+    }
     for (const ids of plan.sharedDevices) console.log(`one device, several stations (look at these): ${ids.join(', ')}`);
     if (apply) console.log(`written: ${rewritten} rewritten, ${setAside} moved`);
     return 0;

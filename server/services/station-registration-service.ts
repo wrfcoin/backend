@@ -15,7 +15,10 @@ import { normalizeOwnerAddress } from './owner-address.js';
 import { isReservedMobileStationId } from '../../shared/mobile-station-messages.js';
 import { encryptData, decryptData, type EncryptionResult } from '../utils/crypto.js';
 import { verifyEcowittKey } from './ecowitt-client.js';
-import { canonicalMac, canonicalMacText, deviceHash, macHexSql, sameMac, storedMacHex, storedMacText } from '../utils/device-mac.js';
+import {
+  CLAIMED_DEVICE_ELSEWHERE_SQL, canonicalMac, canonicalMacText, deviceClaimHashes, deviceHash, macHexSql, sameMac, storedMacHex,
+  storedMacText,
+} from '../utils/device-mac.js';
 
 export { canonicalMac } from '../utils/device-mac.js';
 
@@ -264,17 +267,7 @@ export const STATION_DEVICE_STATE_SQL = `SELECT w.metadata->>'mac' AS mac,
                      WHERE r.station_id = w.station_id AND r.status = 'on_chain') AS on_chain
        FROM weather_stations w WHERE w.station_id = $1`;
 
-/**
- * Another station holding a website device claim on this device, whatever its
- * stored metadata says (a claimed station whose stored MAC was set aside still
- * holds the device its claim names). $1 the device's claim hashes (one per
- * provider), $2 this station.
- */
-export const CLAIMED_DEVICE_ELSEWHERE_SQL = `SELECT station_id FROM website_station_device_claims
-      WHERE device_hash = ANY($1::text[]) AND station_id <> $2 LIMIT 1`;
-
-/** Providers a website device claim can be made under (the claim hash includes it). */
-const CLAIM_PROVIDERS = ['ambient', 'ecowitt'];
+export { CLAIMED_DEVICE_ELSEWHERE_SQL };
 
 /** Provider wording for owner-facing errors. */
 function providerLabel(provider: string): string {
@@ -907,7 +900,7 @@ export async function registerStation(
         // The claim names the device by hash; without the salt it cannot be checked (fail closed).
         const salt = options.websiteDeviceHashSalt ?? '';
         if (!salt) throw new Error('website device hash salt missing');
-        const hashes = [...new Set([...CLAIM_PROVIDERS, provider])].map((p) => deviceHash(salt, p, macKey));
+        const hashes = deviceClaimHashes(salt, macKey, provider);
         const claimed = await pool.query(CLAIMED_DEVICE_ELSEWHERE_SQL, [hashes, stationId]);
         if (claimed.rows.length > 0) return {
           status: 409,

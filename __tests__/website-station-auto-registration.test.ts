@@ -31,7 +31,7 @@ import {
 } from '../server/services/website-station-auto-registration';
 import type { ProviderCheck, ProviderChecker } from '../server/services/website-station-export';
 import { buildStationOwnershipMessage } from '../shared/mobile-station-messages';
-import { macHexSql } from '../server/utils/device-mac';
+import { CLAIMED_DEVICE_ELSEWHERE_SQL, macHexSql } from '../server/utils/device-mac';
 
 const PKCS8_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
 function wallet(seed: number) {
@@ -155,6 +155,11 @@ function fakeDb(candidates: Candidate[], opts: { onChainElsewhere?: boolean; own
         c.status = 'accepted'; c.stale = false;
         return { rows: [{ device_hash: hash }] };
       }
+      if (sql === CLAIMED_DEVICE_ELSEWHERE_SQL) {
+        const [hashes, id] = params as [string[], string];
+        const hit = [...claims.entries()].find(([h, c]) => hashes.includes(h) && c.station !== id);
+        return { rows: hit ? [{ station_id: hit[1].station }] : [] };
+      }
       if (sql === STATION_DEVICE_RECHECK_SQL) {
         const c = candidates.find((x) => x.station_id === (params as string[])[0]);
         return { rows: c ? [{ mac: c.mac }] : [] };
@@ -230,6 +235,19 @@ describe('switches and configuration', () => {
 });
 
 describe('requestAutoRegistration', () => {
+  it('refuses a device another station has claimed under another provider, and gives its own claim back', async () => {
+    const w = wallet(1);
+    const db = fakeDb([candidate(w)]);
+    // The same device, claimed for another station through Ecowitt.
+    db.claims.set(deviceHash(SALT, 'ecowitt', 'aabbccddee01'), { station: OTHER_STATION, status: 'accepted', attempt: 'b'.repeat(32) });
+    const reg = registrar(HELD);
+    const result = await requestAutoRegistration(deps(db.pool, reg.transport), w.address, STATION, IP);
+    expect(result.status).toBe(409);
+    expect((result.body as { error: { code: string } }).error.code).toBe('DUPLICATE_DEVICE');
+    expect(reg.calls).toHaveLength(0);
+    expect([...db.claims.values()].map((c) => c.station)).toEqual([OTHER_STATION]);
+  });
+
   it('gives the claim back when the station changed its device while the brand was being asked', async () => {
     const w = wallet(1);
     const c = candidate(w);
@@ -717,7 +735,9 @@ describe('readAutoRegistrationStatus', () => {
 
 describe('helpers', () => {
   it('the on-chain device check compares the validated MAC key, as the registration does', () => {
-    expect(DEVICE_ON_CHAIN_ELSEWHERE_SQL).toContain(`${macHexSql("w.metadata->>'mac'")} = $3`);
+    expect(DEVICE_ON_CHAIN_ELSEWHERE_SQL).toContain(`${macHexSql("w.metadata->>'mac'")} = $2`);
+    // Any provider: one physical device is one station.
+    expect(DEVICE_ON_CHAIN_ELSEWHERE_SQL).not.toContain("metadata->>'provider'");
     expect(DEVICE_ON_CHAIN_ELSEWHERE_SQL).not.toContain('0-9a-z');
   });
 
