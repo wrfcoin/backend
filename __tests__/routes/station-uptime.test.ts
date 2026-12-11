@@ -1,0 +1,169 @@
+/**
+ * Epic 21: public station uptime (GET /api/stations/:alias/uptime) and the hourly presence row the
+ * compare-history sampler writes. Station ids and coordinates are synthetic.
+ */
+import express from 'express';
+import request from 'supertest';
+import { describe, expect, it, jest } from '@jest/globals';
+import { createStationDetailRouter } from '../../server/routes/station-detail-routes.js';
+import { newSamplerState, sampleStations } from '../../server/services/station-compare-history.js';
+import {
+  PRESENCE_UPSERT_SQL,
+  UPTIME_COUNTS_SQL,
+  uptimeBounds,
+  uptimeFromRow,
+} from '../../server/services/station-uptime.js';
+import { stationAlias } from '../../server/utils/station-alias.js';
+
+const NOW_S = 1_790_000_000;
+const HOUR_MS = 3_600_000;
+
+describe('uptimeFromRow', () => {
+  it('turns the counts row into 7- and 30-day windows', () => {
+    expect(uptimeFromRow({ sampled_7: '150', seen_7: '140', sampled_30: '600', seen_30: '560' }).windows).toEqual([
+      { days: 7, hoursSampled: 150, hoursWithReading: 140, hoursWithoutReading: 10, hoursNotSampled: 18 },
+      { days: 30, hoursSampled: 600, hoursWithReading: 560, hoursWithoutReading: 40, hoursNotSampled: 120 },
+    ]);
+  });
+
+  it('says no_samples with nothing stored, and never trusts counts past the window', () => {
+    expect(uptimeFromRow(undefined).status).toBe('no_samples');
+    expect(uptimeFromRow({ sampled_7: 0, seen_7: 0, sampled_30: 0, seen_30: 0 }).status).toBe('no_samples');
+    const clamped = uptimeFromRow({ sampled_7: 9999, seen_7: 99999, sampled_30: -4, seen_30: 'x' });
+    expect(clamped.windows[0]).toMatchObject({ hoursSampled: 168, hoursWithReading: 168, hoursNotSampled: 0 });
+    expect(clamped.windows[1]).toMatchObject({ hoursSampled: 0, hoursWithReading: 0 });
+  });
+
+  it('bounds the windows on whole hours, current hour included', () => {
+    const now = NOW_S * 1000 + 17 * 60_000;
+    const b = uptimeBounds(now);
+    const next = Math.floor(now / HOUR_MS) * HOUR_MS + HOUR_MS;
+    expect(b).toEqual({
+      end: new Date(next).toISOString(),
+      start7: new Date(next - 168 * HOUR_MS).toISOString(),
+      start30: new Date(next - 720 * HOUR_MS).toISOString(),
+    });
+  });
+});
+
+describe('sampler: one presence row per station read', () => {
+  const startMs = Math.floor((NOW_S * 1000) / HOUR_MS) * HOUR_MS + 10 * 60_000;
+  const hourIso = new Date(startMs - 10 * 60_000).toISOString();
+
+  function setup(readings: Record<string, number | 'down' | 'refused' | null>, failPresence = false) {
+    const presence: unknown[][] = [];
+    const sql: string[] = [];
+    const query = jest.fn(async (text: string, params: unknown[] = []) => {
+      sql.push(text);
+      if (/FROM weather_stations/.test(text)) {
+        return { rows: Object.keys(readings).map((station_id, i) => ({ station_id, latitude: 0.1 * i + 0.05, longitude: 0.25 })) };
+      }
+      if (/^INSERT INTO station_hourly_presence/.test(text)) {
+        if (failPresence) throw new Error('relation "station_hourly_presence" does not exist');
+        presence.push(params);
+      }
+      return { rows: [] };
+    });
+    const nowS = Math.floor(startMs / 1000);
+    const latest = jest.fn(async (id: string) => {
+      const r = readings[id];
+      if (r === 'down') return { kind: 'unavailable' as const, reason: 'CORE4_UNREACHABLE' };
+      if (r === 'refused') return { kind: 'rejected' as const, status: 404, payload: {} };
+      const items = r === null ? [] : [{ observed_at: nowS - r, values: { temperature_c: 10, humidity_percent: 70 } }];
+      return { kind: 'ok' as const, items, chainHeight: 100, fromHeight: 0, toHeight: 100, complete: true };
+    });
+    const nws = { latest: jest.fn(async () => ({ stationIdentifier: 'KAAA', observedAt: nowS - 600, temperatureC: 9, humidityPct: 72, barometricHpa: 1010 })) };
+    return { presence, sql, deps: { query, chainTail: { latest, lastSeenMs: async () => null } as any, nws, now: () => startMs, state: newSamplerState() } };
+  }
+
+  it('stores seen for a reading at most an hour old, not seen for an older or missing one, and nothing when the node did not answer', async () => {
+    const s = setup({ fresh: 300, old: 2 * 3600, empty: null, down: 'down', refused: 'refused' });
+    const counts = await sampleStations({ ...s.deps, uptime: true });
+    expect(s.presence).toEqual([
+      ['fresh', hourIso, true],
+      ['old', hourIso, false],
+      ['empty', hourIso, false],
+    ]);
+    expect(counts).toMatchObject({ presence: 3, presenceErrors: 0, stored: 1 });
+    // Only the station id, the hour and one boolean: no coordinate, no reading value.
+    expect(s.presence.every((row) => row.length === 3)).toBe(true);
+    expect(s.sql.filter((q) => /station_hourly_presence/.test(q) && /^INSERT/.test(q))).toEqual(
+      Array(3).fill(PRESENCE_UPSERT_SQL),
+    );
+  });
+
+  it('a failing presence write (table not migrated) never costs the comparison its pass', async () => {
+    const s = setup({ fresh: 300, other: 120 }, true);
+    const counts = await sampleStations({ ...s.deps, uptime: true });
+    expect(counts).toMatchObject({ stored: 2, presence: 0, presenceErrors: 2 });
+  });
+
+  it('writes nothing when uptime is off', async () => {
+    const s = setup({ fresh: 300 });
+    const counts = await sampleStations({ ...s.deps, uptime: false });
+    expect(s.sql.some((q) => /station_hourly_presence/.test(q))).toBe(false);
+    expect(counts).toMatchObject({ stored: 1, presence: 0 });
+  });
+
+  it('a later look in the same hour can turn not seen into seen, never the other way', () => {
+    expect(PRESENCE_UPSERT_SQL).toMatch(/DO UPDATE SET reading_seen = station_hourly_presence\.reading_seen OR EXCLUDED\.reading_seen/);
+  });
+});
+
+describe('GET /api/stations/:alias/uptime', () => {
+  function app(enabled: boolean, counts: Record<string, unknown> | null = { sampled_7: 160, seen_7: 150, sampled_30: 700, seen_30: 650 }) {
+    const calls: Array<{ sql: string; params: unknown[] }> = [];
+    const db = {
+      execute: jest.fn(async (sql: string, params: unknown[] = []) => {
+        calls.push({ sql, params });
+        if (/weather_stations/.test(sql)) return { rows: [{ station_id: 'alice-backyard-ws' }] };
+        if (sql === UPTIME_COUNTS_SQL) {
+          if (counts === null) throw new Error('relation "station_hourly_presence" does not exist');
+          return { rows: [counts] };
+        }
+        return { rows: [] };
+      }),
+    };
+    const a = express();
+    a.use('/api', createStationDetailRouter({
+      db, now: () => NOW_S * 1000, uptimeEnabled: () => enabled, isAuthenticated: () => false, readerToken: () => undefined,
+    } as any));
+    return { a, calls };
+  }
+  const alias = stationAlias('alice-backyard-ws');
+
+  it('answers counts only, by alias, with no station id, timestamp or location', async () => {
+    const { a, calls } = app(true);
+    const res = await request(a).get(`/api/stations/${alias}/uptime`);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      status: 'ok',
+      source: 'backend-sampler',
+      windows: [
+        { days: 7, hoursSampled: 160, hoursWithReading: 150, hoursWithoutReading: 10, hoursNotSampled: 8 },
+        { days: 30, hoursSampled: 700, hoursWithReading: 650, hoursWithoutReading: 50, hoursNotSampled: 20 },
+      ],
+    });
+    expect(Object.keys(res.body).sort()).toEqual(['note', 'source', 'status', 'windows']);
+    const text = JSON.stringify(res.body);
+    expect(text).not.toContain('alice-backyard-ws');
+    expect(text).not.toMatch(/\d{4}-\d{2}-\d{2}T|latitude|longitude/);
+    expect(res.headers['cache-control']).toBe('public, max-age=300');
+    const read = calls.find((c) => c.sql === UPTIME_COUNTS_SQL)!;
+    expect(read.params[0]).toBe('alice-backyard-ws');
+  });
+
+  it('is 404 with no counts read when switched off, and 404 for a raw id', async () => {
+    const off = app(false);
+    const res = await request(off.a).get(`/api/stations/${alias}/uptime`);
+    expect(res.status).toBe(404);
+    expect(off.calls.some((c) => c.sql === UPTIME_COUNTS_SQL)).toBe(false);
+    expect((await request(app(true).a).get('/api/stations/alice-backyard-ws/uptime')).status).toBe(404);
+  });
+
+  it('answers the fixed 503 when the table is missing', async () => {
+    const res = await request(app(true, null).a).get(`/api/stations/${alias}/uptime`);
+    expect(res.status).toBe(503);
+    expect(JSON.stringify(res.body)).not.toMatch(/relation|station_hourly_presence/);
+  });
+});

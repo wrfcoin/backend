@@ -590,13 +590,16 @@ const PG_URL = process.env.BACKFILL_TEST_PG_URL;
       await client.query(`SET search_path TO ${schema}`);
       const journal = JSON.parse(readFileSync('drizzle/migrations/meta/_journal.json', 'utf8'));
       const tags = journal.entries.map((e: any) => e.tag);
-      expect(tags.slice(-3)).toEqual(['0047_bond_payout_history', '0048_website_station_device_claims', '0049_bucket_forecasts']);
+      // Later migrations (0050+) may follow; the runner must still apply 0048 and 0049 in order after 0047.
+      const i47 = tags.indexOf('0047_bond_payout_history');
+      expect(tags.slice(i47, i47 + 3)).toEqual(['0047_bond_payout_history', '0048_website_station_device_claims', '0049_bucket_forecasts']);
       // The runner applies entries whose `when` is newer than the last applied: 0047 < 0048 < 0049, and both newer
       // than every earlier entry. (Older entries are not all in time order on main; that predates this change.)
       const whens = journal.entries.map((e: any) => e.when);
-      const [w47, w48, w49] = whens.slice(-3);
+      const [w47, w48, w49] = whens.slice(i47, i47 + 3);
       expect(w47 < w48 && w48 < w49).toBe(true);
-      expect(Math.max(...whens.slice(0, -3))).toBeLessThan(w48);
+      expect(Math.max(...whens.slice(0, i47))).toBeLessThan(w48);
+      for (let i = i47 + 1; i < whens.length; i += 1) expect(whens[i]).toBeGreaterThan(whens[i - 1]);
       expect(new Set(journal.entries.map((e: any) => e.idx)).size).toBe(journal.entries.length);
       // A database at 0047: the runner's table with 0047 as the newest applied migration.
       await client.query(`CREATE TABLE ${schema}.__drizzle_migrations (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at bigint)`);
@@ -604,12 +607,12 @@ const PG_URL = process.env.BACKFILL_TEST_PG_URL;
       await client.query(`INSERT INTO ${schema}.__drizzle_migrations (hash, created_at) VALUES ('seed-0047', $1)`, [at47.when]);
       await migrate(drizzle(client), { migrationsFolder: 'drizzle/migrations', migrationsSchema: schema });
       const applied = (await client.query(`SELECT created_at::text AS created_at FROM ${schema}.__drizzle_migrations ORDER BY id`)).rows.map((r: any) => Number(r.created_at));
-      expect(applied).toEqual([at47.when, ...journal.entries.slice(-2).map((e: any) => e.when)]);
+      expect(applied).toEqual([at47.when, ...journal.entries.slice(i47 + 1).map((e: any) => e.when)]);
       const tables = (await client.query(`SELECT table_name FROM information_schema.tables WHERE table_schema = $1 ORDER BY table_name`, [schema])).rows.map((r: any) => r.table_name);
       expect(tables).toEqual(expect.arrayContaining(['website_station_device_claims', 'bucket_questions', 'bucket_forecasts', 'bucket_station_days']));
       // Run again: nothing more is applied.
       await migrate(drizzle(client), { migrationsFolder: 'drizzle/migrations', migrationsSchema: schema });
-      expect(Number((await client.query(`SELECT count(*) AS n FROM ${schema}.__drizzle_migrations`)).rows[0].n)).toBe(3);
+      expect(Number((await client.query(`SELECT count(*) AS n FROM ${schema}.__drizzle_migrations`)).rows[0].n)).toBe(journal.entries.length - i47);
     } finally {
       await client.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
       await client.end();

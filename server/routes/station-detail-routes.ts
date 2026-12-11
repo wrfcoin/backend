@@ -9,6 +9,7 @@ import {
   type AddressEarnedReader,
 } from '../services/address-lifetime-earned.js';
 import { peekWalletSubject } from '../middleware/authMiddleware.js';
+import { readUptime, stationUptimeEnabled } from '../services/station-uptime.js';
 import { hasOperatorOrReaderToken } from '../middleware/operator-token-auth.js';
 import { isStationAlias, resolveStationAlias, scrubRawId as scrubRawIdImpl } from '../utils/station-alias.js';
 import {
@@ -343,6 +344,8 @@ export function createStationDetailRouter(deps: {
   addressEarned?: AddressEarnedReader;
   /** "How does my station compare?" (Epic 8). Built from db + chainTail + NWS by default. */
   comparer?: StationComparer;
+  /** Public uptime counts (Epic 21, station-uptime.ts). Defaults to STATION_UPTIME_ENABLED. */
+  uptimeEnabled?: () => boolean;
 } = {}): express.Router {
   const router = express.Router();
   const db = deps.db ?? defaultDb();
@@ -906,6 +909,21 @@ export function createStationDetailRouter(deps: {
     }
     res.set('Cache-Control', 'public, max-age=60');
     return send(res, { ...result, source: 'core4+nws' });
+  }));
+
+  // Epic 21: out of the hours the compare-history sampler looked at this station, how many had a chain
+  // reading, over 7 and 30 days. Public, by alias, no query string. Counts only: no timestamp, no location,
+  // no reading. Off (404, no database read beyond the alias lookup) unless STATION_UPTIME_ENABLED=true.
+  const uptimeEnabled = deps.uptimeEnabled ?? stationUptimeEnabled;
+  router.get('/stations/:stationId/uptime', failSafe(async (_req, res) => {
+    if (!uptimeEnabled()) return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'not found' } });
+    const view = await readUptime(
+      (sql, params) => db.execute(sql, params) as Promise<{ rows: any[] }>,
+      stationIdOf(res),
+      now(),
+    );
+    res.set('Cache-Control', 'public, max-age=300');
+    return send(res, { ...view, source: 'backend-sampler' });
   }));
 
   return router;
