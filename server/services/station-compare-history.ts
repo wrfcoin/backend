@@ -423,7 +423,11 @@ export async function sampleStations(deps: SamplerDeps): Promise<SamplerCounts> 
       // The node answered for this station this hour: one uptime row, whatever happens to the NWS pair below.
       // Seen = the newest chain reading is at most an hour old (the same freshness the pair uses).
       const seen = mine !== null && nowS - mine.observedAt <= SAMPLE_MAX_AGE_S && mine.observedAt <= nowS + 300;
-      if (!seen && tail.complete !== true) {
+      if (Math.floor(now() / HOUR_MS) * HOUR_MS !== hourMs) {
+        // The read finished in a later hour than the pass started in: its answer belongs to neither hour
+        // for sure, so it is not stored. The next pass samples the new hour.
+        counts.presenceInconclusive += 1;
+      } else if (!seen && tail.complete !== true) {
         // The walk stopped early (call cap or deadline): a fresh reading may be in the part not read.
         // That is our uncertainty, not the station's downtime, so the hour stays "not sampled".
         counts.presenceInconclusive += 1;

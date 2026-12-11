@@ -929,7 +929,9 @@ export function createStationDetailRouter(deps: {
       now(),
     );
     res.set('Cache-Control', 'public, max-age=300');
-    return send(res, { ...view, source: 'backend-sampler' });
+    // Sent as built, not through the raw-id scrubber: the body is a fixed schema of counts that never
+    // holds the station id, and the scrubber would drop a field whose key equals the id (e.g. "status").
+    return res.json({ ...view, source: 'backend-sampler' });
   }));
 
   return router;

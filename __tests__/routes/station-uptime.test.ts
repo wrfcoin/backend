@@ -10,6 +10,7 @@ import { newSamplerState, sampleStations } from '../../server/services/station-c
 import {
   PRESENCE_UPSERT_SQL,
   UPTIME_COUNTS_SQL,
+  readUptime,
   uptimeBounds,
   uptimeFromRow,
 } from '../../server/services/station-uptime.js';
@@ -50,7 +51,8 @@ describe('sampler: one presence row per station read', () => {
   const startMs = Math.floor((NOW_S * 1000) / HOUR_MS) * HOUR_MS + 10 * 60_000;
   const hourIso = new Date(startMs - 10 * 60_000).toISOString();
 
-  function setup(readings: Record<string, number | 'down' | 'refused' | null>, failPresence = false, partial: string[] = []) {
+  function setup(readings: Record<string, number | 'down' | 'refused' | null>, failPresence = false, partial: string[] = [], crossHourOn: string[] = []) {
+    let clock = startMs;
     const presence: unknown[][] = [];
     const sql: string[] = [];
     const query = jest.fn(async (text: string, params: unknown[] = []) => {
@@ -66,6 +68,8 @@ describe('sampler: one presence row per station read', () => {
     });
     const nowS = Math.floor(startMs / 1000);
     const latest = jest.fn(async (id: string) => {
+      // A paced read that waits past the top of the hour.
+      if (crossHourOn.includes(id)) clock = startMs + HOUR_MS;
       const r = readings[id];
       if (r === 'down') return { kind: 'unavailable' as const, reason: 'CORE4_UNREACHABLE' };
       if (r === 'refused') return { kind: 'rejected' as const, status: 404, payload: {} };
@@ -73,7 +77,7 @@ describe('sampler: one presence row per station read', () => {
       return { kind: 'ok' as const, items, chainHeight: 100, fromHeight: 0, toHeight: 100, complete: !partial.includes(id) };
     });
     const nws = { latest: jest.fn(async () => ({ stationIdentifier: 'KAAA', observedAt: nowS - 600, temperatureC: 9, humidityPct: 72, barometricHpa: 1010 })) };
-    return { presence, sql, deps: { query, chainTail: { latest, lastSeenMs: async () => null } as any, nws, now: () => startMs, state: newSamplerState() } };
+    return { presence, sql, deps: { query, chainTail: { latest, lastSeenMs: async () => null } as any, nws, now: () => clock, state: newSamplerState() } };
   }
 
   it('stores seen for a reading at most an hour old, not seen for an older or missing one, and nothing when the node did not answer', async () => {
@@ -103,6 +107,15 @@ describe('sampler: one presence row per station read', () => {
     const counts = await sampleStations({ ...s.deps, uptime: true });
     expect(s.presence).toEqual([['freshPartial', hourIso, true]]);
     expect(counts).toMatchObject({ presence: 1, presenceInconclusive: 2 });
+  });
+
+  it('a read that finishes in the next hour stores nothing for either hour', async () => {
+    // 'late' is read last; its read crosses into the next hour. Its reading is fresh, but which hour it
+    // belongs to is not certain, so no row is stored.
+    const s = setup({ early: 300, late: 300 }, false, [], ['late']);
+    const counts = await sampleStations({ ...s.deps, uptime: true });
+    expect(s.presence).toEqual([['early', hourIso, true]]);
+    expect(counts).toMatchObject({ presence: 1, presenceInconclusive: 1 });
   });
 
   it('writes nothing when uptime is off', async () => {
@@ -179,6 +192,25 @@ describe('GET /api/stations/:alias/uptime', () => {
     expect((await request(authed.a).get(`/api/stations/${alias}/uptime`)).status).toBe(200);
   });
 
+  it('keeps every field when the internal station id equals a response key', async () => {
+    for (const id of ['status', 'windows', 'note', 'source', 'days']) {
+      const db = {
+        execute: jest.fn(async (sql: string) => {
+          if (/weather_stations/.test(sql)) return { rows: [{ station_id: id }] };
+          if (sql === UPTIME_COUNTS_SQL) return { rows: [{ sampled_7: 10, seen_7: 9, sampled_30: 10, seen_30: 9 }] };
+          return { rows: [] };
+        }),
+      };
+      const a = express();
+      a.use('/api', createStationDetailRouter({ db, now: () => NOW_S * 1000, uptimeEnabled: () => true, isAuthenticated: () => false, readerToken: () => undefined } as any));
+      const res = await request(a).get(`/api/stations/${stationAlias(id)}/uptime`);
+      expect(res.status).toBe(200);
+      expect(Object.keys(res.body).sort()).toEqual(['note', 'source', 'status', 'windows']);
+      expect(res.body.status).toBe('ok');
+      expect(res.body.windows[0]).toMatchObject({ days: 7, hoursSampled: 10, hoursWithReading: 9 });
+    }
+  });
+
   it('answers the fixed 503 when the table is missing', async () => {
     const res = await request(app(true, null).a).get(`/api/stations/${alias}/uptime`);
     expect(res.status).toBe(503);
@@ -208,6 +240,35 @@ const PG_URL = process.env.BACKFILL_TEST_PG_URL;
       await expect(insert('2026-12-11T11:30:00Z')).rejects.toThrow(/check constraint/);
       await expect(insert('2026-12-11T12:00:00.5Z')).rejects.toThrow(/check constraint/);
       await expect(insert('2026-12-11T13:00:30Z')).rejects.toThrow(/check constraint/);
+
+      // The real upsert and counts queries: several stations, rows on and just past each window edge.
+      await client.query('DELETE FROM station_hourly_presence');
+      const nowMs = Date.parse('2026-12-11T12:20:00Z');
+      const H = 3_600_000;
+      const hourAt = (hoursAgo: number) => new Date(Date.parse('2026-12-11T12:00:00Z') - hoursAgo * H).toISOString();
+      const upsert = (station: string, hoursAgo: number, seen: boolean) => client.query(PRESENCE_UPSERT_SQL, [station, hourAt(hoursAgo), seen]);
+      // Station A: current hour seen; 167 h ago (first hour of the 7-day window) not seen; 168 h ago (just
+      // outside 7 days) seen; 719 h ago (first hour of 30 days) seen; 720 h ago (outside) seen; next hour seen.
+      await upsert('A', 0, true);
+      await upsert('A', 167, false);
+      await upsert('A', 168, true);
+      await upsert('A', 719, true);
+      await upsert('A', 720, true);
+      await upsert('A', -1, true);
+      // Same hour again: not seen -> seen sticks; seen is never turned back.
+      await upsert('A', 167, true);
+      await upsert('A', 0, false);
+      // Station B must not leak into A.
+      for (let h = 0; h < 50; h += 1) await upsert('B', h, false);
+      const q = (sql: string, params?: unknown[]) => client.query(sql, params ?? []);
+      const a = await readUptime(q, 'A', nowMs);
+      expect(a.windows).toEqual([
+        { days: 7, hoursSampled: 2, hoursWithReading: 2, hoursWithoutReading: 0, hoursNotSampled: 166 },
+        { days: 30, hoursSampled: 4, hoursWithReading: 4, hoursWithoutReading: 0, hoursNotSampled: 716 },
+      ]);
+      const b = await readUptime(q, 'B', nowMs);
+      expect(b.windows[0]).toMatchObject({ hoursSampled: 50, hoursWithReading: 0, hoursWithoutReading: 50 });
+      expect((await readUptime(q, 'nobody', nowMs)).status).toBe('no_samples');
     } finally {
       await client.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
       await client.end();
