@@ -312,8 +312,8 @@ jobs:
             for (const c of cases) console.log(`${c.status.padEnd(8)} ${c.title}`);
             const passed = cases.filter((c) => c.status === "passed").length;
             console.log(`real-PostgreSQL MAC cases passed: ${passed}/${cases.length}`);
-            if (cases.length !== 12 || passed !== 12) {
-              console.log("::error::expected 12 real-PostgreSQL MAC cases to pass");
+            if (cases.length !== 14 || passed !== 14) {
+              console.log("::error::expected 14 real-PostgreSQL MAC cases to pass");
               process.exit(1);
             }
           ' "$RUNNER_TEMP/mac-pg.json"
