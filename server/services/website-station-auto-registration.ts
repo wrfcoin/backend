@@ -59,6 +59,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { isIP } from 'node:net';
 import { isReservedMobileStationId } from '../../shared/mobile-station-messages.js';
+import { macHexSql, storedMacHex } from '../utils/device-mac.js';
 import {
   ACTIVE_INGESTION_SQL,
   NEUTRAL_STATION_ID_RE,
@@ -122,12 +123,12 @@ export function resolveAutoRegistrationConfig(
 }
 
 /**
- * A device id with case and separators removed: a MAC becomes 12 hex, a uuid 32
- * hex. Letters past `f` are kept, so a brand whose device id is not hex still has
- * one distinct id.
+ * The device id of a station: its stored MAC as 12 hex digits (the one
+ * canonicalizer the registration and the export use), or '' when the stored
+ * value is not a MAC. Two spellings of one device never give two ids.
  */
 export function canonicalDeviceId(value: unknown): string {
-  return typeof value === 'string' ? value.toLowerCase().replace(/[^0-9a-z]/g, '') : '';
+  return storedMacHex(value) ?? '';
 }
 
 /** Salted hash of one device. The raw device id never leaves the backend. */
@@ -259,7 +260,7 @@ export const DEVICE_ON_CHAIN_ELSEWHERE_SQL = `SELECT 1
        JOIN website_station_chain_registrations r ON r.station_id = w.station_id
       WHERE w.station_id <> $1
         AND lower(btrim(COALESCE(w.metadata->>'provider', 'ambient'))) = $2
-        AND regexp_replace(lower(COALESCE(w.metadata->>'mac', '')), '[^0-9a-z]', '', 'g') = $3
+        AND ${macHexSql("w.metadata->>'mac'")} = $3
         AND r.status = 'on_chain'
       LIMIT 1`;
 

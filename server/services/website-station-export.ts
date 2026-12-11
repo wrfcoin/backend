@@ -43,6 +43,7 @@
 import { buildStationOwnershipMessage, isReservedMobileStationId } from '../../shared/mobile-station-messages.js';
 import { verifyEd25519SignatureBytes } from '../routes/wallet-auth-service.js';
 import { toStorageGrid } from '../utils/coordinate-grid.js';
+import { canonicalMac, storedMacHex } from '../utils/device-mac.js';
 import {
   ACTIVE_INGESTION_SQL,
   NEUTRAL_STATION_ID_RE,
@@ -393,7 +394,7 @@ export type ProviderChecker = (row: WebsiteExportRow) => Promise<ProviderCheck>;
 /** True when the row has what a provider read needs: a bound device and both stored keys. */
 export function hasProviderCredentials(row: WebsiteExportRow): boolean {
   const stored = row.credentials;
-  return canonicalMac(row.mac).length === 12 && !!stored && !!stored.encryptedAppKey && !!stored.appIv && !!stored.appTag;
+  return storedMacHex(row.mac) !== null && !!stored && !!stored.encryptedAppKey && !!stored.appIv && !!stored.appTag;
 }
 
 /**
@@ -465,10 +466,6 @@ export async function resolveReporting(
   return { ready, notReady, checks, stopped };
 }
 
-/** A MAC with separators and case removed (the same identity the registration uses). */
-function canonicalMac(value: unknown): string {
-  return typeof value === 'string' ? value.toLowerCase().replace(/[^0-9a-f]/g, '') : '';
-}
 
 export const AMBIENT_DEVICES_URL = 'https://rt.ambientweather.net/v1/devices';
 export { ECOWITT_REAL_TIME_URL } from './ecowitt-client.js';
@@ -565,10 +562,10 @@ export function ambientProviderChecker(deps: {
   const timeoutMs = deps.timeoutMs ?? PROVIDER_TIMEOUT_MS;
   let lastStart: number | null = null;
   return async (row) => {
-    const mac = canonicalMac(row.mac);
+    const mac = storedMacHex(row.mac);
     const stored = row.credentials;
     // resolveReporting reports these as `credentials_incomplete` and never gets here with them.
-    if (!hasProviderCredentials(row) || !stored || !stored.encryptedAppKey || !stored.appIv || !stored.appTag) return { kind: 'unreachable' };
+    if (mac === null || !hasProviderCredentials(row) || !stored || !stored.encryptedAppKey || !stored.appIv || !stored.appTag) return { kind: 'unreachable' };
     let apiKey: string;
     let appKey: string;
     try {
@@ -626,9 +623,9 @@ export function ecowittProviderChecker(deps: Parameters<typeof ambientProviderCh
   const timeoutMs = deps.timeoutMs ?? PROVIDER_TIMEOUT_MS;
   let lastStart: number | null = null;
   return async (row) => {
-    const hex = canonicalMac(row.mac);
+    const hex = storedMacHex(row.mac);
     const stored = row.credentials;
-    if (!hasProviderCredentials(row) || !stored || !stored.encryptedAppKey || !stored.appIv || !stored.appTag) return { kind: 'unreachable' };
+    if (hex === null || !hasProviderCredentials(row) || !stored || !stored.encryptedAppKey || !stored.appIv || !stored.appTag) return { kind: 'unreachable' };
     let apiKey: string;
     let applicationKey: string;
     try {

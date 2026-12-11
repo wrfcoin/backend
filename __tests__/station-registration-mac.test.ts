@@ -23,7 +23,10 @@ function database(rows: Array<Record<string, any>> = []) {
       if(sql.includes("metadata->>'mac'")) {
         // Emulates the query's canonical (separator/case-insensitive) MAC and case-insensitive provider match.
         const canon=(v:unknown)=>String(v).toLowerCase().replace(/[^0-9a-f]/g,'');
-        return {rows:rows.filter(row=>row.is_active && (!sql.includes("COALESCE(metadata->>'provider'") || String(row.metadata.provider ?? 'ambient').trim().toLowerCase() === 'ambient') && canon(row.metadata.mac)===params[0] && (sql.includes('station_id <> $2') ? row.station_id!==params[1] : String(row.owner_address).toLowerCase()!==params[1]))};
+        const live=(row:Record<string,any>)=>row.is_active && (!sql.includes("COALESCE(metadata->>'provider'") || String(row.metadata.provider ?? 'ambient').trim().toLowerCase() === 'ambient');
+        // With website claims, a claimed or on-chain station holds its device whatever its provider or state.
+        const claimed=(row:Record<string,any>)=>sql.includes('website_station_device_claims') && (row.claimed===true || row.onChain===true);
+        return {rows:rows.filter(row=>(live(row)||claimed(row)) && canon(row.metadata.mac)===params[0] && (sql.includes('station_id <> $2') ? row.station_id!==params[1] : String(row.owner_address).toLowerCase()!==params[1]))};
       }
       if(sql.includes('WHERE station_id = $1')) return {rows:rows.filter(row=>row.station_id===params[0])};
       if(sql.includes('INSERT INTO weather_stations')) {
@@ -35,9 +38,9 @@ function database(rows: Array<Record<string, any>> = []) {
     clients.push(pool);
     return {pool,finish(ok:boolean) { if(ok && pending) {const index=rows.findIndex(row=>row.station_id===pending!.station_id); if(index<0)rows.push(pending);else rows[index]=pending;} releases.reverse().forEach(release=>release()); }};
   }
-  async function register(overrides: Record<string,unknown> = {}, owner='owner-a', devices=[MAC], admin=false) {
+  async function register(overrides: Record<string,unknown> = {}, owner='owner-a', devices=[MAC], admin=false, options: Record<string,unknown> = {}) {
     const tx=client();
-    try {const result=await registerStation({...input,...overrides},owner,{pool:tx.pool,fetchFn:fetchDevices(devices),encryptionKey:'a'.repeat(64)},()=>String(clients.length),{isAdminOverride:admin});tx.finish(result.status<400);return result;}
+    try {const result=await registerStation({...input,...overrides},owner,{pool:tx.pool,fetchFn:fetchDevices(devices),encryptionKey:'a'.repeat(64)},()=>String(clients.length),{isAdminOverride:admin,...options});tx.finish(result.status<400);return result;}
     catch(error){tx.finish(false);throw error;}
   }
   return {rows,clients,register};
@@ -150,5 +153,35 @@ describe('Ambient MAC account binding and cross-wallet admission (#1261)',()=>{
     const pool:QueryablePool={query:jest.fn(async()=>({rows:[{station_id:'s',name:'Garden',latitude:1,longitude:2,is_active:true,metadata:{mac:MAC},mac:MAC,mac_address:MAC}]}))};
     const page=await listRegisteredStations(pool);expect(page.stations).toHaveLength(1);expect(page.stations[0].name).toBe('Garden');
     expect(JSON.stringify(page)).not.toContain(MAC);expect(page.stations[0]).not.toHaveProperty('metadata');
+  });
+
+  it('refuses a typed value that is not a MAC, even one the account device is a prefix of',async()=>{
+    for(const bad of ['aa:bb:cc:dd:ee:ffg','AA:BB:CC:DD:EE:FG','aa:bb:cc:dd:ee','aa.bb.cc.dd.ee.ff']){
+      const db=database();const result=await db.register({mac:bad});
+      expect(result.status).toBe(400);expect(result.body.error).toBe('INVALID_MAC');expect(db.rows).toHaveLength(0);
+    }
+  });
+  it('stores one form for every spelling of the device',async()=>{
+    for(const typed of ['AA-BB-CC-DD-EE-FF','aabbccddeeff',' aa:BB:cc:DD:ee:FF ']){
+      const db=database();expect((await db.register({mac:typed})).status).toBe(201);
+      expect(db.rows[0].metadata.mac).toBe('aa:bb:cc:dd:ee:ff');
+    }
+  });
+  it('with website auto-registration on, a claimed station holds its MAC under any provider',async()=>{
+    const rows=[{station_id:'pws-00000000000000aa',owner_address:'owner-a',is_active:true,claimed:true,metadata:{mac:'aa:bb:cc:dd:ee:ff',provider:'davis'}}];
+    const on=database(rows.map(r=>({...r,metadata:{...r.metadata}})));
+    const held=await on.register({},'owner-b',[MAC],false,{websiteAutoRegistration:true});
+    expect(held.status).toBe(409);expect(held.body.error).toBe('MAC_TAKEN');
+    // An on-chain website station that was deactivated holds it too.
+    const chain=database([{...rows[0],claimed:false,onChain:true,is_active:false,metadata:{...rows[0].metadata}}]);
+    expect((await chain.register({},'owner-b',[MAC],false,{websiteAutoRegistration:true})).status).toBe(409);
+    // Off: exactly as before (only an active live-provider station holds a MAC).
+    const off=database(rows.map(r=>({...r,metadata:{...r.metadata}})));
+    expect((await off.register({},'owner-b')).status).toBe(201);
+  });
+  it('keeps a MAC stored before MACs were checked, in the one form, on a metadata-only update',async()=>{
+    const db=database([{station_id:'1',owner_address:'owner-a',is_active:true,metadata:{mac:'AA BB CC DD EE FF',provider:'ambient'}}]);
+    const result=await db.register({stationId:'1',mac:undefined,ambientApiKey:'',ambientAppKey:''});
+    expect(result.status).toBe(201);expect(db.rows[0].metadata.mac).toBe('aa:bb:cc:dd:ee:ff');
   });
 });

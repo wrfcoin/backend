@@ -289,6 +289,8 @@ describe('requestAutoRegistration', () => {
     for (const [extra, code] of [
       [{ provider: 'ecowitt' }, 'PROVIDER_NOT_SUPPORTED'],
       [{ mac: null }, 'CREDENTIALS_INCOMPLETE'],
+      // A stored value that is not a MAC is no device: never sent.
+      [{ mac: 'aa:bb:cc:dd:ee:01g' }, 'CREDENTIALS_INCOMPLETE'],
       [{ encrypted_app_key: null }, 'CREDENTIALS_INCOMPLETE'],
     ] as Array<[Partial<Candidate>, string]>) {
       const db = fakeDb([candidate(w, STATION, extra)]);
@@ -689,9 +691,25 @@ describe('readAutoRegistrationStatus', () => {
 });
 
 describe('helpers', () => {
+  it('the on-chain device check compares the hex-only MAC, as the registration does', () => {
+    expect(DEVICE_ON_CHAIN_ELSEWHERE_SQL).toContain(`regexp_replace(lower(btrim(COALESCE(w.metadata->>'mac', ''))), '[^0-9a-f]', '', 'g') = $3`);
+    expect(DEVICE_ON_CHAIN_ELSEWHERE_SQL).not.toContain('0-9a-z');
+  });
+
   it('canonical device ids and hashes', () => {
+    expect(canonicalDeviceId('AA:BB-cc-dd:ee01')).toBe('aabbccddee01');
+    // Stored before MACs were checked: '.' and spaces read as separators, as the roster reads them.
     expect(canonicalDeviceId('AA:BB-cc.dd ee01')).toBe('aabbccddee01');
+    expect(canonicalDeviceId(' aabbccddee01 ')).toBe('aabbccddee01');
     expect(canonicalDeviceId(null)).toBe('');
+    // Only 12 hex digits once ':' and '-' are removed is a device id.
+    for (const notMac of ['aa:bb:cc:dd:ee:ffg', 'aa:bb:cc:dd:ee:fg', 'aa:bb:cc:dd:ee', 'aabbccddeeff00', 'zz:bb:cc:dd:ee:ff']) {
+      expect(canonicalDeviceId(notMac)).toBe('');
+    }
+    // One device, one hash: a suffix never makes a second device of it.
+    const one = deviceHash(SALT, 'ambient', canonicalDeviceId('aa:bb:cc:dd:ee:ff'));
+    expect(deviceHash(SALT, 'ambient', canonicalDeviceId('AA-BB-CC-DD-EE-FF'))).toBe(one);
+    expect(canonicalDeviceId('aa:bb:cc:dd:ee:ffg')).not.toBe(canonicalDeviceId('aa:bb:cc:dd:ee:ff'));
     expect(deviceHash(SALT, 'ambient', 'aabbccddee01')).toMatch(/^[0-9a-f]{64}$/);
     expect(deviceHash(SALT, 'ambient', 'aabbccddee01')).not.toBe(deviceHash(SALT, 'ecowitt', 'aabbccddee01'));
     expect(deviceHash(SALT, 'ambient', 'aabbccddee01')).not.toBe(deviceHash('other-salt-0123456', 'ambient', 'aabbccddee01'));

@@ -350,6 +350,9 @@ router.post('/stations', weatherPostLimiter, authenticateWeatherRequest, async (
           neutralStationId,
           // Ecowitt as a live provider (owner's own keys checked and stored). Default OFF.
           ecowittEnabled: process.env.ECOWITT_INGESTION_ENABLED === 'true',
+          // With automatic website registration on, a claimed or on-chain device stays held.
+          websiteAutoRegistration: process.env.WEBSITE_STATION_AUTO_REGISTRATION_ENABLED === 'true'
+            && (await getAutoRegistrationService()).websiteStationAutoRegistrationEnabled(),
         }
       );
       if (result.status < 400) {
