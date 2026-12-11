@@ -855,8 +855,9 @@ export function createStationDetailRouter(deps: {
     });
   }));
 
-  // Observations only contain reveals. Share one bounded status page across stations
-  // and concurrent requests. Absence from this page cannot prove a missed deadline.
+  // The node scans historical records before filtering this page. Keep the read
+  // opt-in and share successes and failures across stations for 20 seconds.
+  const pendingEnabled = process.env.STATION_TIMELINE_PENDING_ENABLED === 'true';
   let pendingPage: { until: number; rows: Promise<Row[] | null> } | undefined;
   function recentPending(token: string) {
     if (pendingPage && pendingPage.until > now()) return pendingPage.rows;
@@ -895,7 +896,7 @@ export function createStationDetailRouter(deps: {
     }
     const [evidence, page] = await Promise.all([
       Promise.all(picked.map((p) => rewardEvidenceFor(p.commitId, token))),
-      recentPending(token),
+      pendingEnabled ? recentPending(token) : null,
     ]);
     const station = stationIdOf(res);
     const readings = picked.map(({ commitId, readingHeight, observedAt }, i) => {
@@ -918,6 +919,7 @@ export function createStationDetailRouter(deps: {
     return send(res, {
       readings,
       pending: open ? { committedAt: open.committed_at, expiresAt: open.reveal_expires_at } : null,
+      pendingEnabled,
       pendingAvailable: page !== null,
       window: { readings: readings.length, complete: tail.complete, scope: 'recent-observations' },
       amountUnits: stationRewardTrailUnits(),

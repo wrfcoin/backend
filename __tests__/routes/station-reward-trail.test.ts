@@ -8,7 +8,7 @@
  */
 import express from 'express';
 import request from 'supertest';
-import { describe, expect, it, jest } from '@jest/globals';
+import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { createStationDetailRouter, rewardTrail } from '../../server/routes/station-detail-routes.js';
 import { stationAlias } from '../../server/utils/station-alias.js';
 
@@ -143,7 +143,7 @@ function core4(items: Array<{ n: number; height: number }>, ev: Record<string, u
   });
 }
 
-function anonymousApp(fetchCore4Json: any) {
+function anonymousApp(fetchCore4Json: any, now = Date.now) {
   const db = {
     execute: jest.fn(async (sql: string) => {
       if (/weather_stations/.test(sql)) return { rows: [{ station_id: STATION_ID, owner_address: OWNER, stations_sharing: 1 }] };
@@ -152,7 +152,7 @@ function anonymousApp(fetchCore4Json: any) {
   };
   const a = express();
   a.use('/api', createStationDetailRouter({
-    db, fetchCore4Json, readerToken: () => 'reader-token', isAuthenticated: () => false,
+    db, fetchCore4Json, now, readerToken: () => 'reader-token', isAuthenticated: () => false,
   } as any));
   return a;
 }
@@ -172,7 +172,7 @@ describe('GET /api/stations/:alias/reward-trail (anonymous)', () => {
       [H(1), 461, 'in_wallet'],
     ]);
     expect(Object.keys(res.body.readings[1]).sort()).toEqual(['commitId', 'readingHeight', 'timeline', 'trail']);
-    expect(Object.keys(res.body).sort()).toEqual(['amountUnits', 'pending', 'pendingAvailable', 'readings', 'source', 'window']);
+    expect(Object.keys(res.body).sort()).toEqual(['amountUnits', 'pending', 'pendingAvailable', 'pendingEnabled', 'readings', 'source', 'window']);
     // Owner ruling 2026-11-19: the proven reading shows its own amount; the pending one shows none.
     expect(res.body.readings[1].trail.eligible).toEqual({ state: 'done', amount: ONE_WRF });
     expect(res.body.readings[1].trail.settled).toEqual({ state: 'done', height: 470, amount: ONE_WRF });
@@ -224,6 +224,11 @@ describe('GET /api/stations/:alias/reward-trail (anonymous)', () => {
 });
 
 describe('reading timeline', () => {
+  const original = process.env.STATION_TIMELINE_PENDING_ENABLED;
+  afterEach(() => {
+    if (original === undefined) delete process.env.STATION_TIMELINE_PENDING_ENABLED;
+    else process.env.STATION_TIMELINE_PENDING_ENABLED = original;
+  });
   const status = { station_id: STATION_ID, commit_id: H(1), approvals: 1, rejections: 2, has_quorum: false, oracle_quorum: 2 };
   const path = '/api/stations/' + ALIAS + '/reward-trail';
   it('reports observed time and retained votes without raw data or a rejection reason', async () => {
@@ -250,7 +255,44 @@ describe('reading timeline', () => {
       const { body } = await request(anonymousApp(f)).get(path);
       expect(body.readings[0].trail.eligible.reason).toBe('evidence_unavailable');
     });
-  it('shares one bounded pending read, filters station, type and already revealed ids, and only returns heights', async () => {
+  it('withholds payment when the reward belongs to another station', async () => {
+    const paid = evidence(null);
+    const f = core4([{ n: 1, height: 461 }], {
+      [H(1)]: { ...paid, contribution: status, reward: { ...paid.reward, station_id: 'other' } },
+    });
+    const { body } = await request(anonymousApp(f)).get(path);
+    expect(body.readings[0].trail.eligible).toEqual({ state: 'unknown', reason: 'evidence_unavailable' });
+    expect(body.readings[0].trail.settled).toEqual({ state: 'not_reached' });
+  });
+
+  it.each([undefined, 'false', 'invalid'])('never requests pending statuses with flag %s', async flag => {
+    if (flag === undefined) delete process.env.STATION_TIMELINE_PENDING_ENABLED;
+    else process.env.STATION_TIMELINE_PENDING_ENABLED = flag;
+    const f = core4([{ n: 1, height: 461 }], { [H(1)]: evidence(null) });
+    const { body } = await request(anonymousApp(f)).get(path);
+    expect(f.mock.calls.filter(([url]) => url.startsWith('/transactions/contributions/status'))).toHaveLength(0);
+    expect(body).toMatchObject({ pendingEnabled: false, pendingAvailable: false, pending: null });
+    expect(body.readings[0].trail.stage).toBe('in_wallet');
+  });
+
+  it.each([true, false])('caches a pending read (success=%s) until exactly 20 seconds', async success => {
+    process.env.STATION_TIMELINE_PENDING_ENABLED = 'true';
+    let time = 1000;
+    const f = core4([], {});
+    const list = jest.fn(async () => ({ ok: true, payload: { items: [] } }));
+    if (!success) list.mockRejectedValueOnce(new Error('offline'));
+    const app = anonymousApp((p: string) => p.endsWith('/contributions/status') ? list() : f(p), () => time);
+    for (const elapsed of [0, 19_999, 20_000]) {
+      time = 1000 + elapsed;
+      const { body } = await request(app).get(path);
+      expect(list).toHaveBeenCalledTimes(elapsed < 20_000 ? 1 : 2);
+      expect(body.pendingAvailable).toBe(success || elapsed === 20_000);
+      expect(body.pendingEnabled).toBe(true);
+    }
+  });
+
+  it('shares a pending page, filters station, type and already revealed ids, and only returns heights', async () => {
+    process.env.STATION_TIMELINE_PENDING_ENABLED = 'true';
     const f = core4([{ n: 1, height: 500 }], {});
     const item = { ...status, status: 'committed_pending_reveal', contribution_type: 'contribution',
       committed_at: 499, reveal_expires_at: 502, revealed_at: null, secret: OWNER };
