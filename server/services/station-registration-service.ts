@@ -15,7 +15,7 @@ import { normalizeOwnerAddress } from './owner-address.js';
 import { isReservedMobileStationId } from '../../shared/mobile-station-messages.js';
 import { encryptData, decryptData, type EncryptionResult } from '../utils/crypto.js';
 import { verifyEcowittKey } from './ecowitt-client.js';
-import { canonicalMac, canonicalMacText, macHexSql, storedMacText } from '../utils/device-mac.js';
+import { canonicalMac, canonicalMacText, macHexSql, storedMacHex, storedMacText } from '../utils/device-mac.js';
 
 export { canonicalMac } from '../utils/device-mac.js';
 
@@ -236,6 +236,17 @@ export function macHeldSql(providers: readonly string[], options: { websiteClaim
                           WHERE r.station_id = weather_stations.station_id AND r.status = 'on_chain'))
             AND station_id <> $2 LIMIT 1`;
 }
+
+/**
+ * The station's stored MAC and whether its device is locked to it: a website
+ * device claim stands for it, or it is on chain through the website path.
+ * $1 station.
+ */
+export const STATION_DEVICE_LOCK_SQL = `SELECT w.metadata->>'mac' AS mac,
+            (EXISTS (SELECT 1 FROM website_station_device_claims c WHERE c.station_id = w.station_id)
+              OR EXISTS (SELECT 1 FROM website_station_chain_registrations r
+                          WHERE r.station_id = w.station_id AND r.status = 'on_chain')) AS device_locked
+       FROM weather_stations w WHERE w.station_id = $1 LIMIT 1`;
 
 /** Provider wording for owner-facing errors. */
 function providerLabel(provider: string): string {
@@ -526,9 +537,10 @@ export async function registerStation(
   const hardware = typeof input.hardware === 'string' ? input.hardware : null;
   // A typed MAC is exactly 12 hex digits once ':' and '-' are removed, and is
   // stored in one form ('aa:bb:cc:dd:ee:ff'): every check then sees one device.
-  const macTyped = typeof input.mac === 'string' && input.mac.trim() ? input.mac : null;
-  const mac = macTyped === null ? null : canonicalMacText(macTyped);
-  if (macTyped !== null && mac === null) {
+  // Only absent, null or blank means "not given"; any other non-string is refused, never ignored.
+  const macGiven = input.mac !== undefined && input.mac !== null && !(typeof input.mac === 'string' && !input.mac.trim());
+  const mac = macGiven ? canonicalMacText(input.mac) : null;
+  if (macGiven && mac === null) {
     return { status: 400, body: { error: 'INVALID_MAC', message: 'A MAC is 12 hex digits, optionally separated by : or -' } };
   }
   const ecowittEnabled = options.ecowittEnabled === true;
@@ -834,11 +846,14 @@ export async function registerStation(
   // mac. Bind an unambiguous one-device account; never pick the first device
   // from a multi-device account. A retained MAC takes precedence on updates.
   if (liveIngestion && providerApiKey && !effectiveMac) {
-    const accountMacs = [...new Set((verifiedDevices ?? []).map(device => canonicalMacText(device.mac)).filter((m): m is string => m !== null))];
-    if (accountMacs.length !== 1) return provider === 'ecowitt'
+    // Every listed device counts, a malformed one included: an account is
+    // unambiguous only when all its devices are one valid MAC.
+    const listed = (verifiedDevices ?? []).map(device => canonicalMacText(device.mac));
+    const accountMacs = [...new Set(listed)];
+    if (accountMacs.length !== 1 || accountMacs[0] === null) return provider === 'ecowitt'
       ? { status: 422, body: { error: 'PROVIDER_MAC_REQUIRED', message: 'Select a MAC from the Ecowitt account device list' } }
       : { status: 422, body: { error: 'AMBIENT_MAC_REQUIRED', message: 'Select a MAC from the Ambient account device list' } };
-    effectiveMac = accountMacs[0];
+    effectiveMac = accountMacs[0] as string;
   }
   // Omitting mac must not allow a new key to take over the retained device.
   // A metadata-only same-owner update without new credentials retains the
@@ -858,6 +873,17 @@ export async function registerStation(
         status: 409,
         body: { error: 'MAC_TAKEN', message: 'This MAC is already bound to another active station (one MAC, one active station)' },
       };
+      // A station whose website device claim stands, or that is on chain
+      // through the website path, keeps its device: changing the MAC would
+      // free the claimed device for another station.
+      if (options.websiteAutoRegistration === true && existing.rows.length > 0) {
+        const own = await pool.query(STATION_DEVICE_LOCK_SQL, [stationId]);
+        const row = own.rows[0] as { mac?: unknown; device_locked?: unknown } | undefined;
+        if (row?.device_locked === true && storedMacHex(row.mac) !== macKey) return {
+          status: 409,
+          body: { error: 'DEVICE_CHANGE_REFUSED', message: 'This station is registered with its device; its MAC cannot be changed. Register the new device as a new station' },
+        };
+      }
     } catch {
       return { status: 503, body: { error: 'SERVICE_UNAVAILABLE', message: 'MAC ownership could not be verified; registration refused (fail closed)' } };
     }

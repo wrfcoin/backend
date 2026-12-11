@@ -19,7 +19,7 @@
 // scheduled and active, so turning this on early changes nothing on chain.
 import express, { Router, type Request, type Response, type NextFunction } from 'express';
 import { isIP } from 'node:net';
-import { peekWalletSubject } from '../middleware/authMiddleware.js';
+import { peekWalletAccessSubject } from '../middleware/authMiddleware.js';
 
 /** The app registration a registrar request must match (mobile_station_registrations). */
 export interface AppRegistration { stationId: string; cellLatE1: number; cellLonE1: number }
@@ -169,7 +169,7 @@ function statusOf(data: Record<string, unknown> | undefined, stationId?: string)
 
 export function createStationRegistrarRouter(deps: StationRegistrarRouterDeps = {}): Router {
   const router = Router();
-  const walletOf = deps.walletOf ?? ((req: Request) => peekWalletSubject(req));
+  const walletOf = deps.walletOf ?? ((req: Request) => peekWalletAccessSubject(req));
   const findAppRegistration = deps.findAppRegistration ?? defaultFindAppRegistration;
 
   router.use((req: Request, res: Response, next: NextFunction) => {

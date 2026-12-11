@@ -268,4 +268,30 @@ describe('station registrar proxy', () => {
     const headers = (upstream.mock.calls[0] as [URL, RequestInit])[1].headers as Record<string, string>;
     expect(JSON.stringify(headers).toLowerCase()).not.toContain('authorization');
   });
+
+  it('refuses a correctly signed token that is not a wallet access token, even with the owner as subject', async () => {
+    process.env.JWT_SECRET = 'test-only-jwt-secret-0123456789abcdef'; // secret-leak-ok: test-only constant
+    const sign = (claims: Record<string, unknown>) => jwt.sign(
+      { sub: OWNER, ...claims },
+      process.env.JWT_SECRET as string,
+      { algorithm: 'HS256', issuer: 'wrfcoin-platform', audience: 'wrfcoin-api', expiresIn: 900 },
+    );
+    const app = makeApp({ deps: { walletOf: undefined } });
+    for (const claims of [
+      // A social-login session: no type, no role.
+      { provider: 'google', walletAddress: OWNER, smartAccountAddress: OWNER },
+      // No type at all, wallet role.
+      { address: OWNER, role: 'wallet' },
+      // An access token of another role.
+      { type: 'access', role: 'admin' },
+      { type: 'access' },
+    ]) {
+      const res = await request(app).post('/api/station-registrar/requests')
+        .set('Authorization', `Bearer ${sign(claims)}`).send(row());
+      expect(res.status).toBe(401);
+      expect(res.body.error.code).toBe('WALLET_SESSION_REQUIRED');
+    }
+    expect(upstream).not.toHaveBeenCalled();
+    expect(lookups).toEqual([]);
+  });
 });
