@@ -353,6 +353,8 @@ router.post('/stations', weatherPostLimiter, authenticateWeatherRequest, async (
           // With automatic website registration on, a claimed or on-chain device stays held.
           websiteAutoRegistration: process.env.WEBSITE_STATION_AUTO_REGISTRATION_ENABLED === 'true'
             && (await getAutoRegistrationService()).websiteStationAutoRegistrationEnabled(),
+          // Lets a claimed station re-enter the device its claim names.
+          websiteDeviceHashSalt: process.env.WEBSITE_STATION_DEVICE_HASH_SALT || '',
         }
       );
       if (result.status < 400) {

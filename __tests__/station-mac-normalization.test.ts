@@ -1,5 +1,5 @@
 import { describe, it, expect } from '@jest/globals';
-import { canonicalMac, canonicalMacText, macHex, macHexSql } from '../server/utils/device-mac.js';
+import { canonicalMac, canonicalMacText, macHex, macHexSql, sameMac } from '../server/utils/device-mac.js';
 import { hasProviderCredentials, type WebsiteExportRow } from '../server/services/website-station-export.js';
 import {
   REWRITE_STORED_MAC_SQL, SELECT_STORED_MACS_SQL, SET_ASIDE_STORED_MAC_SQL,
@@ -32,10 +32,19 @@ describe('the one MAC canonicalizer', () => {
     }
   });
 
-  it('compares hex-only, in JS and in SQL', () => {
+  it('compares validated keys only, in JS and in SQL: a malformed value matches nothing', () => {
     expect(canonicalMac('AA:BB:CC:DD:EE:FF')).toBe('aabbccddeeff');
-    expect(canonicalMac(undefined)).toBe('');
-    expect(macHexSql("metadata->>'mac'")).toBe("regexp_replace(lower(btrim(COALESCE(metadata->>'mac', ''))), '[^0-9a-f]', '', 'g')");
+    expect(canonicalMac(undefined)).toBeNull();
+    for (const bad of ['aa:bb:cc:dd:ee:ffg', 'xaa:bb:cc:dd:ee:ff', 'aa:bb:cc:dd:ee:ff:0', '', undefined, 12]) {
+      expect(canonicalMac(bad)).toBeNull();
+      expect(sameMac(bad, 'aa:bb:cc:dd:ee:ff')).toBe(false);
+      expect(sameMac('aa:bb:cc:dd:ee:ff', bad)).toBe(false);
+    }
+    expect(sameMac(undefined, undefined)).toBe(false);
+    expect(sameMac('AA-BB-CC-DD-EE-FF', 'aabbccddeeff')).toBe(true);
+    expect(macHexSql("metadata->>'mac'")).toBe(
+      "(CASE WHEN regexp_replace(lower(COALESCE(metadata->>'mac', '')), '[[:space:].:-]', '', 'g') ~ '^[0-9a-f]{12}$' "
+      + "THEN regexp_replace(lower(COALESCE(metadata->>'mac', '')), '[[:space:].:-]', '', 'g') END)");
   });
 });
 

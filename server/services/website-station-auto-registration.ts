@@ -59,7 +59,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { isIP } from 'node:net';
 import { isReservedMobileStationId } from '../../shared/mobile-station-messages.js';
-import { macHexSql, storedMacHex } from '../utils/device-mac.js';
+import { deviceHash, macHexSql, storedMacHex } from '../utils/device-mac.js';
 import {
   ACTIVE_INGESTION_SQL,
   NEUTRAL_STATION_ID_RE,
@@ -132,9 +132,16 @@ export function canonicalDeviceId(value: unknown): string {
 }
 
 /** Salted hash of one device. The raw device id never leaves the backend. */
-export function deviceHash(salt: string, provider: string, deviceId: string): string {
-  return createHmac('sha256', salt).update(`${provider}:${deviceId}`).digest('hex');
-}
+export { deviceHash };
+
+/**
+ * The station's stored MAC, read after its device is reserved. FOR UPDATE
+ * waits for a registration transaction that has the row locked (it locks the
+ * row before it reads the claims), so this sees any device change that could
+ * have missed the new claim. $1 station.
+ */
+export const STATION_DEVICE_RECHECK_SQL = `SELECT w.metadata->>'mac' AS mac
+       FROM weather_stations w WHERE w.station_id = $1 FOR UPDATE OF w`;
 
 /**
  * One station the caller owns that is waiting with its proof stored, a neutral
@@ -312,6 +319,7 @@ export const MESSAGES: Record<string, string> = {
   DAILY_PER_OWNER: 'Too many requests from this wallet today; try later',
   NOT_REQUESTED: 'No automatic registration was requested for this station',
   REQUEST_IN_PROGRESS: 'A registration request for this device is already in progress; try again in a few minutes',
+  DEVICE_CHANGED: 'This station\'s device changed while it was being checked; try again',
 };
 
 function fail(status: number, code: string, extra: Record<string, unknown> = {}): ServiceResult {
@@ -589,6 +597,20 @@ export async function requestAutoRegistration(
     // Fenced and best effort: a release that fails leaves a pending claim, which expires.
     if (attempt) await deps.pool.query(RELEASE_CLAIM_SQL, [hash, attempt]).catch(() => undefined);
   };
+  // The device was read before the provider check. A device change that
+  // committed since then (or is committing now: the read waits for it) means
+  // the claim is on a device the station no longer has: give it back.
+  let current: unknown;
+  try {
+    current = (await deps.pool.query(STATION_DEVICE_RECHECK_SQL, [stationId])).rows?.[0]?.mac;
+  } catch (error) {
+    await release();
+    throw error;
+  }
+  if (canonicalDeviceId(current) !== device) {
+    await release();
+    return fail(409, 'DEVICE_CHANGED');
+  }
   // true only when this attempt's claim is (now) accepted.
   const accept = async (): Promise<boolean> => {
     if (!attempt) return true;

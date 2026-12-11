@@ -18,6 +18,7 @@ import {
   DEVICE_ON_CHAIN_ELSEWHERE_SQL,
   OWNED_WEBSITE_STATION_SQL,
   SELECT_AUTO_CANDIDATE_SQL,
+  STATION_DEVICE_RECHECK_SQL,
   canonicalDeviceId,
   deviceHash,
   readAutoRegistrationStatus,
@@ -30,6 +31,7 @@ import {
 } from '../server/services/website-station-auto-registration';
 import type { ProviderCheck, ProviderChecker } from '../server/services/website-station-export';
 import { buildStationOwnershipMessage } from '../shared/mobile-station-messages';
+import { macHexSql } from '../server/utils/device-mac';
 
 const PKCS8_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
 function wallet(seed: number) {
@@ -153,6 +155,10 @@ function fakeDb(candidates: Candidate[], opts: { onChainElsewhere?: boolean; own
         c.status = 'accepted'; c.stale = false;
         return { rows: [{ device_hash: hash }] };
       }
+      if (sql === STATION_DEVICE_RECHECK_SQL) {
+        const c = candidates.find((x) => x.station_id === (params as string[])[0]);
+        return { rows: c ? [{ mac: c.mac }] : [] };
+      }
       if (sql === OWNED_WEBSITE_STATION_SQL) {
         const [id] = params as [string];
         return { rows: (opts.owned ?? []).includes(id) ? [{ station_id: id }] : [] };
@@ -224,6 +230,25 @@ describe('switches and configuration', () => {
 });
 
 describe('requestAutoRegistration', () => {
+  it('gives the claim back when the station changed its device while the brand was being asked', async () => {
+    const w = wallet(1);
+    const c = candidate(w);
+    const db = fakeDb([c]);
+    const reg = registrar(HELD);
+    // A device change commits during the provider check (A -> B).
+    const d = deps(db.pool, reg.transport, async () => { c.mac = 'AA:BB:CC:DD:EE:02'; return { kind: 'fresh', ageMinutes: 5 }; });
+    const result = await requestAutoRegistration(d, w.address, STATION, IP);
+    expect(result.status).toBe(409);
+    expect((result.body as { error: { code: string } }).error.code).toBe('DEVICE_CHANGED');
+    expect(db.claims.size).toBe(0);
+    expect(reg.calls).toHaveLength(0);
+    // The recheck runs after the device is reserved.
+    const insert = db.statements.indexOf(INSERT_CLAIM_SQL);
+    expect(insert).toBeGreaterThanOrEqual(0);
+    expect(db.statements.indexOf(STATION_DEVICE_RECHECK_SQL)).toBeGreaterThan(insert);
+    expect(STATION_DEVICE_RECHECK_SQL).toMatch(/FOR UPDATE OF w\s*$/);
+  });
+
   it('checks the brand, claims the device and hands the registrar the grid row with an HMAC', async () => {
     const w = wallet(1);
     const db = fakeDb([candidate(w)]);
@@ -691,8 +716,8 @@ describe('readAutoRegistrationStatus', () => {
 });
 
 describe('helpers', () => {
-  it('the on-chain device check compares the hex-only MAC, as the registration does', () => {
-    expect(DEVICE_ON_CHAIN_ELSEWHERE_SQL).toContain(`regexp_replace(lower(btrim(COALESCE(w.metadata->>'mac', ''))), '[^0-9a-f]', '', 'g') = $3`);
+  it('the on-chain device check compares the validated MAC key, as the registration does', () => {
+    expect(DEVICE_ON_CHAIN_ELSEWHERE_SQL).toContain(`${macHexSql("w.metadata->>'mac'")} = $3`);
     expect(DEVICE_ON_CHAIN_ELSEWHERE_SQL).not.toContain('0-9a-z');
   });
 

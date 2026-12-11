@@ -11,7 +11,10 @@
  *  - any other non-blank string (a 13th character, a letter past 'f', too
  *    short) is moved to metadata.mac_invalid: it is not a device, so it holds
  *    nothing and is never exported or claimed. The owner can register the MAC
- *    again;
+ *    again. On a station with a website device claim (or on chain through the
+ *    website path) only the device the claim names is accepted again, and the
+ *    registration accepts it when the stored MAC is missing (it checks the
+ *    claim's device hash, not the stored value);
  *  - blank and non-string values are left alone (the code already ignores them).
  *
  * Every write is fenced on the value that was read. Nothing else in the row

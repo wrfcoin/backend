@@ -1,4 +1,6 @@
-import { registerStation, listRegisteredStations, type QueryablePool, type FetchLike } from '../server/services/station-registration-service.js';
+import { registerStation, listRegisteredStations, STATION_DEVICE_LOCK_SQL, type QueryablePool, type FetchLike } from '../server/services/station-registration-service.js';
+import { deviceHash } from '../server/utils/device-mac.js';
+import { planStationMacNormalization } from '../server/services/station-mac-normalization.js';
 const MAC = 'AA:BB:CC:DD:EE:FF';
 const input = { name:'Garden', latitude:1, longitude:2, provider:'ambient', mac:MAC, ambientApiKey:'private-key', ambientAppKey:'private-app', elevation_meters:10 };
 const fetchDevices = (macs = [MAC]): FetchLike => jest.fn(async () => ({ok:true,status:200,json:async()=>macs.map(macAddress=>({macAddress}))}));
@@ -20,7 +22,7 @@ function database(rows: Array<Record<string, any>> = []) {
         await previous; releases.push(release); return {rows:[]};
       }
       if(sql.includes('COUNT(*)')) return {rows:[{n:0}]};
-      if(sql.includes('AS device_locked')) return {rows:rows.filter(row=>row.station_id===params[0]).map(row=>({mac:row.metadata.mac,device_locked:row.claimed===true||row.onChain===true}))};
+      if(sql.includes('AS claim_device_hash')) return {rows:rows.filter(row=>row.station_id===params[0]).map(row=>({mac:row.metadata.mac,claim_device_hash:row.claimed===true?(row.claimHash??'f'.repeat(64)):null,claim_provider:row.claimed===true?(row.claimProvider??'ambient'):null,on_chain:row.onChain===true}))};
       if(sql.includes("metadata->>'mac'")) {
         // Emulates the query's canonical (separator/case-insensitive) MAC and case-insensitive provider match.
         const canon=(v:unknown)=>String(v).toLowerCase().replace(/[^0-9a-f]/g,'');
@@ -209,6 +211,35 @@ describe('Ambient MAC account binding and cross-wallet admission (#1261)',()=>{
     }
     // One valid device listed twice in two spellings is still one device.
     const db=database();expect((await db.register({mac:undefined},'owner-a',[MAC,'aa-bb-cc-dd-ee-ff'])).status).toBe(201);
+  });
+  it('a provider device that is not a MAC does not own a typed MAC that is hex-only equal to it',async()=>{
+    for(const listed of ['aa:bb:cc:dd:ee:ffg','AA:BB:CC:DD:EE:FF:0','gaa:bb:cc:dd:ee:ff']){
+      const db=database();const result=await db.register({mac:'aa:bb:cc:dd:ee:ff'},'owner-a',[listed]);
+      expect(result.status).toBe(422);expect(result.body.error).toBe('AMBIENT_MAC_NOT_ON_ACCOUNT');expect(db.rows).toHaveLength(0);
+    }
+  });
+  it('a claimed station may re-enter the device its claim names after its stored MAC was set aside, and nothing else',async()=>{
+    const SALT='salt-0123456789abcdef';const OTHER='11:22:33:44:55:66';
+    // Normalization moved a stored value that is not a MAC to mac_invalid.
+    const plan=planStationMacNormalization([{stationId:'pws-00000000000000aa',mac:'aa:bb:cc:dd:ee:ffg'}]);
+    expect(plan.setAside.map(r=>r.stationId)).toEqual(['pws-00000000000000aa']);
+    const station=()=>({station_id:'pws-00000000000000aa',owner_address:'owner-a',is_active:true,claimed:true,
+      claimHash:deviceHash(SALT,'ambient','aabbccddeeff'),metadata:{mac_invalid:'aa:bb:cc:dd:ee:ffg',provider:'ambient'}});
+    const opts={websiteAutoRegistration:true,websiteDeviceHashSalt:SALT};
+    // Another device is still refused.
+    const other=database([station()]);
+    const refused=await other.register({stationId:'pws-00000000000000aa',mac:OTHER},'owner-a',[MAC,OTHER],false,opts);
+    expect(refused.status).toBe(409);expect(refused.body.error).toBe('DEVICE_CHANGE_REFUSED');
+    // Without the salt the claim cannot be read, so it stays refused (fail closed).
+    const nosalt=database([station()]);
+    expect((await nosalt.register({stationId:'pws-00000000000000aa',mac:'AA-BB-CC-DD-EE-FF'},'owner-a',[MAC],false,{websiteAutoRegistration:true})).status).toBe(409);
+    // The claimed device, in any spelling, is accepted and stored in the one form.
+    const db=database([station()]);
+    const fixed=await db.register({stationId:'pws-00000000000000aa',mac:'AA-BB-CC-DD-EE-FF'},'owner-a',[MAC],false,opts);
+    expect(fixed.status).toBe(201);expect(db.rows[0].metadata.mac).toBe('aa:bb:cc:dd:ee:ff');
+  });
+  it('the registration locks the station row before it reads the claims',async()=>{
+    expect(STATION_DEVICE_LOCK_SQL).toMatch(/FOR UPDATE OF w\s*$/);
   });
   it('keeps a MAC stored before MACs were checked, in the one form, on a metadata-only update',async()=>{
     const db=database([{station_id:'1',owner_address:'owner-a',is_active:true,metadata:{mac:'AA BB CC DD EE FF',provider:'ambient'}}]);

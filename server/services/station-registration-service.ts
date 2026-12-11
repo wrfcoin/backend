@@ -15,7 +15,7 @@ import { normalizeOwnerAddress } from './owner-address.js';
 import { isReservedMobileStationId } from '../../shared/mobile-station-messages.js';
 import { encryptData, decryptData, type EncryptionResult } from '../utils/crypto.js';
 import { verifyEcowittKey } from './ecowitt-client.js';
-import { canonicalMac, canonicalMacText, macHexSql, storedMacHex, storedMacText } from '../utils/device-mac.js';
+import { canonicalMac, canonicalMacText, deviceHash, macHexSql, sameMac, storedMacHex, storedMacText } from '../utils/device-mac.js';
 
 export { canonicalMac } from '../utils/device-mac.js';
 
@@ -142,6 +142,12 @@ export interface RegisterStationOptions {
    * current provider or state (see macHeldSql).
    */
   websiteAutoRegistration?: boolean;
+  /**
+   * WEBSITE_STATION_DEVICE_HASH_SALT, read by the route. With it, a station
+   * whose device claim stands may re-enter the claimed device even when its
+   * stored MAC is missing or was set aside (the claim names the device).
+   */
+  websiteDeviceHashSalt?: string;
 }
 
 /**
@@ -238,15 +244,18 @@ export function macHeldSql(providers: readonly string[], options: { websiteClaim
 }
 
 /**
- * The station's stored MAC and whether its device is locked to it: a website
- * device claim stands for it, or it is on chain through the website path.
- * $1 station.
+ * The station's stored MAC, its website device claim (if any) and whether it
+ * is on chain through the website path. FOR UPDATE: the row stays locked until
+ * the registration commits, so automatic registration (which re-reads the row
+ * FOR UPDATE after reserving a device) cannot reserve a device this
+ * registration is replacing. $1 station.
  */
 export const STATION_DEVICE_LOCK_SQL = `SELECT w.metadata->>'mac' AS mac,
-            (EXISTS (SELECT 1 FROM website_station_device_claims c WHERE c.station_id = w.station_id)
-              OR EXISTS (SELECT 1 FROM website_station_chain_registrations r
-                          WHERE r.station_id = w.station_id AND r.status = 'on_chain')) AS device_locked
-       FROM weather_stations w WHERE w.station_id = $1 LIMIT 1`;
+            (SELECT c.device_hash FROM website_station_device_claims c WHERE c.station_id = w.station_id) AS claim_device_hash,
+            (SELECT c.provider FROM website_station_device_claims c WHERE c.station_id = w.station_id) AS claim_provider,
+            EXISTS (SELECT 1 FROM website_station_chain_registrations r
+                     WHERE r.station_id = w.station_id AND r.status = 'on_chain') AS on_chain
+       FROM weather_stations w WHERE w.station_id = $1 FOR UPDATE OF w`;
 
 /** Provider wording for owner-facing errors. */
 function providerLabel(provider: string): string {
@@ -674,7 +683,8 @@ export async function registerStation(
     }
   }
 
-  const ownsMac = (value: string): boolean => Boolean(verifiedDevices?.some(device => canonicalMac(device.mac) === canonicalMac(value)));
+  // A provider entry that is not a MAC matches nothing, not even a near spelling.
+  const ownsMac = (value: string): boolean => Boolean(verifiedDevices?.some(device => sameMac(value, device.mac)));
   if (liveIngestion && mac && !ownsMac(mac)) return macMismatch();
 
   // --- station elevation (core4#3285) ---
@@ -864,6 +874,7 @@ export async function registerStation(
       // #1272: every spelling of one device ('aa:bb:..', 'AA-BB-..', 'aabb..') shares one lock
       // and one uniqueness key, and a legacy row tagged 'Ambient' still reserves its MAC.
       const macKey = canonicalMac(effectiveMac);
+      if (macKey === null) throw new Error('effective MAC is not a MAC');
       await pool.query(`SELECT pg_advisory_xact_lock(1261, hashtext($1))`, [macKey]);
       const held = await pool.query(
         macHeldSql(liveMacProviders({ ecowittEnabled }), { websiteClaims: options.websiteAutoRegistration === true }),
@@ -876,13 +887,22 @@ export async function registerStation(
       // A station whose website device claim stands, or that is on chain
       // through the website path, keeps its device: changing the MAC would
       // free the claimed device for another station.
+      // The device the claim names is always accepted again (a stored MAC that
+      // was missing or set aside is corrected that way).
       if (options.websiteAutoRegistration === true && existing.rows.length > 0) {
         const own = await pool.query(STATION_DEVICE_LOCK_SQL, [stationId]);
-        const row = own.rows[0] as { mac?: unknown; device_locked?: unknown } | undefined;
-        if (row?.device_locked === true && storedMacHex(row.mac) !== macKey) return {
-          status: 409,
-          body: { error: 'DEVICE_CHANGE_REFUSED', message: 'This station is registered with its device; its MAC cannot be changed. Register the new device as a new station' },
-        };
+        const row = own.rows[0] as
+          { mac?: unknown; claim_device_hash?: unknown; claim_provider?: unknown; on_chain?: unknown } | undefined;
+        if (row && storedMacHex(row.mac) !== macKey) {
+          const claimHash = typeof row.claim_device_hash === 'string' ? row.claim_device_hash : null;
+          const salt = options.websiteDeviceHashSalt ?? '';
+          const claimedDevice = claimHash !== null && salt.length > 0 && typeof row.claim_provider === 'string'
+            && deviceHash(salt, row.claim_provider, macKey) === claimHash;
+          if (!claimedDevice && (claimHash !== null || row.on_chain === true)) return {
+            status: 409,
+            body: { error: 'DEVICE_CHANGE_REFUSED', message: 'This station is registered with its device; its MAC cannot be changed. Register the new device as a new station' },
+          };
+        }
       }
     } catch {
       return { status: 503, body: { error: 'SERVICE_UNAVAILABLE', message: 'MAC ownership could not be verified; registration refused (fail closed)' } };

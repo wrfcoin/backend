@@ -43,7 +43,7 @@
 import { buildStationOwnershipMessage, isReservedMobileStationId } from '../../shared/mobile-station-messages.js';
 import { verifyEd25519SignatureBytes } from '../routes/wallet-auth-service.js';
 import { toStorageGrid } from '../utils/coordinate-grid.js';
-import { canonicalMac, storedMacHex } from '../utils/device-mac.js';
+import { sameMac, storedMacHex } from '../utils/device-mac.js';
 import {
   ACTIVE_INGESTION_SQL,
   NEUTRAL_STATION_ID_RE,
@@ -596,7 +596,7 @@ export function ambientProviderChecker(deps: {
       clearTimeout(timer);
     }
     if (!Array.isArray(payload)) return { kind: 'unreachable' };
-    const device = payload.find((d) => canonicalMac((d as { macAddress?: unknown } | null)?.macAddress) === mac) as
+    const device = payload.find((d) => sameMac((d as { macAddress?: unknown } | null)?.macAddress, mac)) as
       | { lastData?: { dateutc?: unknown } }
       | undefined;
     if (!device) return { kind: 'no_device' };

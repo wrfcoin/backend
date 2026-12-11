@@ -1,3 +1,5 @@
+import { createHmac } from 'node:crypto';
+
 /**
  * The one MAC canonicalizer for station devices (registration, website export,
  * automatic website registration, and their SQL).
@@ -39,15 +41,32 @@ export function storedMacHex(value: unknown): string | null {
 }
 
 /**
- * The hex-only comparison key of a MAC: case and every non-hex character
- * dropped. For comparing values that already passed {@link macHex} (or that a
- * brand's own API returned). Its SQL twin is {@link macHexSql}.
+ * The comparison key of a MAC: its 12 hex digits ({@link macHex}), or null when
+ * the value is not a MAC. Two values are one device only when both keys are
+ * non-null and equal: a malformed value never matches anything.
+ * Its SQL twin for stored values is {@link macHexSql}.
  */
-export function canonicalMac(value: unknown): string {
-  return typeof value === 'string' ? value.toLowerCase().replace(/[^0-9a-f]/g, '') : '';
+export function canonicalMac(value: unknown): string | null {
+  return macHex(value);
 }
 
-/** SQL: the {@link canonicalMac} key of a text expression (for example `metadata->>'mac'`). */
+/** True when both values are MACs of one device. */
+export function sameMac(a: unknown, b: unknown): boolean {
+  const ka = macHex(a);
+  return ka !== null && ka === macHex(b);
+}
+
+/**
+ * SQL: the {@link storedMacHex} key of a text expression (for example
+ * `metadata->>'mac'`): 12 hex digits once ':', '-', '.' and whitespace are
+ * removed, or NULL when the stored value is not a MAC (NULL equals nothing).
+ */
 export function macHexSql(expression: string): string {
-  return `regexp_replace(lower(btrim(COALESCE(${expression}, ''))), '[^0-9a-f]', '', 'g')`;
+  const stripped = `regexp_replace(lower(COALESCE(${expression}, '')), '[[:space:].:-]', '', 'g')`;
+  return `(CASE WHEN ${stripped} ~ '^[0-9a-f]{12}$' THEN ${stripped} END)`;
+}
+
+/** Salted hash of one device (provider + 12 hex digits). The raw device id never leaves the backend. */
+export function deviceHash(salt: string, provider: string, deviceId: string): string {
+  return createHmac('sha256', salt).update(`${provider}:${deviceId}`).digest('hex');
 }
