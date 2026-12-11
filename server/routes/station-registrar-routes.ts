@@ -21,6 +21,11 @@ import express, { Router, type Request, type Response, type NextFunction } from 
 import { isIP } from 'node:net';
 import { peekWalletAccessSubject } from '../middleware/authMiddleware.js';
 
+/** A cell index in tenths of a degree as degrees on the 0.1 grid (as the mobile export writes it). */
+function tenthsToDegrees(tenths: number): number {
+  return Number((tenths / 10).toFixed(1)) + 0;
+}
+
 /** The app registration a registrar request must match (mobile_station_registrations). */
 export interface AppRegistration { stationId: string; cellLatE1: number; cellLonE1: number }
 export interface StationRegistrarRouterDeps {
@@ -87,6 +92,7 @@ const MESSAGES: Record<string, string> = {
   WALLET_SESSION_REQUIRED: 'Sign in with the wallet that owns this station',
   NOT_YOUR_STATION: 'This station belongs to another wallet',
   STATION_NOT_REGISTERED_IN_APP: 'Register this phone station in the app first',
+  COORDINATES_NOT_ON_GRID: 'Send the 0.1 degree grid point of the registered cell, not a finer position',
 };
 const PASS_STATUS = new Set([400, 404, 409, 413, 422, 429]);
 
@@ -211,12 +217,22 @@ export function createStationRegistrarRouter(deps: StationRegistrarRouterDeps = 
       refuse(res, 403, 'STATION_NOT_REGISTERED_IN_APP');
       return;
     }
+    // Only the registered cell's grid point leaves the backend, exactly as the
+    // mobile export writes it: a finer position inside the cell is refused.
+    const gridLatitude = tenthsToDegrees(registration.cellLatE1);
+    const gridLongitude = tenthsToDegrees(registration.cellLonE1);
+    if (body.latitude !== gridLatitude || body.longitude !== gridLongitude) {
+      refuse(res, 422, 'COORDINATES_NOT_ON_GRID');
+      return;
+    }
     const address = clientAddress(req);
     if (!address) { refuse(res, 400, 'CLIENT_ADDRESS_UNKNOWN'); return; }
     const url = serviceUrl('/station-registrar/requests');
     if (!url) { refuse(res, 503, 'REGISTRAR_UNAVAILABLE'); return; }
     const row: Record<string, unknown> = {};
     for (const k of ROW_KEYS) row[k] = body[k];
+    row.latitude = gridLatitude;
+    row.longitude = gridLongitude;
     try {
       const response = await fetch(url, {
         method: 'POST',

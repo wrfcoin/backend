@@ -9,7 +9,7 @@
 import pg from 'pg';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { STATION_DEVICE_LOCK_SQL, registerStation, type FetchLike, type QueryablePool } from '../server/services/station-registration-service.js';
+import { STATION_DEVICE_STATE_SQL, registerStation, type FetchLike, type QueryablePool } from '../server/services/station-registration-service.js';
 import { STATION_DEVICE_RECHECK_SQL, canonicalDeviceId } from '../server/services/website-station-auto-registration.js';
 import { deviceHash } from '../server/utils/device-mac.js';
 
@@ -229,7 +229,7 @@ describePg('one MAC = one active station on real PostgreSQL (#1261 P2-1)', () =>
     // Right after the registration has read the (empty) claims, automatic
     // registration reserves device A and re-reads the station.
     const hook = async (text: string) => {
-      if (text !== STATION_DEVICE_LOCK_SQL || recheck) return;
+      if (text !== STATION_DEVICE_STATE_SQL || recheck) return;
       await claim(S, A);
       recheck = sql.query(STATION_DEVICE_RECHECK_SQL, [S]).then(r => r.rows[0]?.mac);
       recheck.then(() => { settled = true; }, () => { settled = true; });
@@ -241,5 +241,44 @@ describePg('one MAC = one active station on real PostgreSQL (#1261 P2-1)', () =>
     // The re-read waited for the registration's commit, then saw B, not A.
     expect(settledBeforeCommit).toBe(false);
     expect(canonicalDeviceId(await recheck)).toBe(canonicalDeviceId(B));
+  });
+
+  it('race: a claim committed while the registration waits for the station row is seen, and the device change is refused', async () => {
+    const S = 'pws-00000000000000d1';
+    const A = 'aa:bb:cc:dd:ee:01';
+    const B = 'aa:bb:cc:dd:ee:02';
+    await station(S, 'owner-a', A);
+    // Automatic registration's re-read holds the row (its FOR UPDATE).
+    const holder = await sql.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT 1 FROM weather_stations WHERE station_id = $1 FOR UPDATE', [S]);
+      // The registration starts and waits for the row.
+      const changing = registerWeb(S, 'owner-a', { mac: B }, [A, B]);
+      await new Promise(resolve => setTimeout(resolve, 300));
+      // Meanwhile the claim on A is committed, then the row is let go.
+      await claim(S, A);
+      await holder.query('COMMIT');
+      const result = await changing;
+      expect(result.status).toBe(409);
+      expect(result.body.error).toBe('DEVICE_CHANGE_REFUSED');
+    } finally {
+      holder.release();
+    }
+    const stored = (await sql.query(`SELECT metadata->>'mac' AS mac FROM weather_stations WHERE station_id = $1`, [S])).rows[0].mac;
+    expect(stored).toBe(A);
+  });
+
+  it('a device claimed by a station whose stored MAC was set aside is held against other stations', async () => {
+    await sql.query(
+      `INSERT INTO weather_stations (station_id, owner_address, location, is_active, metadata, latitude, longitude, name)
+       VALUES ('pws-00000000000000e1', 'owner-b', 'x', true, $1::jsonb, 1, 2, 'e1')`,
+      [JSON.stringify({ mac_invalid: 'aa:bb:cc:dd:ee:ffg', provider: 'ambient' })]);
+    await claim('pws-00000000000000e1', MAC);
+    const taken = await registerWeb('pws-00000000000000e2', 'owner-a', {}, [MAC]);
+    expect(taken.status).toBe(409);
+    expect(taken.body.error).toBe('MAC_TAKEN');
+    // The claimed station re-enters its device.
+    expect((await registerWeb('pws-00000000000000e1', 'owner-b', {}, [MAC])).status).toBe(201);
   });
 });

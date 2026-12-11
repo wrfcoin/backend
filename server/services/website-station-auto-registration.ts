@@ -137,8 +137,8 @@ export { deviceHash };
 /**
  * The station's stored MAC, read after its device is reserved. FOR UPDATE
  * waits for a registration transaction that has the row locked (it locks the
- * row before it reads the claims), so this sees any device change that could
- * have missed the new claim. $1 station.
+ * row in a statement of its own before it reads the claims), so this sees any
+ * device change that could have missed the new claim. $1 station.
  */
 export const STATION_DEVICE_RECHECK_SQL = `SELECT w.metadata->>'mac' AS mac
        FROM weather_stations w WHERE w.station_id = $1 FOR UPDATE OF w`;

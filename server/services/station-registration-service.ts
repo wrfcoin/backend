@@ -244,18 +244,37 @@ export function macHeldSql(providers: readonly string[], options: { websiteClaim
 }
 
 /**
- * The station's stored MAC, its website device claim (if any) and whether it
- * is on chain through the website path. FOR UPDATE: the row stays locked until
- * the registration commits, so automatic registration (which re-reads the row
- * FOR UPDATE after reserving a device) cannot reserve a device this
- * registration is replacing. $1 station.
+ * Lock the station row for the rest of the registration transaction. A
+ * statement of its own, run before the claims are read: the claims read then
+ * takes its snapshot after the lock is held, so it sees every claim committed
+ * before it, including one whose automatic registration re-read the row just
+ * before this lock was granted. $1 station.
  */
-export const STATION_DEVICE_LOCK_SQL = `SELECT w.metadata->>'mac' AS mac,
+export const STATION_ROW_LOCK_SQL = `SELECT 1 FROM weather_stations WHERE station_id = $1 FOR UPDATE`;
+
+/**
+ * The station's stored MAC, its website device claim (if any) and whether it
+ * is on chain through the website path. Run after {@link STATION_ROW_LOCK_SQL}.
+ * $1 station.
+ */
+export const STATION_DEVICE_STATE_SQL = `SELECT w.metadata->>'mac' AS mac,
             (SELECT c.device_hash FROM website_station_device_claims c WHERE c.station_id = w.station_id) AS claim_device_hash,
             (SELECT c.provider FROM website_station_device_claims c WHERE c.station_id = w.station_id) AS claim_provider,
             EXISTS (SELECT 1 FROM website_station_chain_registrations r
                      WHERE r.station_id = w.station_id AND r.status = 'on_chain') AS on_chain
-       FROM weather_stations w WHERE w.station_id = $1 FOR UPDATE OF w`;
+       FROM weather_stations w WHERE w.station_id = $1`;
+
+/**
+ * Another station holding a website device claim on this device, whatever its
+ * stored metadata says (a claimed station whose stored MAC was set aside still
+ * holds the device its claim names). $1 the device's claim hashes (one per
+ * provider), $2 this station.
+ */
+export const CLAIMED_DEVICE_ELSEWHERE_SQL = `SELECT station_id FROM website_station_device_claims
+      WHERE device_hash = ANY($1::text[]) AND station_id <> $2 LIMIT 1`;
+
+/** Providers a website device claim can be made under (the claim hash includes it). */
+const CLAIM_PROVIDERS = ['ambient', 'ecowitt'];
 
 /** Provider wording for owner-facing errors. */
 function providerLabel(provider: string): string {
@@ -884,13 +903,25 @@ export async function registerStation(
         status: 409,
         body: { error: 'MAC_TAKEN', message: 'This MAC is already bound to another active station (one MAC, one active station)' },
       };
+      if (options.websiteAutoRegistration === true) {
+        // The claim names the device by hash; without the salt it cannot be checked (fail closed).
+        const salt = options.websiteDeviceHashSalt ?? '';
+        if (!salt) throw new Error('website device hash salt missing');
+        const hashes = [...new Set([...CLAIM_PROVIDERS, provider])].map((p) => deviceHash(salt, p, macKey));
+        const claimed = await pool.query(CLAIMED_DEVICE_ELSEWHERE_SQL, [hashes, stationId]);
+        if (claimed.rows.length > 0) return {
+          status: 409,
+          body: { error: 'MAC_TAKEN', message: 'This MAC is already bound to another active station (one MAC, one active station)' },
+        };
+      }
       // A station whose website device claim stands, or that is on chain
       // through the website path, keeps its device: changing the MAC would
       // free the claimed device for another station.
       // The device the claim names is always accepted again (a stored MAC that
       // was missing or set aside is corrected that way).
       if (options.websiteAutoRegistration === true && existing.rows.length > 0) {
-        const own = await pool.query(STATION_DEVICE_LOCK_SQL, [stationId]);
+        await pool.query(STATION_ROW_LOCK_SQL, [stationId]);
+        const own = await pool.query(STATION_DEVICE_STATE_SQL, [stationId]);
         const row = own.rows[0] as
           { mac?: unknown; claim_device_hash?: unknown; claim_provider?: unknown; on_chain?: unknown } | undefined;
         if (row && storedMacHex(row.mac) !== macKey) {

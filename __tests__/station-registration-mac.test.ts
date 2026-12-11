@@ -1,4 +1,4 @@
-import { registerStation, listRegisteredStations, STATION_DEVICE_LOCK_SQL, type QueryablePool, type FetchLike } from '../server/services/station-registration-service.js';
+import { registerStation, listRegisteredStations, STATION_DEVICE_STATE_SQL, STATION_ROW_LOCK_SQL, type QueryablePool, type FetchLike } from '../server/services/station-registration-service.js';
 import { deviceHash } from '../server/utils/device-mac.js';
 import { planStationMacNormalization } from '../server/services/station-mac-normalization.js';
 const MAC = 'AA:BB:CC:DD:EE:FF';
@@ -22,6 +22,7 @@ function database(rows: Array<Record<string, any>> = []) {
         await previous; releases.push(release); return {rows:[]};
       }
       if(sql.includes('COUNT(*)')) return {rows:[{n:0}]};
+      if(sql.includes('device_hash = ANY')) return {rows:rows.filter(row=>row.claimed===true && row.station_id!==params[1] && (params[0] as string[]).includes(row.claimHash??'f'.repeat(64))).map(row=>({station_id:row.station_id}))};
       if(sql.includes('AS claim_device_hash')) return {rows:rows.filter(row=>row.station_id===params[0]).map(row=>({mac:row.metadata.mac,claim_device_hash:row.claimed===true?(row.claimHash??'f'.repeat(64)):null,claim_provider:row.claimed===true?(row.claimProvider??'ambient'):null,on_chain:row.onChain===true}))};
       if(sql.includes("metadata->>'mac'")) {
         // Emulates the query's canonical (separator/case-insensitive) MAC and case-insensitive provider match.
@@ -173,11 +174,11 @@ describe('Ambient MAC account binding and cross-wallet admission (#1261)',()=>{
   it('with website auto-registration on, a claimed station holds its MAC under any provider',async()=>{
     const rows=[{station_id:'pws-00000000000000aa',owner_address:'owner-a',is_active:true,claimed:true,metadata:{mac:'aa:bb:cc:dd:ee:ff',provider:'davis'}}];
     const on=database(rows.map(r=>({...r,metadata:{...r.metadata}})));
-    const held=await on.register({},'owner-b',[MAC],false,{websiteAutoRegistration:true});
+    const held=await on.register({},'owner-b',[MAC],false,{websiteAutoRegistration:true,websiteDeviceHashSalt:'salt-0123456789abcdef'});
     expect(held.status).toBe(409);expect(held.body.error).toBe('MAC_TAKEN');
     // An on-chain website station that was deactivated holds it too.
     const chain=database([{...rows[0],claimed:false,onChain:true,is_active:false,metadata:{...rows[0].metadata}}]);
-    expect((await chain.register({},'owner-b',[MAC],false,{websiteAutoRegistration:true})).status).toBe(409);
+    expect((await chain.register({},'owner-b',[MAC],false,{websiteAutoRegistration:true,websiteDeviceHashSalt:'salt-0123456789abcdef'})).status).toBe(409);
     // Off: exactly as before (only an active live-provider station holds a MAC).
     const off=database(rows.map(r=>({...r,metadata:{...r.metadata}})));
     expect((await off.register({},'owner-b')).status).toBe(201);
@@ -185,19 +186,19 @@ describe('Ambient MAC account binding and cross-wallet admission (#1261)',()=>{
   it.each([['claimed',{claimed:true}],['on chain',{onChain:true}]])('with website auto-registration on, a %s station cannot swap its device and free the claimed MAC',async(_label,flags)=>{
     const OTHER='11:22:33:44:55:66';
     const db=database([{station_id:'pws-00000000000000aa',owner_address:'owner-a',is_active:true,...flags,metadata:{mac:'aa:bb:cc:dd:ee:ff',provider:'ambient'}}]);
-    const swap=await db.register({stationId:'pws-00000000000000aa',mac:OTHER},'owner-a',[MAC,OTHER],false,{websiteAutoRegistration:true});
+    const swap=await db.register({stationId:'pws-00000000000000aa',mac:OTHER},'owner-a',[MAC,OTHER],false,{websiteAutoRegistration:true,websiteDeviceHashSalt:'salt-0123456789abcdef'});
     expect(swap.status).toBe(409);expect(swap.body.error).toBe('DEVICE_CHANGE_REFUSED');
     expect(db.rows[0].metadata.mac).toBe('aa:bb:cc:dd:ee:ff');
     // The claimed device stays held: another station cannot take it.
-    const reuse=await db.register({stationId:'pws-00000000000000bb'},'owner-b',[MAC],false,{websiteAutoRegistration:true});
+    const reuse=await db.register({stationId:'pws-00000000000000bb'},'owner-b',[MAC],false,{websiteAutoRegistration:true,websiteDeviceHashSalt:'salt-0123456789abcdef'});
     expect(reuse.status).toBe(409);expect(reuse.body.error).toBe('MAC_TAKEN');
     // Re-registering the same device (any spelling) still works.
-    expect((await db.register({stationId:'pws-00000000000000aa',mac:'AA-BB-CC-DD-EE-FF'},'owner-a',[MAC,OTHER],false,{websiteAutoRegistration:true})).status).toBe(201);
+    expect((await db.register({stationId:'pws-00000000000000aa',mac:'AA-BB-CC-DD-EE-FF'},'owner-a',[MAC,OTHER],false,{websiteAutoRegistration:true,websiteDeviceHashSalt:'salt-0123456789abcdef'})).status).toBe(201);
   });
   it('with website auto-registration on, an unclaimed station may still change its device',async()=>{
     const OTHER='11:22:33:44:55:66';
     const db=database([{station_id:'pws-00000000000000aa',owner_address:'owner-a',is_active:true,metadata:{mac:'aa:bb:cc:dd:ee:ff',provider:'ambient'}}]);
-    expect((await db.register({stationId:'pws-00000000000000aa',mac:OTHER},'owner-a',[MAC,OTHER],false,{websiteAutoRegistration:true})).status).toBe(201);
+    expect((await db.register({stationId:'pws-00000000000000aa',mac:OTHER},'owner-a',[MAC,OTHER],false,{websiteAutoRegistration:true,websiteDeviceHashSalt:'salt-0123456789abcdef'})).status).toBe(201);
     expect(db.rows[0].metadata.mac).toBe(OTHER);
   });
   it.each([123,true,{},['aa:bb:cc:dd:ee:ff'],{toString:()=>'aa:bb:cc:dd:ee:ff'}])('refuses a supplied MAC that is not a string (%p) instead of treating it as omitted',async bad=>{
@@ -230,16 +231,38 @@ describe('Ambient MAC account binding and cross-wallet admission (#1261)',()=>{
     const other=database([station()]);
     const refused=await other.register({stationId:'pws-00000000000000aa',mac:OTHER},'owner-a',[MAC,OTHER],false,opts);
     expect(refused.status).toBe(409);expect(refused.body.error).toBe('DEVICE_CHANGE_REFUSED');
-    // Without the salt the claim cannot be read, so it stays refused (fail closed).
+    // Without the salt no claim can be checked: the registration is refused (fail closed).
     const nosalt=database([station()]);
-    expect((await nosalt.register({stationId:'pws-00000000000000aa',mac:'AA-BB-CC-DD-EE-FF'},'owner-a',[MAC],false,{websiteAutoRegistration:true})).status).toBe(409);
+    const closed=await nosalt.register({stationId:'pws-00000000000000aa',mac:'AA-BB-CC-DD-EE-FF'},'owner-a',[MAC],false,{websiteAutoRegistration:true});
+    expect(closed.status).toBe(503);expect(nosalt.rows[0].metadata.mac).toBeUndefined();
     // The claimed device, in any spelling, is accepted and stored in the one form.
     const db=database([station()]);
     const fixed=await db.register({stationId:'pws-00000000000000aa',mac:'AA-BB-CC-DD-EE-FF'},'owner-a',[MAC],false,opts);
     expect(fixed.status).toBe(201);expect(db.rows[0].metadata.mac).toBe('aa:bb:cc:dd:ee:ff');
   });
-  it('the registration locks the station row before it reads the claims',async()=>{
-    expect(STATION_DEVICE_LOCK_SQL).toMatch(/FOR UPDATE OF w\s*$/);
+  it('the registration locks the station row in a statement of its own, before it reads the claims',async()=>{
+    expect(STATION_ROW_LOCK_SQL).toMatch(/FOR UPDATE\s*$/);
+    expect(STATION_DEVICE_STATE_SQL).not.toMatch(/FOR UPDATE/);
+    const db=database([{station_id:'pws-00000000000000aa',owner_address:'owner-a',is_active:true,metadata:{mac:'aa:bb:cc:dd:ee:ff',provider:'ambient'}}]);
+    await db.register({stationId:'pws-00000000000000aa',mac:'11:22:33:44:55:66'},'owner-a',[MAC,'11:22:33:44:55:66'],false,{websiteAutoRegistration:true,websiteDeviceHashSalt:'salt-0123456789abcdef'});
+    const sqls=(db.clients[0].query as jest.Mock).mock.calls.map(c=>String(c[0]));
+    const lock=sqls.indexOf(STATION_ROW_LOCK_SQL);const state=sqls.indexOf(STATION_DEVICE_STATE_SQL);
+    expect(lock).toBeGreaterThanOrEqual(0);expect(state).toBeGreaterThan(lock);
+  });
+  it('a device claimed by another station is held even when that station\'s stored MAC was set aside',async()=>{
+    const SALT='salt-0123456789abcdef';
+    const claimedRow=()=>({station_id:'pws-00000000000000aa',owner_address:'owner-a',is_active:true,claimed:true,
+      claimHash:deviceHash(SALT,'ambient','aabbccddeeff'),metadata:{mac_invalid:'aa:bb:cc:dd:ee:ffg',provider:'ambient'}});
+    const db=database([claimedRow()]);
+    const opts={websiteAutoRegistration:true,websiteDeviceHashSalt:SALT};
+    // Another owner (and another station of the same owner) cannot take the claimed device.
+    const other=await db.register({stationId:'pws-00000000000000bb',mac:'aa-bb-cc-dd-ee-ff'},'owner-b',[MAC],false,opts);
+    expect(other.status).toBe(409);expect(other.body.error).toBe('MAC_TAKEN');
+    expect((await db.register({stationId:'pws-00000000000000cc'},'owner-a',[MAC],false,opts)).status).toBe(409);
+    expect(db.rows).toHaveLength(1);
+    // The claimed station itself recovers it.
+    const own=await db.register({stationId:'pws-00000000000000aa',mac:'AA:BB:CC:DD:EE:FF'},'owner-a',[MAC],false,opts);
+    expect(own.status).toBe(201);expect(db.rows[0].metadata.mac).toBe('aa:bb:cc:dd:ee:ff');
   });
   it('keeps a MAC stored before MACs were checked, in the one form, on a metadata-only update',async()=>{
     const db=database([{station_id:'1',owner_address:'owner-a',is_active:true,metadata:{mac:'AA BB CC DD EE FF',provider:'ambient'}}]);

@@ -242,6 +242,25 @@ describe('station registrar proxy', () => {
     expect(lookups).toEqual([OWNER]);
   });
 
+  it('refuses a position finer than the grid inside the registered cell, and forwards only the grid point', async () => {
+    // Same cell (rounds to 493 / -1231) but not the grid point itself.
+    for (const at of [
+      { latitude: 49.31, longitude: -123.1 },
+      { latitude: 49.3, longitude: -123.07 },
+      { latitude: 49.2999, longitude: -123.1 },
+      { latitude: 49.34, longitude: -123.14 },
+    ]) {
+      const res = await request(makeApp()).post('/api/station-registrar/requests').send({ ...row(), ...at });
+      expect(res.status).toBe(422);
+      expect(res.body.error.code).toBe('COORDINATES_NOT_ON_GRID');
+    }
+    expect(upstream).not.toHaveBeenCalled();
+    // The grid point itself goes through, and only it is sent.
+    expect((await request(makeApp()).post('/api/station-registrar/requests').send(row())).status).toBe(202);
+    const sent = JSON.parse(String((upstream.mock.calls[0] as [URL, RequestInit])[1].body));
+    expect([sent.latitude, sent.longitude]).toEqual([49.3, -123.1]);
+  });
+
   it('by default reads the wallet from a wallet access token, as the app sends it', async () => {
     process.env.JWT_SECRET = 'test-only-jwt-secret-0123456789abcdef'; // secret-leak-ok: test-only constant
     const token = (claims: Record<string, unknown>) => jwt.sign(
