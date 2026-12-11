@@ -171,8 +171,8 @@ describe('GET /api/stations/:alias/reward-trail (anonymous)', () => {
       [H(2), 462, 'accepted'],
       [H(1), 461, 'in_wallet'],
     ]);
-    expect(Object.keys(res.body.readings[1]).sort()).toEqual(['commitId', 'readingHeight', 'trail']);
-    expect(Object.keys(res.body).sort()).toEqual(['amountUnits', 'readings', 'source', 'window']);
+    expect(Object.keys(res.body.readings[1]).sort()).toEqual(['commitId', 'readingHeight', 'timeline', 'trail']);
+    expect(Object.keys(res.body).sort()).toEqual(['amountUnits', 'pending', 'pendingAvailable', 'readings', 'source', 'window']);
     // Owner ruling 2026-11-19: the proven reading shows its own amount; the pending one shows none.
     expect(res.body.readings[1].trail.eligible).toEqual({ state: 'done', amount: ONE_WRF });
     expect(res.body.readings[1].trail.settled).toEqual({ state: 'done', height: 470, amount: ONE_WRF });
@@ -185,7 +185,7 @@ describe('GET /api/stations/:alias/reward-trail (anonymous)', () => {
     expect(text).not.toMatch(/total|lifetime|rate|balance|address|owner|perday|earned/);
     const amountKeys = JSON.stringify(res.body.readings).match(/"amount"/g) ?? [];
     expect(amountKeys).toHaveLength(2);
-    // One tail read plus one evidence read per reading: nothing more.
+    // One evidence read per reading, plus the shared pending page.
     expect(f.mock.calls.filter((c: any[]) => String(c[0]).endsWith('/reward-evidence'))).toHaveLength(2);
   });
 
@@ -193,7 +193,7 @@ describe('GET /api/stations/:alias/reward-trail (anonymous)', () => {
     const f = core4([{ n: 3, height: 463 }], {});
     const res = await request(anonymousApp(f)).get(`/api/stations/${ALIAS}/reward-trail`);
     expect(res.body.readings[0]).toEqual({
-      commitId: H(3), readingHeight: 463,
+      commitId: H(3), readingHeight: 463, timeline: { observedAt: 1790000003, votes: null },
       trail: expect.objectContaining({ stage: 'accepted', unknown: true, eligible: { state: 'unknown', reason: 'evidence_unavailable' } }),
     });
   });
@@ -220,5 +220,48 @@ describe('GET /api/stations/:alias/reward-trail (anonymous)', () => {
   it('a raw station id is 404 for an anonymous caller', async () => {
     const res = await request(anonymousApp(core4([], {}))).get(`/api/stations/${STATION_ID}/reward-trail`);
     expect(res.status).toBe(404);
+  });
+});
+
+describe('reading timeline', () => {
+  const status = { station_id: STATION_ID, commit_id: H(1), approvals: 1, rejections: 2, has_quorum: false, oracle_quorum: 2 };
+  const path = '/api/stations/' + ALIAS + '/reward-trail';
+  it('reports observed time and retained votes without raw data or a rejection reason', async () => {
+    const f = core4([{ n: 1, height: 461 }], {
+      [H(1)]: { ...evidence('no_reward_record'), contribution: { ...status, note: OWNER } },
+    });
+    const { body } = await request(anonymousApp(f)).get(path);
+    expect(body.readings[0].timeline).toEqual({
+      observedAt: 1790000001, votes: { approvals: 1, rejections: 2, quorum: 2, reached: false },
+    });
+    expect(body.pending).toBeNull();
+    expect(body.pendingAvailable).toBe(false);
+    expect(JSON.stringify(body)).not.toContain(OWNER);
+  });
+  it.each([{ approvals: -1 }, { approvals: 0, rejections: 0 }, { oracle_quorum: 0 }, { has_quorum: 'true' }, { has_quorum: true }])(
+    'does not invent votes for malformed or pruned counts %j', async patch => {
+      const f = core4([{ n: 1, height: 461 }], { [H(1)]: { ...evidence(null), contribution: { ...status, ...patch } } });
+      const { body } = await request(anonymousApp(f)).get(path);
+      expect(body.readings[0].timeline.votes).toBeNull();
+    });
+  it.each([{ commit_id: H(2) }, { contribution: { ...status, commit_id: H(2) } }, { contribution: { ...status, station_id: 'other' } }])(
+    'discards mismatched evidence %j', async patch => {
+      const f = core4([{ n: 1, height: 461 }], { [H(1)]: { ...evidence(null), ...patch } });
+      const { body } = await request(anonymousApp(f)).get(path);
+      expect(body.readings[0].trail.eligible.reason).toBe('evidence_unavailable');
+    });
+  it('shares one bounded pending read, filters station, type and already revealed ids, and only returns heights', async () => {
+    const f = core4([{ n: 1, height: 500 }], {});
+    const item = { ...status, status: 'committed_pending_reveal', contribution_type: 'contribution',
+      committed_at: 499, reveal_expires_at: 502, revealed_at: null, secret: OWNER };
+    const list = jest.fn(async () => ({ ok: true, payload: { items: [
+      item, { ...item, station_id: 'other', commit_id: H(2) }, { ...item, contribution_type: 'forecast', commit_id: H(3) },
+      { ...item, commit_id: H(4), committed_at: 498, reveal_expires_at: 501 },
+    ] } }));
+    const a = anonymousApp((p: string) => p.endsWith('/contributions/status') ? list() : f(p));
+    for (const result of await Promise.all([request(a).get(path), request(a).get(path)])) {
+      expect(result.body.pending).toEqual({ committedAt: 498, expiresAt: 501 });
+    }
+    expect(list).toHaveBeenCalledTimes(1);
   });
 });
