@@ -1,4 +1,5 @@
 import express from 'express';
+import jwt from 'jsonwebtoken';
 import request from 'supertest';
 import { jest, beforeEach, afterEach, describe, it, expect } from '@jest/globals';
 
@@ -19,14 +20,25 @@ const row = () => ({
   data_quality_tier: 'unverified',
 });
 const held = { ok: true, data: { stationId: STATION, status: 'held', releaseAt: '2026-11-22T20:00:00.000Z' } };
+const OWNER = row().owner_address;
+// The app registration the row is built from: same station, same 0.1 degree cell.
+const APP_REGISTRATION = { stationId: STATION, cellLatE1: 493, cellLonE1: -1231 };
 
 let upstream: jest.Mock<any>;
-function makeApp({ parsed = false, ip = '81.2.69.1' }: { parsed?: boolean; ip?: string | null } = {}) {
+let lookups: string[];
+type Deps = { walletOf?: (req: express.Request) => string | null; findAppRegistration?: (owner: string) => Promise<unknown> };
+function makeApp({ parsed = false, ip = '81.2.69.1', deps }: { parsed?: boolean; ip?: string | null; deps?: Deps } = {}) {
   const app = express();
   // Stand-in for the entrypoint's trust-proxy resolution of req.ip.
   app.use((req, _res, next) => { Object.defineProperty(req, 'ip', { value: ip ?? undefined }); next(); });
   if (parsed) app.use(express.json({ limit: '1mb' }));
-  app.use('/api/station-registrar', require('../routes/station-registrar-routes').default);
+  // By default: signed in as the row's owner, with the matching app registration.
+  const { createStationRegistrarRouter } = require('../routes/station-registrar-routes');
+  app.use('/api/station-registrar', createStationRegistrarRouter({
+    walletOf: () => OWNER,
+    findAppRegistration: async (owner: string) => { lookups.push(owner); return APP_REGISTRATION; },
+    ...deps,
+  }));
   return app;
 }
 const reply = (status: number, body: unknown, headers: Record<string, string> = {}) =>
@@ -42,6 +54,7 @@ beforeEach(() => {
   };
   upstream = jest.fn(async () => reply(202, held));
   global.fetch = upstream as unknown as typeof fetch;
+  lookups = [];
 });
 afterEach(() => {
   process.env = { ...originalEnv };
@@ -53,7 +66,8 @@ describe('station registrar proxy', () => {
     for (const value of [undefined, 'false', '1', 'TRUE']) {
       if (value === undefined) delete process.env.STATION_REGISTRAR_PROXY_ENABLED;
       else process.env.STATION_REGISTRAR_PROXY_ENABLED = value;
-      const app = makeApp();
+      const app = express();
+      app.use('/api/station-registrar', require('../routes/station-registrar-routes').default);
       const post = await request(app).post('/api/station-registrar/requests').send(row());
       expect(post.status).toBe(404);
       expect(post.body.error.code).toBe('REGISTRAR_DISABLED');
@@ -192,5 +206,66 @@ describe('station registrar proxy', () => {
       expect(res.status).toBe(400);
     }
     expect(upstream).not.toHaveBeenCalled();
+  });
+  it('forwards nothing without a wallet session, or for another wallet', async () => {
+    const noSession = await request(makeApp({ deps: { walletOf: () => null } }))
+      .post('/api/station-registrar/requests').send(row());
+    expect(noSession.status).toBe(401);
+    expect(noSession.body.error.code).toBe('WALLET_SESSION_REQUIRED');
+    const other = await request(makeApp({ deps: { walletOf: () => `0x${'12'.repeat(20)}` } }))
+      .post('/api/station-registrar/requests').send(row());
+    expect(other.status).toBe(403);
+    expect(other.body.error.code).toBe('NOT_YOUR_STATION');
+    expect(lookups).toEqual([]);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it('forwards only the station and cell the wallet registered in the app', async () => {
+    for (const registration of [
+      null,
+      { ...APP_REGISTRATION, stationId: `mob-${'00'.repeat(16)}` },
+      { ...APP_REGISTRATION, cellLatE1: 494 },
+      { ...APP_REGISTRATION, cellLonE1: -1230 },
+    ]) {
+      const res = await request(makeApp({ deps: { findAppRegistration: async () => registration } }))
+        .post('/api/station-registrar/requests').send(row());
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('STATION_NOT_REGISTERED_IN_APP');
+    }
+    const down = await request(makeApp({ deps: { findAppRegistration: async () => { throw new Error('db 10.0.0.5'); } } }))
+      .post('/api/station-registrar/requests').send(row());
+    expect(down.status).toBe(503);
+    expect(JSON.stringify(down.body)).not.toContain('10.0.0.5');
+    expect(upstream).not.toHaveBeenCalled();
+    // The matching registration goes through, looked up by the session's wallet.
+    expect((await request(makeApp()).post('/api/station-registrar/requests').send(row())).status).toBe(202);
+    expect(lookups).toEqual([OWNER]);
+  });
+
+  it('by default reads the wallet from a wallet access token, as the app sends it', async () => {
+    process.env.JWT_SECRET = 'test-only-jwt-secret-0123456789abcdef'; // secret-leak-ok: test-only constant
+    const token = (claims: Record<string, unknown>) => jwt.sign(
+      { sub: OWNER, address: OWNER, role: 'wallet', type: 'access', ...claims },
+      process.env.JWT_SECRET as string,
+      { algorithm: 'HS256', issuer: 'wrfcoin-platform', audience: 'wrfcoin-api', expiresIn: 900 },
+    );
+    const app = makeApp({ deps: { walletOf: undefined } });
+    const anonymous = await request(app).post('/api/station-registrar/requests').send(row());
+    expect(anonymous.status).toBe(401);
+    const refresh = await request(app).post('/api/station-registrar/requests')
+      .set('Authorization', `Bearer ${token({ type: 'refresh' })}`).send(row());
+    expect(refresh.status).toBe(401);
+    const forged = await request(app).post('/api/station-registrar/requests')
+      .set('Authorization', `Bearer ${jwt.sign({ sub: OWNER, type: 'access' }, 'another-secret-0123456789abcdefghij', {
+        algorithm: 'HS256', issuer: 'wrfcoin-platform', audience: 'wrfcoin-api', expiresIn: 900,
+      })}`).send(row());
+    expect(forged.status).toBe(401);
+    expect(upstream).not.toHaveBeenCalled();
+    const ok = await request(app).post('/api/station-registrar/requests')
+      .set('Authorization', `Bearer ${token({})}`).send(row());
+    expect(ok.status).toBe(202);
+    // The wallet session is not forwarded to the service.
+    const headers = (upstream.mock.calls[0] as [URL, RequestInit])[1].headers as Record<string, string>;
+    expect(JSON.stringify(headers).toLowerCase()).not.toContain('authorization');
   });
 });

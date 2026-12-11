@@ -6,7 +6,10 @@
 // A phone owner asks for their new phone station to be registered on chain by the
 // registrar service (core4 station_registrar_key) instead of waiting for the owner's
 // batch. The service checks the owner-signed row, applies the testnet limits, holds
-// it 24 h and signs. This proxy holds no credential: it forwards exactly the nine row
+// it 24 h and signs. A request is forwarded only for the caller's own app-registered
+// station: a wallet session for row.owner_address, and that wallet's
+// mobile_station_registrations row for the same station id and 0.1 degree cell (the
+// app builds the row from exactly that registration). This proxy holds no credential: it forwards exactly the nine row
 // fields plus the visitor's address (one X-Forwarded-For value, from req.ip, so the
 // service can apply its per-address limit; it keeps only a salted hash), bounds both
 // bodies, keeps only known refusal codes and never relays upstream messages.
@@ -16,8 +19,27 @@
 // scheduled and active, so turning this on early changes nothing on chain.
 import express, { Router, type Request, type Response, type NextFunction } from 'express';
 import { isIP } from 'node:net';
+import { peekWalletSubject } from '../middleware/authMiddleware.js';
 
-const router = Router();
+/** The app registration a registrar request must match (mobile_station_registrations). */
+export interface AppRegistration { stationId: string; cellLatE1: number; cellLonE1: number }
+export interface StationRegistrarRouterDeps {
+  /** The signed-in wallet's address (lowercase), or null without a valid wallet session. */
+  walletOf?: (req: Request) => string | null;
+  /** The wallet's app registration, or null when it has none. */
+  findAppRegistration?: (ownerAddress: string) => Promise<AppRegistration | null>;
+}
+
+async function defaultFindAppRegistration(ownerAddress: string): Promise<AppRegistration | null> {
+  const { executeQuery } = await import('../../database/index.js');
+  const result = await executeQuery(
+    'SELECT station_id, cell_lat_e1, cell_lon_e1 FROM mobile_station_registrations WHERE owner_address = $1 LIMIT 1',
+    [ownerAddress],
+  ) as { rows?: Array<Record<string, unknown>> };
+  const found = result?.rows?.[0];
+  if (!found) return null;
+  return { stationId: String(found.station_id), cellLatE1: Number(found.cell_lat_e1), cellLonE1: Number(found.cell_lon_e1) };
+}
 // The service's own cap is 8 KiB; a phone row is well under 1 KiB.
 const MAX_REQUEST_BYTES = 8 * 1024;
 const MAX_RESPONSE_BYTES = 16 * 1024;
@@ -42,6 +64,7 @@ const refusalCodes = new Set([
   'INVALID_REQUEST', 'INVALID_STATION_ID', 'REQUEST_TOO_LARGE', 'REGISTRATION_REFUSED',
   'STATION_ALREADY_REGISTERED', 'STATION_NOT_NEW', 'REGISTRAR_CEILING', 'NOT_REQUESTED',
   'ALREADY_REQUESTED', 'DAILY_TOTAL', 'DAILY_PER_IP', 'DAILY_PER_CELL',
+  'WALLET_SESSION_REQUIRED', 'NOT_YOUR_STATION', 'STATION_NOT_REGISTERED_IN_APP',
 ]);
 // Fixed, local wording per code: the service's own messages are not relayed.
 const MESSAGES: Record<string, string> = {
@@ -61,6 +84,9 @@ const MESSAGES: Record<string, string> = {
   DAILY_TOTAL: 'Today\'s registrations are used up; try later',
   DAILY_PER_IP: 'Too many requests from your network today; try later',
   DAILY_PER_CELL: 'Too many requests from this area today; try later',
+  WALLET_SESSION_REQUIRED: 'Sign in with the wallet that owns this station',
+  NOT_YOUR_STATION: 'This station belongs to another wallet',
+  STATION_NOT_REGISTERED_IN_APP: 'Register this phone station in the app first',
 };
 const PASS_STATUS = new Set([400, 404, 409, 413, 422, 429]);
 
@@ -81,21 +107,6 @@ function serviceUrl(path: string): URL | null {
 function refuse(res: Response, status: number, code: string): void {
   res.status(status).json({ error: { code, message: MESSAGES[code] || 'Station registration temporarily unavailable' } });
 }
-
-router.use((req: Request, res: Response, next: NextFunction) => {
-  res.set('Cache-Control', 'no-store');
-  if (!enabled()) { refuse(res, 404, 'REGISTRAR_DISABLED'); return; }
-  next();
-});
-router.use(express.json({ limit: MAX_REQUEST_BYTES }));
-router.use((req: Request, res: Response, next: NextFunction) => {
-  // The live entrypoint may parse JSON first with a larger global limit.
-  if (req.method === 'POST' && Buffer.byteLength(JSON.stringify(req.body ?? {})) > MAX_REQUEST_BYTES) {
-    refuse(res, 413, 'REQUEST_TOO_LARGE');
-    return;
-  }
-  next();
-});
 
 async function readPayload(response: globalThis.Response): Promise<unknown> {
   if (!response.body) throw new Error('empty response');
@@ -156,59 +167,99 @@ function statusOf(data: Record<string, unknown> | undefined, stationId?: string)
   return out;
 }
 
-router.post('/requests', async (req: Request, res: Response) => {
-  const body = req.body ?? {};
-  if (typeof body !== 'object' || Array.isArray(body)
-    || !ROW_KEYS.every((k) => (NUMBER_KEYS.has(k) ? typeof body[k] === 'number' : typeof body[k] === 'string'))) {
-    refuse(res, 400, 'INVALID_REQUEST');
-    return;
-  }
-  const address = clientAddress(req);
-  if (!address) { refuse(res, 400, 'CLIENT_ADDRESS_UNKNOWN'); return; }
-  const url = serviceUrl('/station-registrar/requests');
-  if (!url) { refuse(res, 503, 'REGISTRAR_UNAVAILABLE'); return; }
-  const row: Record<string, unknown> = {};
-  for (const k of ROW_KEYS) row[k] = body[k];
-  try {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-forwarded-for': address },
-      body: JSON.stringify(row),
-      redirect: 'manual',
-      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-    });
-    if (!response.ok) { await relayRefusal(response, res); return; }
-    const payload = await readPayload(response) as { data?: Record<string, unknown> };
-    const data = statusOf(payload?.data, row.station_id as string);
-    if (data.status !== 'held' || data.releaseAt === undefined) throw new Error('invalid acceptance');
-    res.status(202).json({ ok: true, data: {
-      ...data,
-      next: 'Held for 24 hours, then signed and sent to the chain. Check back with the status link.',
-    } });
-  } catch {
-    refuse(res, 503, 'REGISTRAR_UNAVAILABLE');
-  }
-});
+export function createStationRegistrarRouter(deps: StationRegistrarRouterDeps = {}): Router {
+  const router = Router();
+  const walletOf = deps.walletOf ?? ((req: Request) => peekWalletSubject(req));
+  const findAppRegistration = deps.findAppRegistration ?? defaultFindAppRegistration;
 
-router.get('/requests/:stationId', async (req: Request, res: Response) => {
-  const { stationId } = req.params;
-  if (Object.keys(req.query ?? {}).length) { refuse(res, 400, 'INVALID_REQUEST'); return; }
-  if (!STATION_ID.test(stationId)) { refuse(res, 400, 'INVALID_STATION_ID'); return; }
-  const url = serviceUrl(`/station-registrar/requests/${stationId}`);
-  if (!url) { refuse(res, 503, 'REGISTRAR_UNAVAILABLE'); return; }
-  try {
-    const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
-    if (!response.ok) { await relayRefusal(response, res); return; }
-    const payload = await readPayload(response) as { data?: Record<string, unknown> };
-    res.json({ ok: true, data: statusOf(payload?.data, stationId) });
-  } catch {
-    refuse(res, 503, 'REGISTRAR_UNAVAILABLE');
-  }
-});
+  router.use((req: Request, res: Response, next: NextFunction) => {
+    res.set('Cache-Control', 'no-store');
+    if (!enabled()) { refuse(res, 404, 'REGISTRAR_DISABLED'); return; }
+    next();
+  });
+  router.use(express.json({ limit: MAX_REQUEST_BYTES }));
+  router.use((req: Request, res: Response, next: NextFunction) => {
+    // The live entrypoint may parse JSON first with a larger global limit.
+    if (req.method === 'POST' && Buffer.byteLength(JSON.stringify(req.body ?? {})) > MAX_REQUEST_BYTES) {
+      refuse(res, 413, 'REQUEST_TOO_LARGE');
+      return;
+    }
+    next();
+  });
 
-router.use((error: { type?: string }, _req: Request, res: Response, _next: NextFunction) => {
-  const large = error?.type === 'entity.too.large';
-  refuse(res, large ? 413 : 400, large ? 'REQUEST_TOO_LARGE' : 'INVALID_REQUEST');
-});
+  router.post('/requests', async (req: Request, res: Response) => {
+    const body = req.body ?? {};
+    if (typeof body !== 'object' || Array.isArray(body)
+      || !ROW_KEYS.every((k) => (NUMBER_KEYS.has(k) ? typeof body[k] === 'number' : typeof body[k] === 'string'))) {
+      refuse(res, 400, 'INVALID_REQUEST');
+      return;
+    }
+    // Only the owner, signed in, for the station the app registered for them.
+    const wallet = walletOf(req);
+    if (!wallet) { refuse(res, 401, 'WALLET_SESSION_REQUIRED'); return; }
+    if (body.owner_address !== wallet) { refuse(res, 403, 'NOT_YOUR_STATION'); return; }
+    let registration: AppRegistration | null;
+    try {
+      registration = await findAppRegistration(wallet);
+    } catch {
+      refuse(res, 503, 'REGISTRAR_UNAVAILABLE');
+      return;
+    }
+    if (!registration || registration.stationId !== body.station_id
+      || Math.round(body.latitude * 10) !== registration.cellLatE1
+      || Math.round(body.longitude * 10) !== registration.cellLonE1) {
+      refuse(res, 403, 'STATION_NOT_REGISTERED_IN_APP');
+      return;
+    }
+    const address = clientAddress(req);
+    if (!address) { refuse(res, 400, 'CLIENT_ADDRESS_UNKNOWN'); return; }
+    const url = serviceUrl('/station-registrar/requests');
+    if (!url) { refuse(res, 503, 'REGISTRAR_UNAVAILABLE'); return; }
+    const row: Record<string, unknown> = {};
+    for (const k of ROW_KEYS) row[k] = body[k];
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-forwarded-for': address },
+        body: JSON.stringify(row),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      });
+      if (!response.ok) { await relayRefusal(response, res); return; }
+      const payload = await readPayload(response) as { data?: Record<string, unknown> };
+      const data = statusOf(payload?.data, row.station_id as string);
+      if (data.status !== 'held' || data.releaseAt === undefined) throw new Error('invalid acceptance');
+      res.status(202).json({ ok: true, data: {
+        ...data,
+        next: 'Held for 24 hours, then signed and sent to the chain. Check back with the status link.',
+      } });
+    } catch {
+      refuse(res, 503, 'REGISTRAR_UNAVAILABLE');
+    }
+  });
 
-export default router;
+  router.get('/requests/:stationId', async (req: Request, res: Response) => {
+    const { stationId } = req.params;
+    if (Object.keys(req.query ?? {}).length) { refuse(res, 400, 'INVALID_REQUEST'); return; }
+    if (!STATION_ID.test(stationId)) { refuse(res, 400, 'INVALID_STATION_ID'); return; }
+    const url = serviceUrl(`/station-registrar/requests/${stationId}`);
+    if (!url) { refuse(res, 503, 'REGISTRAR_UNAVAILABLE'); return; }
+    try {
+      const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
+      if (!response.ok) { await relayRefusal(response, res); return; }
+      const payload = await readPayload(response) as { data?: Record<string, unknown> };
+      res.json({ ok: true, data: statusOf(payload?.data, stationId) });
+    } catch {
+      refuse(res, 503, 'REGISTRAR_UNAVAILABLE');
+    }
+  });
+
+  router.use((error: { type?: string }, _req: Request, res: Response, _next: NextFunction) => {
+    const large = error?.type === 'entity.too.large';
+    refuse(res, large ? 413 : 400, large ? 'REQUEST_TOO_LARGE' : 'INVALID_REQUEST');
+  });
+
+  return router;
+}
+
+export default createStationRegistrarRouter();
