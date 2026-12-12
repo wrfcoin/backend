@@ -14,9 +14,12 @@
  *    again;
  *  - EXCEPT on a station that has a website device claim or is on chain
  *    through the website path: such a value is left exactly as it is and the
- *    station is reported (`locked`) for a person to look at. Restoring those
- *    stations is a separate, explicit recovery step; until then registration
- *    refuses any device change for them (fail closed);
+ *    station is reported (`locked`) for a person to look at. Its owner restores
+ *    it by registering the device again: the device its claim names, or (on
+ *    chain without a claim) the device the legacy value matched before MACs
+ *    were checked. Any other device change stays refused (fail closed); an
+ *    expired claim is released first only when the registrar holds nothing
+ *    for the station (releaseStaleStationClaim);
  *  - blank and non-string values are left alone (the code already ignores them).
  *
  * Every write is fenced on the value that was read. Nothing else in the row

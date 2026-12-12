@@ -16,9 +16,8 @@ import { isReservedMobileStationId } from '../../shared/mobile-station-messages.
 import { encryptData, decryptData, type EncryptionResult } from '../utils/crypto.js';
 import { verifyEcowittKey } from './ecowitt-client.js';
 import {
-  CLAIMED_DEVICE_ELSEWHERE_SQL, canonicalMac, canonicalMacText, deviceClaimHashes, deviceHash, legacyOnChainMacMatchSql, macHexSql,
-  sameMac, storedMacHex,
-  storedMacText,
+  CLAIMED_DEVICE_ELSEWHERE_SQL, canonicalMac, canonicalMacText, deviceClaimHashes, deviceHash, legacyMacHex, legacyOnChainMacMatchSql,
+  macHexSql, sameMac, storedMacHex, storedMacText, validDeviceHashSalt,
 } from '../utils/device-mac.js';
 
 export { canonicalMac } from '../utils/device-mac.js';
@@ -271,7 +270,8 @@ export const STATION_DEVICE_STATE_SQL = `SELECT w.metadata->>'mac' AS mac,
             (SELECT c.device_hash FROM website_station_device_claims c WHERE c.station_id = w.station_id) AS claim_device_hash,
             (SELECT c.provider FROM website_station_device_claims c WHERE c.station_id = w.station_id) AS claim_provider,
             EXISTS (SELECT 1 FROM website_station_chain_registrations r
-                     WHERE r.station_id = w.station_id AND r.status = 'on_chain') AS on_chain
+                     WHERE r.station_id = w.station_id AND r.status = 'on_chain') AS on_chain,
+            w.metadata->>'mac_invalid' AS mac_invalid
        FROM weather_stations w WHERE w.station_id = $1`;
 
 export { CLAIMED_DEVICE_ELSEWHERE_SQL };
@@ -905,8 +905,8 @@ export async function registerStation(
       };
       if (options.websiteAutoRegistration === true) {
         // The claim names the device by hash; without the salt it cannot be checked (fail closed).
-        const salt = options.websiteDeviceHashSalt ?? '';
-        if (!salt) throw new Error('website device hash salt missing');
+        const salt = options.websiteDeviceHashSalt;
+        if (!validDeviceHashSalt(salt)) throw new Error('website device hash salt missing or too short');
         const hashes = deviceClaimHashes(salt, macKey, provider);
         const claimed = await pool.query(CLAIMED_DEVICE_ELSEWHERE_SQL, [hashes, stationId]);
         if (claimed.rows.length > 0) return {
@@ -922,14 +922,20 @@ export async function registerStation(
       if (options.websiteAutoRegistration === true && existing.rows.length > 0) {
         await pool.query(STATION_ROW_LOCK_SQL, [stationId]);
         const own = await pool.query(STATION_DEVICE_STATE_SQL, [stationId]);
-        const row = own.rows[0] as
-          { mac?: unknown; claim_device_hash?: unknown; claim_provider?: unknown; on_chain?: unknown } | undefined;
+        const row = own.rows[0] as {
+          mac?: unknown; claim_device_hash?: unknown; claim_provider?: unknown; on_chain?: unknown; mac_invalid?: unknown;
+        } | undefined;
         if (row && storedMacHex(row.mac) !== macKey) {
           const claimHash = typeof row.claim_device_hash === 'string' ? row.claim_device_hash : null;
-          const salt = options.websiteDeviceHashSalt ?? '';
-          const claimedDevice = claimHash !== null && salt.length > 0 && typeof row.claim_provider === 'string'
+          const salt = options.websiteDeviceHashSalt;
+          const claimedDevice = claimHash !== null && validDeviceHashSalt(salt) && typeof row.claim_provider === 'string'
             && deviceHash(salt, row.claim_provider, macKey) === claimHash;
-          if (!claimedDevice && (claimHash !== null || row.on_chain === true)) return {
+          // An on-chain station without a claim whose stored value is a malformed
+          // legacy one (in `mac`, or moved to `mac_invalid`) may re-enter the
+          // device that value matched before MACs were checked: it already holds it.
+          const legacyDevice = claimHash === null && row.on_chain === true
+            && (legacyMacHex(row.mac) === macKey || legacyMacHex(row.mac_invalid) === macKey);
+          if (!claimedDevice && !legacyDevice && (claimHash !== null || row.on_chain === true)) return {
             status: 409,
             body: { error: 'DEVICE_CHANGE_REFUSED', message: 'This station is registered with its device; its MAC cannot be changed. Register the new device as a new station' },
           };

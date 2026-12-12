@@ -20,7 +20,13 @@ jest.mock('../../server/middleware/auth-middleware.js', () => ({
   },
 }));
 
-jest.mock('../../server/db.js', () => ({ pool: { query: jest.fn() } }));
+const mockClient = { query: jest.fn(async () => ({ rows: [] })), release: jest.fn() };
+jest.mock('../../server/db.js', () => ({ pool: { query: jest.fn(), connect: async () => mockClient } }));
+const mockOrder: string[] = [];
+const mockRegister = jest.fn(async () => { mockOrder.push('register'); return { status: 201, body: { stationId: 'pws-0123456789abcdef' } }; });
+jest.mock('../../server/services/station-registration-service.js', () => ({
+  registerStation: (...a: unknown[]) => (mockRegister as any)(...a),
+}));
 
 const mockSubmit = jest.fn();
 jest.mock('../../server/services/website-station-chain-registration.js', () => ({
@@ -41,7 +47,9 @@ jest.mock('../../server/services/website-station-auto-registration.js', () => ({
   fetchRegistrarTransport: () => 'transport',
   requestAutoRegistration: (...a: unknown[]) => mockRequest(...a),
   readAutoRegistrationStatus: (...a: unknown[]) => mockRead(...a),
+  releaseStaleStationClaim: (...a: unknown[]) => mockRelease(...a),
 }));
+const mockRelease = jest.fn(async () => { mockOrder.push('release'); return 'released'; });
 jest.mock('../../server/services/station-ownership-verifiers.js', () => ({
   defaultOwnershipVerifiers: () => new Map(),
 }));
@@ -133,5 +141,37 @@ describe('switched on', () => {
       .send({ owner_pubkey: 'ab'.repeat(32), owner_signature: 'cd'.repeat(64) }).expect(200);
     expect(r.body.autoRegistration).toBeUndefined();
     expect(mockRequest).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /stations: a stale device claim is checked before the registration', () => {
+  const SWITCH = 'WEBSITE_STATION_AUTO_REGISTRATION_ENABLED';
+  const saved = process.env[SWITCH];
+  beforeEach(() => {
+    mockOrder.length = 0;
+    mockRelease.mockClear();
+    mockRegister.mockClear();
+    process.env[SWITCH] = 'true';
+  });
+  afterAll(() => { if (saved === undefined) delete process.env[SWITCH]; else process.env[SWITCH] = saved; });
+
+  test('an update of an existing station: release is asked first, for the session wallet, outside the transaction', async () => {
+    await request(app()).post('/api/weather/stations').send({ name: 'fixture', stationId: ID }).expect(201);
+    expect(mockRelease).toHaveBeenCalledTimes(1);
+    expect((mockRelease.mock.calls[0] as unknown[]).slice(1)).toEqual([OWNER, ID]);
+    expect(mockOrder).toEqual(['release', 'register']);
+    // The transaction began after the release.
+    expect(mockClient.query).toHaveBeenCalledWith('BEGIN');
+  });
+
+  test('not asked for a new station, with the switch off, or when release fails (registration still decides)', async () => {
+    await request(app()).post('/api/weather/stations').send({ name: 'fixture' }).expect(201);
+    process.env[SWITCH] = 'false';
+    await request(app()).post('/api/weather/stations').send({ name: 'fixture', stationId: ID }).expect(201);
+    expect(mockRelease).not.toHaveBeenCalled();
+    process.env[SWITCH] = 'true';
+    mockRelease.mockImplementationOnce(async () => { throw new Error('registrar down'); });
+    await request(app()).post('/api/weather/stations').send({ name: 'fixture', stationId: ID }).expect(201);
+    expect(mockRegister).toHaveBeenCalledTimes(3);
   });
 });

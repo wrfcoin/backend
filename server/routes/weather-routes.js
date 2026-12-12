@@ -330,6 +330,17 @@ router.post('/stations', weatherPostLimiter, authenticateWeatherRequest, async (
       neutralStationId = chainRegistration.newNeutralStationId;
     }
     const pool = await getPool();
+    // An update of an existing station with automatic website registration on:
+    // first release the station's device claim if it has expired and the
+    // registrar holds nothing for it, so a device change can be checked again.
+    // Done here, outside the transaction below, because it asks the registrar.
+    if (
+      !isAdminOverride &&
+      typeof req.body?.stationId === 'string' &&
+      process.env.WEBSITE_STATION_AUTO_REGISTRATION_ENABLED === 'true'
+    ) {
+      await tryReleaseStaleClaim(pool, ownerAddress, req.body.stationId);
+    }
     // Single connection + explicit transaction: the service takes a per-owner
     // pg_advisory_xact_lock over its count-then-insert section, which only
     // serializes anything if the whole call shares one transaction. On a bare
@@ -674,6 +685,19 @@ async function autoRegistrationDeps(pool, chain) {
     service,
     deps: { pool, config, verifiers: _ownershipVerifiers, transport: service.fetchRegistrarTransport() },
   };
+}
+
+/** Best effort; never throws. The registration itself still decides (fail closed). */
+async function tryReleaseStaleClaim(pool, ownerAddress, stationId) {
+  try {
+    const chainService = await getChainRegistrationService();
+    const ready = await autoRegistrationDeps(pool, chainService.resolveWebsiteStationChain());
+    if (!ready) return null;
+    return await ready.service.releaseStaleStationClaim(ready.deps, ownerAddress, stationId);
+  } catch {
+    logger.warn('Stale station claim check unavailable');
+    return null;
+  }
 }
 
 /** null when the automatic path is off; otherwise the service result. Never throws. */

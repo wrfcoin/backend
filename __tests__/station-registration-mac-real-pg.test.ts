@@ -10,7 +10,7 @@ import pg from 'pg';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { STATION_DEVICE_STATE_SQL, registerStation, type FetchLike, type QueryablePool } from '../server/services/station-registration-service.js';
-import { STATION_DEVICE_RECHECK_SQL, canonicalDeviceId } from '../server/services/website-station-auto-registration.js';
+import { STATION_DEVICE_RECHECK_SQL, canonicalDeviceId, releaseStaleStationClaim } from '../server/services/website-station-auto-registration.js';
 import { deviceHash } from '../server/utils/device-mac.js';
 
 const PG_URL = process.env.BACKFILL_TEST_PG_URL;
@@ -297,5 +297,58 @@ describePg('one MAC = one active station on real PostgreSQL (#1261 P2-1)', () =>
     // Not on chain: a malformed value holds nothing.
     await sql.query(`UPDATE website_station_chain_registrations SET status = 'db_only' WHERE station_id = 'pws-00000000000000f1'`);
     expect((await registerWeb('pws-00000000000000f3', 'owner-a', {}, [MAC])).status).toBe(201);
+  });
+
+  // Recovery of an expired claim, end to end: the registrar is asked, the claim
+  // is released only when it holds nothing, and only then does the device
+  // change go through registration.
+  const OWNER_0X = `0x${'ab'.repeat(20)}`;
+  const recoveryDeps = (answer: { status: number; state?: string }) => ({
+    pool: sql as any,
+    config: {
+      chain: { chainId: '888', networkId: 'testnet' }, registrarUrl: new URL('http://registrar.internal:8095'),
+      sharedSecret: 's'.repeat(40), deviceSalt: SALT,
+    },
+    transport: async (req: { url: URL }) => ({
+      status: answer.status, retryAfter: null,
+      body: answer.state
+        ? { ok: true, data: { stationId: req.url.pathname.split('/').pop(), status: answer.state } }
+        : { ok: false },
+    }),
+  });
+  async function expiredClaim(id: string, mac: string, status: 'pending' | 'accepted', age: string) {
+    await sql.query(
+      `INSERT INTO website_station_device_claims (device_hash, station_id, provider, status, attempt, updated_at)
+       VALUES ($1, $2, 'ambient', $3, $4, now() - $5::interval)`,
+      [deviceHash(SALT, 'ambient', canonicalDeviceId(mac)), id, status, 'c'.repeat(32), age]);
+  }
+
+  it.each([['pending', '11 minutes'], ['accepted', '8 days']] as const)(
+    'an expired %s claim the registrar does not hold is released, then the device change goes through', async (status, age) => {
+      const S = 'pws-00000000000000a9';
+      const A = 'aa:bb:cc:dd:ee:01';
+      const B = 'aa:bb:cc:dd:ee:02';
+      await station(S, OWNER_0X, A);
+      await expiredClaim(S, A, status, age);
+      const before = await registerWeb(S, OWNER_0X, { mac: B }, [A, B]);
+      expect(before.status).toBe(409);
+      expect(before.body.error).toBe('DEVICE_CHANGE_REFUSED');
+      expect(await releaseStaleStationClaim(recoveryDeps({ status: 404 }), OWNER_0X, S)).toBe('released');
+      const after = await registerWeb(S, OWNER_0X, { mac: B }, [A, B]);
+      expect(after.status).toBe(201);
+      expect((await sql.query(`SELECT metadata->>'mac' AS mac FROM weather_stations WHERE station_id = $1`, [S])).rows[0].mac).toBe(B);
+    });
+
+  it('an expired claim the registrar still holds is kept (refreshed), and the device change stays refused', async () => {
+    const S = 'pws-00000000000000aa';
+    const A = 'aa:bb:cc:dd:ee:03';
+    const B = 'aa:bb:cc:dd:ee:04';
+    await station(S, OWNER_0X, A);
+    await expiredClaim(S, A, 'accepted', '8 days');
+    expect(await releaseStaleStationClaim(recoveryDeps({ status: 200, state: 'held' }), OWNER_0X, S)).toBe('held');
+    expect(await releaseStaleStationClaim(recoveryDeps({ status: 404 }), OWNER_0X, S)).toBe('current');
+    const refused = await registerWeb(S, OWNER_0X, { mac: B }, [A, B]);
+    expect(refused.status).toBe(409);
+    expect(refused.body.error).toBe('DEVICE_CHANGE_REFUSED');
   });
 });

@@ -18,6 +18,8 @@ import {
   DEVICE_ON_CHAIN_ELSEWHERE_SQL,
   OWNED_WEBSITE_STATION_SQL,
   SELECT_AUTO_CANDIDATE_SQL,
+  SELECT_STATION_CLAIM_SQL,
+  releaseStaleStationClaim,
   STATION_DEVICE_RECHECK_SQL,
   canonicalDeviceId,
   deviceHash,
@@ -76,7 +78,7 @@ function candidate(w: ReturnType<typeof wallet>, stationId = STATION, extra: Par
   };
 }
 
-function fakeDb(candidates: Candidate[], opts: { onChainElsewhere?: boolean; owned?: string[] } = {}) {
+function fakeDb(candidates: Candidate[], opts: { onChainElsewhere?: boolean; owned?: string[]; ownedBy?: string } = {}) {
   // device hash -> claim. `stale` stands for "past its TTL" (the SQL owns the clock).
   interface Claim { station: string; status: 'pending' | 'accepted'; attempt: string; stale?: boolean }
   const claims = new Map<string, Claim>();
@@ -164,9 +166,18 @@ function fakeDb(candidates: Candidate[], opts: { onChainElsewhere?: boolean; own
         const c = candidates.find((x) => x.station_id === (params as string[])[0]);
         return { rows: c ? [{ mac: c.mac }] : [] };
       }
+      if (sql === SELECT_STATION_CLAIM_SQL) {
+        const hit = [...claims.entries()].find(([, c]) => c.station === (params as string[])[0]);
+        return { rows: hit ? [{
+          device_hash: hit[0], status: hit[1].status, attempt: hit[1].attempt,
+          pending_expired: hit[1].status === 'pending' && hit[1].stale === true,
+          accepted_expired: hit[1].status === 'accepted' && hit[1].stale === true,
+        }] : [] };
+      }
       if (sql === OWNED_WEBSITE_STATION_SQL) {
-        const [id] = params as [string];
-        return { rows: (opts.owned ?? []).includes(id) ? [{ station_id: id }] : [] };
+        const [id, by] = params as [string, string];
+        const mine = opts.ownedBy === undefined || opts.ownedBy === by;
+        return { rows: mine && (opts.owned ?? []).includes(id) ? [{ station_id: id }] : [] };
       }
       throw new Error(`unexpected SQL: ${sql.slice(0, 60)}`);
     },
@@ -716,6 +727,52 @@ describe('requestAutoRegistration', () => {
     const db = fakeDb([candidate(w)]);
     const limited = await requestAutoRegistration(deps(db.pool, registrar(cases[0][0]).transport), w.address, STATION, IP);
     expect((limited.body as any).error.retryAfterSeconds).toBe(3600);
+  });
+});
+
+describe('releaseStaleStationClaim', () => {
+  const statusAnswer = (status: number, state?: string): RegistrarResponse => ({
+    status, retryAfter: null,
+    body: state ? { ok: true, data: { stationId: STATION, status: state } } : { ok: false, error: { code: 'NOT_FOUND' } },
+  });
+  const setup = (claim?: { status: 'pending' | 'accepted'; stale?: boolean }, answer: RegistrarResponse = statusAnswer(404)) => {
+    const w = wallet(1);
+    const db = fakeDb([candidate(w)], { owned: [STATION], ownedBy: w.address.toLowerCase() });
+    if (claim) db.claims.set('a'.repeat(64), { station: STATION, attempt: 'c'.repeat(32), ...claim });
+    const reg = registrar(answer);
+    return { w, db, reg, d: deps(db.pool, reg.transport) };
+  };
+
+  it('releases an expired claim when the registrar holds nothing for the station', async () => {
+    for (const status of ['pending', 'accepted'] as const) {
+      for (const answer of [statusAnswer(404), statusAnswer(200, 'refused')]) {
+        const t = setup({ status, stale: true }, answer);
+        expect(await releaseStaleStationClaim(t.d, t.w.address, STATION)).toBe('released');
+        expect(t.db.claims.size).toBe(0);
+        expect(t.reg.calls).toHaveLength(1);
+      }
+    }
+  });
+
+  it('keeps a claim that has not expired, one the registrar still holds, or when the registrar cannot be asked', async () => {
+    const fresh = setup({ status: 'accepted' });
+    expect(await releaseStaleStationClaim(fresh.d, fresh.w.address, STATION)).toBe('current');
+    expect(fresh.reg.calls).toHaveLength(0);
+    const held = setup({ status: 'accepted', stale: true }, statusAnswer(200, 'held'));
+    expect(await releaseStaleStationClaim(held.d, held.w.address, STATION)).toBe('held');
+    expect([...held.db.claims.values()][0]).toMatchObject({ status: 'accepted', stale: false });
+    const down = setup({ status: 'pending', stale: true }, statusAnswer(503));
+    expect(await releaseStaleStationClaim(down.d, down.w.address, STATION)).toBe('unavailable');
+    expect(down.db.claims.size).toBe(1);
+    expect(await releaseStaleStationClaim(setup().d, wallet(1).address, STATION)).toBe('none');
+  });
+
+  it('only for the station\'s owner', async () => {
+    const t = setup({ status: 'pending', stale: true });
+    expect(await releaseStaleStationClaim(t.d, wallet(2).address, STATION)).toBe('not_owner');
+    expect(await releaseStaleStationClaim(t.d, t.w.address, 'mob-' + '0'.repeat(32))).toBe('not_owner');
+    expect(t.db.claims.size).toBe(1);
+    expect(t.reg.calls).toHaveLength(0);
   });
 });
 

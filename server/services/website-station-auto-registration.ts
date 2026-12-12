@@ -61,6 +61,7 @@ import { isIP } from 'node:net';
 import { isReservedMobileStationId } from '../../shared/mobile-station-messages.js';
 import {
   CLAIMED_DEVICE_ELSEWHERE_SQL, deviceClaimHashes, deviceHash, legacyOnChainMacMatchSql, macHexSql, storedMacHex,
+  validDeviceHashSalt,
 } from '../utils/device-mac.js';
 import {
   ACTIVE_INGESTION_SQL,
@@ -113,7 +114,7 @@ export function resolveAutoRegistrationConfig(
   if (!chain || !websiteStationAutoRegistrationEnabled(env)) return null;
   const sharedSecret = env.STATION_REGISTRAR_WEB_SHARED_SECRET ?? '';
   const deviceSalt = env.WEBSITE_STATION_DEVICE_HASH_SALT ?? '';
-  if (sharedSecret.length < 32 || deviceSalt.length < 16) return null;
+  if (sharedSecret.length < 32 || !validDeviceHashSalt(deviceSalt)) return null;
   let registrarUrl: URL;
   try {
     registrarUrl = new URL(env.STATION_REGISTRAR_URL ?? '');
@@ -681,6 +682,50 @@ export async function requestAutoRegistration(
 /** The owner's own read of the automatic request. Same 404 for unknown and not-yours. */
 export const OWNED_WEBSITE_STATION_SQL = `SELECT station_id FROM weather_stations
       WHERE station_id = $1 AND lower(owner_address) = $2 LIMIT 1`;
+
+/** The station's claim with whether it may be released. $1 station. */
+export const SELECT_STATION_CLAIM_SQL = `SELECT c.device_hash, c.status, c.attempt,
+            ${PENDING_EXPIRED} AS pending_expired,
+            ${ACCEPTED_EXPIRED} AS accepted_expired
+       FROM website_station_device_claims c
+      WHERE c.station_id = $1`;
+
+/**
+ * What {@link releaseStaleStationClaim} did: `none` (no claim), `not_owner`,
+ * `current` (the claim has not expired: kept), `held` (the registrar still
+ * holds the station's request: kept and refreshed), `released`, or
+ * `unavailable` (the registrar could not be asked: kept).
+ */
+export type ClaimRecovery = 'none' | 'not_owner' | 'current' | 'held' | 'released' | 'unavailable';
+
+/**
+ * Release the caller's station's device claim when it has expired AND the
+ * registrar confirms it holds no live request for the station (refused,
+ * unknown or never stored). Then a device change can go through registration
+ * again. Every other case keeps the claim. Run outside any registration
+ * transaction: it asks the registrar over the network.
+ */
+export async function releaseStaleStationClaim(
+  deps: Pick<AutoRegistrationDeps, 'pool' | 'config' | 'transport'>,
+  walletAddress: unknown,
+  stationId: string,
+): Promise<ClaimRecovery> {
+  const caller = owner(walletAddress);
+  if (!caller || !NEUTRAL_STATION_ID_RE.test(stationId)) return 'not_owner';
+  const owned = await deps.pool.query(OWNED_WEBSITE_STATION_SQL, [stationId, caller]);
+  if ((owned.rows ?? []).length === 0) return 'not_owner';
+  const claim = (await deps.pool.query(SELECT_STATION_CLAIM_SQL, [stationId])).rows?.[0];
+  if (!claim) return 'none';
+  if (claim.pending_expired !== true && claim.accepted_expired !== true) return 'current';
+  const holds = await registrarHolds(deps, stationId);
+  if (holds === null) return 'unavailable';
+  if (holds) {
+    await deps.pool.query(ACCEPT_CLAIM_SQL, [claim.device_hash, claim.attempt]);
+    return 'held';
+  }
+  const dropped = await deps.pool.query(DROP_EXPIRED_CLAIM_SQL, [claim.device_hash, claim.attempt, claim.status]);
+  return (dropped.rows ?? []).length === 1 ? 'released' : 'current';
+}
 
 export async function readAutoRegistrationStatus(
   deps: Pick<AutoRegistrationDeps, 'pool' | 'config' | 'transport'>,
