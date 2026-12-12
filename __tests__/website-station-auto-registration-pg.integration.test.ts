@@ -27,6 +27,7 @@ import {
   deviceHash,
   releaseStaleStationClaim,
   requestAutoRegistration,
+  withStationClaimLock,
   type RegistrarResponse,
 } from '../server/services/website-station-auto-registration';
 
@@ -189,7 +190,7 @@ d('automatic website station registration against real Postgres', () => {
     expect(await expiry(q)).toMatchObject({ accepted_expired: false });
   });
 
-  it('race: a stale-claim recovery waits for an automatic registration of the same station that is under way', async () => {
+  it('race: a stale-claim recovery during an automatic registration of the same station answers busy and deletes nothing', async () => {
     const w = wallet();
     const id = await station(w, 'AA:00:00:00:0C:01');
     const hash = deviceHash('salt-0123456789abcdef', 'ambient', 'aa0000000c01');
@@ -200,28 +201,47 @@ d('automatic website station registration against real Postgres', () => {
     const notRequested = { status: 404, retryAfter: null, body: { ok: false, error: { code: 'NOT_REQUESTED' } } } as RegistrarResponse;
     let open!: () => void;
     const gate = new Promise<void>((resolve) => { open = resolve; });
-    let posted = false;
+    let posted!: () => void;
+    const sending = new Promise<void>((resolve) => { posted = resolve; });
     // The retry: nothing held yet, so it takes the expired claim over, then its send is held open.
     const retryTransport = async (req: any): Promise<RegistrarResponse> => {
       if (req.method === 'GET') return notRequested;
-      posted = true;
+      posted();
       await gate;
       return { status: 202, retryAfter: null, body: { ok: true, data: { stationId: id, status: 'held', releaseAt: '2026-12-11T00:00:00.000Z' } } };
     };
     const retry = requestAutoRegistration({ ...deps(), transport: retryTransport }, w.address, id, IP);
-    for (let i = 0; i < 200 && !posted; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(posted).toBe(true);
-    // Recovery starts while the retry is waiting on the registrar.
-    let settled = false;
-    const recovery = releaseStaleStationClaim({ ...deps(), transport: async () => notRequested }, w.address, id)
-      .finally(() => { settled = true; });
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(settled).toBe(false);
-    open();
+    try {
+      await sending;
+      // Recovery while the retry holds the station's lock: bounded wait, then busy.
+      const recoveryDeps = { ...deps(), transport: async () => notRequested };
+      const started = Date.now();
+      expect(await releaseStaleStationClaim(recoveryDeps, w.address, id)).toBe('busy');
+      expect(Date.now() - started).toBeLessThan(10_000);
+      // Nothing was deleted: the retry's claim is still there.
+      expect(await expiry(hash)).toMatchObject({ station_id: id });
+      // A second request for the same station is not queued either.
+      const second = await requestAutoRegistration({ ...deps(), transport: retryTransport }, w.address, id, IP);
+      expect((second.body as any).error.code).toBe('REQUEST_IN_PROGRESS');
+    } finally {
+      open();
+    }
     expect((await retry).status).toBe(202);
-    // Only now does recovery run: the claim is the retry's fresh accepted one, so it is kept.
-    expect(await recovery).toBe('current');
+    // Afterwards recovery runs: the claim is the retry's fresh accepted one, so it is kept.
+    expect(await releaseStaleStationClaim({ ...deps(), transport: async () => notRequested }, w.address, id)).toBe('current');
     expect(await expiry(hash)).toMatchObject({ station_id: id, status: 'accepted', accepted_expired: false });
+  });
+
+  it('the station claim lock ends with its transaction, even when the work fails', async () => {
+    const id = neutralId();
+    await expect(withStationClaimLock(pool as any, id, { wait: false }, async () => { throw new Error('work failed'); }, () => 'busy'))
+      .rejects.toThrow('work failed');
+    // Free again at once, for another connection.
+    expect(await withStationClaimLock(pool as any, id, { wait: false }, async () => 'ran', () => 'busy')).toBe('ran');
+    // And while held, another holder is told busy.
+    const inner = await withStationClaimLock(pool as any, id, { wait: false },
+      () => withStationClaimLock(pool as any, id, { wait: false }, async () => 'ran', () => 'busy'), () => 'outer busy');
+    expect(inner).toBe('busy');
   });
 
   it('a take-over read before its holder accepted or refreshed the claim changes nothing', async () => {

@@ -18,9 +18,9 @@ import {
   DEVICE_ON_CHAIN_ELSEWHERE_SQL,
   OWNED_WEBSITE_STATION_SQL,
   SELECT_AUTO_CANDIDATE_SQL,
+  RECOVERY_LOCK_TIMEOUT_SQL,
   STATION_CLAIM_LOCK_SQL,
   STATION_CLAIM_TRY_LOCK_SQL,
-  STATION_CLAIM_UNLOCK_SQL,
   SELECT_STATION_CLAIM_SQL,
   releaseStaleStationClaim,
   STATION_DEVICE_RECHECK_SQL,
@@ -81,7 +81,7 @@ function candidate(w: ReturnType<typeof wallet>, stationId = STATION, extra: Par
   };
 }
 
-function fakeDb(candidates: Candidate[], opts: { onChainElsewhere?: boolean; owned?: string[]; ownedBy?: string } = {}) {
+function fakeDb(candidates: Candidate[], opts: { onChainElsewhere?: boolean; owned?: string[]; ownedBy?: string; lockBusy?: boolean } = {}) {
   // device hash -> claim. `stale` stands for "past its TTL" (the SQL owns the clock).
   interface Claim { station: string; status: 'pending' | 'accepted'; attempt: string; stale?: boolean }
   const claims = new Map<string, Claim>();
@@ -186,13 +186,23 @@ function fakeDb(candidates: Candidate[], opts: { onChainElsewhere?: boolean; own
     },
   };
   // The per-station claim lock runs on a dedicated connection; here it is recorded.
+  // The per-station claim lock: a transaction of its own on a reserved connection.
   (pool as any).connect = async () => ({
     query: async (sql: string, params: unknown[] = []) => {
-      if (sql === STATION_CLAIM_LOCK_SQL || sql === STATION_CLAIM_TRY_LOCK_SQL || sql === STATION_CLAIM_UNLOCK_SQL) {
-        statements.push(`${sql === STATION_CLAIM_UNLOCK_SQL ? 'UNLOCK' : 'LOCK'} ${String(params[0])}`);
-        return { rows: [{ locked: true }] };
+      if (sql === 'BEGIN' || sql === 'ROLLBACK' || sql === 'COMMIT' || sql === RECOVERY_LOCK_TIMEOUT_SQL) {
+        statements.push(sql);
+        return { rows: [] };
       }
-      return pool.query(sql, params);
+      if (sql === STATION_CLAIM_TRY_LOCK_SQL) {
+        statements.push(`TRY ${String(params[0])}`);
+        return { rows: [{ locked: opts.lockBusy !== true }] };
+      }
+      if (sql === STATION_CLAIM_LOCK_SQL) {
+        statements.push(`LOCK ${String(params[0])}`);
+        if (opts.lockBusy) throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
+        return { rows: [] };
+      }
+      throw new Error(`unexpected SQL on the lock connection: ${sql.slice(0, 40)}`);
     },
     release: () => { statements.push('RELEASE'); },
   });
@@ -815,23 +825,48 @@ describe('releaseStaleStationClaim', () => {
     expect(t.db.claims.get(hash)).toMatchObject({ status: 'accepted', stale: false, attempt: 'c'.repeat(32) });
   });
 
-  it('recovery and automatic registration hold the station\'s claim lock around all their claim work', async () => {
-    const key = `LOCK website-station-claim:${STATION}`;
-    const unkey = `UNLOCK website-station-claim:${STATION}`;
+  it('recovery and automatic registration check ownership first, then hold the station\'s claim lock around all their claim work', async () => {
+    const key = `website-station-claim:${STATION}`;
     const t = setup({ status: 'accepted', stale: true });
-    await releaseStaleStationClaim(t.d, t.w.address, STATION);
+    expect(await releaseStaleStationClaim(t.d, t.w.address, STATION)).toBe('released');
     const r = t.db.statements;
-    expect(r[0]).toBe(key);
-    expect(r.slice(-2)).toEqual([unkey, 'RELEASE']);
-    expect(r.indexOf(SELECT_STATION_CLAIM_SQL)).toBeGreaterThan(0);
-    expect(r.indexOf(DROP_EXPIRED_CLAIM_SQL)).toBeLessThan(r.indexOf(unkey));
+    expect(r.indexOf(OWNED_WEBSITE_STATION_SQL)).toBeLessThan(r.indexOf('BEGIN'));
+    expect(r.slice(r.indexOf('BEGIN'), r.indexOf('BEGIN') + 3)).toEqual(['BEGIN', RECOVERY_LOCK_TIMEOUT_SQL, `LOCK ${key}`]);
+    expect(r.indexOf(SELECT_STATION_CLAIM_SQL)).toBeGreaterThan(r.indexOf(`LOCK ${key}`));
+    expect(r.indexOf(DROP_EXPIRED_CLAIM_SQL)).toBeLessThan(r.indexOf('ROLLBACK'));
+    expect(r.slice(-2)).toEqual(['ROLLBACK', 'RELEASE']);
     const u = setup();
     await requestAutoRegistration(deps(u.db.pool, registrar(HELD).transport), u.w.address, STATION, IP);
     const q = u.db.statements;
-    expect(q[0]).toBe(key);
-    expect(q.slice(-2)).toEqual([unkey, 'RELEASE']);
-    expect(q.indexOf(INSERT_CLAIM_SQL)).toBeGreaterThan(0);
-    expect(q.lastIndexOf(ACCEPT_CLAIM_SQL)).toBeLessThan(q.indexOf(unkey));
+    expect(q.indexOf(SELECT_AUTO_CANDIDATE_SQL)).toBeLessThan(q.indexOf('BEGIN'));
+    expect(q[q.indexOf('BEGIN') + 1]).toBe(`TRY ${key}`);
+    expect(q.indexOf(INSERT_CLAIM_SQL)).toBeGreaterThan(q.indexOf(`TRY ${key}`));
+    expect(q.lastIndexOf(ACCEPT_CLAIM_SQL)).toBeLessThan(q.indexOf('ROLLBACK'));
+    expect(q.slice(-2)).toEqual(['ROLLBACK', 'RELEASE']);
+  });
+
+  it('while a registration of the station is under way: recovery answers busy and deletes nothing; a second request is in progress', async () => {
+    const w = wallet(1);
+    const db = fakeDb([candidate(w)], { owned: [STATION], ownedBy: w.address.toLowerCase(), lockBusy: true });
+    db.claims.set('a'.repeat(64), { station: STATION, status: 'accepted', attempt: 'c'.repeat(32), stale: true });
+    const reg = registrar({ status: 404, retryAfter: null, body: { ok: false, error: { code: 'NOT_REQUESTED' } } });
+    expect(await releaseStaleStationClaim(deps(db.pool, reg.transport), w.address, STATION)).toBe('busy');
+    expect(db.claims.size).toBe(1);
+    expect(db.statements).not.toContain(DROP_EXPIRED_CLAIM_SQL);
+    const second = await requestAutoRegistration(deps(db.pool, reg.transport), w.address, STATION, IP);
+    expect((second.body as { error: { code: string } }).error.code).toBe('REQUEST_IN_PROGRESS');
+    expect(reg.calls).toHaveLength(0);
+  });
+
+  it('a non-owner never reaches the lock, so learns nothing about another wallet\'s busy station', async () => {
+    const w = wallet(1);
+    const db = fakeDb([candidate(w)], { owned: [STATION], ownedBy: w.address.toLowerCase(), lockBusy: true });
+    const stranger = wallet(2);
+    const reg = registrar(HELD);
+    const auto = await requestAutoRegistration(deps(db.pool, reg.transport), stranger.address, STATION, IP);
+    expect((auto.body as { error: { code: string } }).error.code).toBe('NOT_READY');
+    expect(await releaseStaleStationClaim(deps(db.pool, reg.transport), stranger.address, STATION)).toBe('not_owner');
+    expect(db.statements).not.toContain('BEGIN');
   });
 
   it('without a dedicated connection for the lock, neither runs (fail closed)', async () => {

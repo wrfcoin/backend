@@ -547,14 +547,18 @@ async function reserveDeviceOnce(
 /**
  * One station's claim work, serialized: an automatic registration (from its
  * claim check to the registrar's answer) and a stale-claim recovery (from its
- * read to its delete) never interleave for the same station. A session
- * advisory lock on a dedicated connection, so it holds across the registrar
- * call; it ends with the connection if anything goes wrong. $1 the lock key.
+ * read to its delete) never interleave for the same station. A
+ * TRANSACTION-scoped advisory lock, held by an otherwise idle transaction on a
+ * reserved connection: it ends with that transaction's COMMIT or ROLLBACK, or
+ * with the connection, so it can never outlive the work. The work's own
+ * queries run on the pool as before (each autocommitted), so a claim is
+ * visible to everyone the moment it is written. $1 the lock key.
  */
-export const STATION_CLAIM_LOCK_SQL = `SELECT pg_advisory_lock(hashtextextended($1, 0))`;
-/** The same lock without waiting: `locked` is false while another holder has it. */
-export const STATION_CLAIM_TRY_LOCK_SQL = `SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked`;
-export const STATION_CLAIM_UNLOCK_SQL = `SELECT pg_advisory_unlock(hashtextextended($1, 0))`;
+export const STATION_CLAIM_TRY_LOCK_SQL = `SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS locked`;
+export const STATION_CLAIM_LOCK_SQL = `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`;
+/** How long a recovery waits for a registration of the same station before answering `busy`. */
+export const RECOVERY_LOCK_TIMEOUT = '3s';
+export const RECOVERY_LOCK_TIMEOUT_SQL = `SET LOCAL lock_timeout = '${RECOVERY_LOCK_TIMEOUT}'`;
 export const stationClaimLockKey = (stationId: string): string => `website-station-claim:${stationId}`;
 
 interface LockClient {
@@ -562,45 +566,47 @@ interface LockClient {
   release: (error?: Error) => void;
 }
 
+const LOCK_NOT_AVAILABLE = '55P03';
+
 /**
- * Run `work` holding the station's claim lock. With `busy`, do not wait: if
- * another holder has the lock, return `busy()` instead (an automatic
- * registration already under way for the station). Without it, wait.
+ * Run `work` holding the station's claim lock, or return `busy()` without
+ * running it when another holder has the lock: at once (`wait: false`) or
+ * after RECOVERY_LOCK_TIMEOUT (`wait: true`). Nothing waits without a bound.
  */
-async function withStationClaimLock<T>(
+export async function withStationClaimLock<T>(
   pool: ChainRegistrationPool,
   stationId: string,
-  work: (locked: ChainRegistrationPool) => Promise<T>,
-  busy?: () => T,
+  options: { wait: boolean },
+  work: () => Promise<T>,
+  busy: () => T,
 ): Promise<T> {
   const connect = (pool as { connect?: () => Promise<LockClient> }).connect;
   // Without a dedicated connection the lock cannot be held: refuse (fail closed).
   if (typeof connect !== 'function') throw new Error('station claim lock needs a pool with connect()');
   const client = await connect.call(pool);
   const key = stationClaimLockKey(stationId);
-  let locked = false;
-  let broken: Error | undefined;
+  let open = false;
   try {
-    if (busy) {
+    await client.query('BEGIN');
+    open = true;
+    if (options.wait) {
+      await client.query(RECOVERY_LOCK_TIMEOUT_SQL);
+      try {
+        await client.query(STATION_CLAIM_LOCK_SQL, [key]);
+      } catch (error) {
+        if ((error as { code?: unknown } | null)?.code === LOCK_NOT_AVAILABLE) return busy();
+        throw error;
+      }
+    } else {
       const tried = await client.query(STATION_CLAIM_TRY_LOCK_SQL, [key]) as { rows?: Array<{ locked?: unknown }> };
       if (tried.rows?.[0]?.locked !== true) return busy();
-    } else {
-      await client.query(STATION_CLAIM_LOCK_SQL, [key]);
     }
-    locked = true;
-    // All of the work's queries run on this one connection: a burst never
-    // needs more than one connection per request (no pool exhaustion).
-    return await work({ query: (sql, params) => client.query(sql, params) as ReturnType<ChainRegistrationPool['query']> });
+    return await work();
   } finally {
-    if (locked) {
-      try {
-        await client.query(STATION_CLAIM_UNLOCK_SQL, [key]);
-      } catch {
-        // Destroy the connection: the session lock goes with it.
-        broken = new Error('station claim unlock failed');
-      }
-    }
-    client.release(broken);
+    // Ending the transaction ends the lock; if even that fails, the
+    // connection is broken and the lock went with it.
+    if (open) await client.query('ROLLBACK').catch(() => undefined);
+    client.release();
   }
 }
 
@@ -610,11 +616,15 @@ export async function requestAutoRegistration(
   stationId: string,
   clientIp: string | null,
 ): Promise<ServiceResult> {
-  if (!owner(walletAddress)) return fail(401, 'UNAUTHORIZED');
+  const caller = owner(walletAddress);
+  if (!caller) return fail(401, 'UNAUTHORIZED');
   if (!NEUTRAL_STATION_ID_RE.test(stationId) || isReservedMobileStationId(stationId)) return fail(409, 'NOT_READY');
+  // Ownership first: nobody learns whether another wallet's station is busy.
+  const found = await deps.pool.query(SELECT_AUTO_CANDIDATE_SQL, [stationId, caller]);
+  if (!found.rows?.[0]) return fail(409, 'NOT_READY');
   // A second request for the station while one is under way is not queued behind it.
-  return withStationClaimLock(deps.pool, stationId,
-    (locked) => requestAutoRegistrationLocked({ ...deps, pool: locked }, walletAddress, stationId, clientIp),
+  return withStationClaimLock(deps.pool, stationId, { wait: false },
+    () => requestAutoRegistrationLocked(deps, walletAddress, stationId, clientIp),
     () => fail(409, 'REQUEST_IN_PROGRESS'));
 }
 
@@ -779,9 +789,10 @@ export const SELECT_STATION_CLAIM_SQL = `SELECT c.device_hash, c.status, c.attem
  * What {@link releaseStaleStationClaim} did: `none` (no claim), `not_owner`,
  * `current` (the claim has not expired: kept), `held` (the registrar still
  * holds the station's request: kept and refreshed), `released`, or
- * `unavailable` (the registrar could not be asked: kept).
+ * `unavailable` (the registrar could not be asked: kept), or `busy` (an
+ * automatic registration of the station is under way: nothing done, try again).
  */
-export type ClaimRecovery = 'none' | 'not_owner' | 'current' | 'held' | 'released' | 'unavailable';
+export type ClaimRecovery = 'none' | 'not_owner' | 'current' | 'held' | 'released' | 'unavailable' | 'busy';
 
 /**
  * Release the caller's station's device claim when it has expired AND the
@@ -795,9 +806,14 @@ export async function releaseStaleStationClaim(
   walletAddress: unknown,
   stationId: string,
 ): Promise<ClaimRecovery> {
-  if (!owner(walletAddress) || !NEUTRAL_STATION_ID_RE.test(stationId)) return 'not_owner';
-  // Waits for an automatic registration of this station that is under way.
-  return withStationClaimLock(deps.pool, stationId, (locked) => releaseStaleStationClaimLocked({ ...deps, pool: locked }, walletAddress, stationId));
+  const caller = owner(walletAddress);
+  if (!caller || !NEUTRAL_STATION_ID_RE.test(stationId)) return 'not_owner';
+  // Ownership first, then a bounded wait for a registration under way.
+  const owned = await deps.pool.query(OWNED_WEBSITE_STATION_SQL, [stationId, caller]);
+  if ((owned.rows ?? []).length === 0) return 'not_owner';
+  return withStationClaimLock(deps.pool, stationId, { wait: true },
+    () => releaseStaleStationClaimLocked(deps, walletAddress, stationId),
+    (): ClaimRecovery => 'busy');
 }
 
 async function releaseStaleStationClaimLocked(
