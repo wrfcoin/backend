@@ -569,6 +569,24 @@ interface LockClient {
 const LOCK_NOT_AVAILABLE = '55P03';
 
 /**
+ * Each lock holder keeps one reserved connection for its lock and borrows
+ * pool connections for its work, so the number of holders at once is capped
+ * well below the pool size (DB_POOL_SIZE, default 20): a quarter of it, at
+ * least 1, unless STATION_CLAIM_LOCK_MAX_HOLDERS sets it (1..100). When the
+ * cap is reached an operation is answered busy at once and never waits, so
+ * the pool can never be filled by lock holders.
+ */
+export function stationClaimLockMaxHolders(env: Env = process.env): number {
+  const set = Number(env.STATION_CLAIM_LOCK_MAX_HOLDERS);
+  if (Number.isInteger(set) && set >= 1 && set <= 100) return set;
+  const poolSize = Number.parseInt(env.DB_POOL_SIZE || '20', 10);
+  return Math.max(1, Math.floor((Number.isFinite(poolSize) && poolSize > 0 ? poolSize : 20) / 4));
+}
+let lockHolders = 0;
+/** How many station claim locks this process holds now (read-only). */
+export const stationClaimLockHolders = (): number => lockHolders;
+
+/**
  * Run `work` holding the station's claim lock, or return `busy()` without
  * running it when another holder has the lock: at once (`wait: false`) or
  * after RECOVERY_LOCK_TIMEOUT (`wait: true`). Nothing waits without a bound.
@@ -583,7 +601,16 @@ export async function withStationClaimLock<T>(
   const connect = (pool as { connect?: () => Promise<LockClient> }).connect;
   // Without a dedicated connection the lock cannot be held: refuse (fail closed).
   if (typeof connect !== 'function') throw new Error('station claim lock needs a pool with connect()');
-  const client = await connect.call(pool);
+  // Counted before a connection is reserved; never waits.
+  if (lockHolders >= stationClaimLockMaxHolders()) return busy();
+  lockHolders += 1;
+  let client: LockClient;
+  try {
+    client = await connect.call(pool);
+  } catch (error) {
+    lockHolders -= 1;
+    throw error;
+  }
   const key = stationClaimLockKey(stationId);
   let open = false;
   try {
@@ -607,6 +634,7 @@ export async function withStationClaimLock<T>(
     // connection is broken and the lock went with it.
     if (open) await client.query('ROLLBACK').catch(() => undefined);
     client.release();
+    lockHolders -= 1;
   }
 }
 

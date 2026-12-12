@@ -232,6 +232,49 @@ d('automatic website station registration against real Postgres', () => {
     expect(await expiry(hash)).toMatchObject({ station_id: id, status: 'accepted', accepted_expired: false });
   });
 
+  it('lock holders are capped below the pool: N+1 concurrent operations on distinct stations never deadlock, the extra one is refused at once', async () => {
+    const saved = process.env.STATION_CLAIM_LOCK_MAX_HOLDERS;
+    process.env.STATION_CLAIM_LOCK_MAX_HOLDERS = '2';
+    // A pool of 3: three lock holders would take every connection and leave none for their work.
+    const small = new Pool({ connectionString: url, max: 3, connectionTimeoutMillis: 3000, options: `-c search_path=${schema}` });
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i += 1) ids.push(await station(wallet(), `AA:00:00:00:0D:0${i}`));
+    const owners = (await pool.query('SELECT station_id, owner_address FROM weather_stations WHERE station_id = ANY($1)', [ids])).rows;
+    const ownerOf = (id: string) => owners.find((r: any) => r.station_id === id).owner_address;
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    let sends = 0;
+    const held = async (req: any): Promise<RegistrarResponse> => {
+      if (req.method === 'GET') return { status: 404, retryAfter: null, body: { ok: false, error: { code: 'NOT_REQUESTED' } } };
+      sends += 1;
+      await gate;
+      const id = JSON.parse(req.body ?? '{}').row?.station_id;
+      return { status: 202, retryAfter: null, body: { ok: true, data: { stationId: id, status: 'held', releaseAt: '2026-12-11T00:00:00.000Z' } } };
+    };
+    const run = (id: string) => requestAutoRegistration({ ...deps(), pool: small as any, transport: held }, ownerOf(id), id, IP);
+    try {
+      const first = [run(ids[0]), run(ids[1])];
+      // Both holders reach the registrar (their work got connections: no deadlock).
+      for (let i = 0; i < 500 && sends < 2; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(sends).toBe(2);
+      // The third, on its own station, is refused at once.
+      const started = Date.now();
+      const third = await run(ids[2]);
+      expect(Date.now() - started).toBeLessThan(1000);
+      expect((third.body as any).error.code).toBe('REQUEST_IN_PROGRESS');
+      // So is a recovery while the cap is full.
+      expect(await releaseStaleStationClaim({ ...deps(), pool: small as any }, ownerOf(ids[2]), ids[2])).toBe('busy');
+      open();
+      expect((await Promise.all(first)).map((r) => r.status)).toEqual([202, 202]);
+      // With the holders gone, the third goes through.
+      expect((await run(ids[2])).status).toBe(202);
+    } finally {
+      open();
+      if (saved === undefined) delete process.env.STATION_CLAIM_LOCK_MAX_HOLDERS; else process.env.STATION_CLAIM_LOCK_MAX_HOLDERS = saved;
+      await small.end();
+    }
+  });
+
   it('the station claim lock ends with its transaction, even when the work fails', async () => {
     const id = neutralId();
     await expect(withStationClaimLock(pool as any, id, { wait: false }, async () => { throw new Error('work failed'); }, () => 'busy'))

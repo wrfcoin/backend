@@ -23,6 +23,8 @@ import {
   STATION_CLAIM_TRY_LOCK_SQL,
   SELECT_STATION_CLAIM_SQL,
   releaseStaleStationClaim,
+  stationClaimLockHolders,
+  stationClaimLockMaxHolders,
   STATION_DEVICE_RECHECK_SQL,
   canonicalDeviceId,
   deviceHash,
@@ -867,6 +869,45 @@ describe('releaseStaleStationClaim', () => {
     expect((auto.body as { error: { code: string } }).error.code).toBe('NOT_READY');
     expect(await releaseStaleStationClaim(deps(db.pool, reg.transport), stranger.address, STATION)).toBe('not_owner');
     expect(db.statements).not.toContain('BEGIN');
+  });
+
+  it('when the lock-holder cap is full, both answer busy at once without reserving a connection', async () => {
+    const saved = process.env.STATION_CLAIM_LOCK_MAX_HOLDERS;
+    // Room for exactly one more holder (an earlier test leaves one request that never answers).
+    process.env.STATION_CLAIM_LOCK_MAX_HOLDERS = String(stationClaimLockHolders() + 1);
+    try {
+      const w = wallet(1);
+      const other = wallet(2);
+      const db = fakeDb([candidate(w), candidate(other, OTHER_STATION, { mac: 'AA:BB:CC:DD:EE:02' })], { owned: [STATION, OTHER_STATION] });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let sent!: () => void;
+      const sending = new Promise<void>((resolve) => { sent = resolve; });
+      const first = requestAutoRegistration(deps(db.pool, async (r: any) => { if (r.method === 'POST') { sent(); await gate; } return HELD; }),
+        w.address, STATION, IP);
+      await sending;
+      const connects = db.statements.filter((x) => x === 'BEGIN').length;
+      const second = await requestAutoRegistration(deps(db.pool, registrar(HELD).transport), other.address, OTHER_STATION, IP);
+      expect((second.body as { error: { code: string } }).error.code).toBe('REQUEST_IN_PROGRESS');
+      expect(await releaseStaleStationClaim(deps(db.pool, registrar(HELD).transport), other.address, OTHER_STATION)).toBe('busy');
+      expect(db.statements.filter((x) => x === 'BEGIN').length).toBe(connects);
+      release();
+      expect((await first).status).toBe(202);
+      // Freed: the other station goes through now.
+      const heldOther = { ...HELD, body: { ok: true, data: { stationId: OTHER_STATION, status: 'held', releaseAt: '2026-12-11T00:00:00.000Z' } } };
+      const after = await requestAutoRegistration(deps(db.pool, registrar(heldOther).transport), other.address, OTHER_STATION, IP);
+      expect([after.status, (after.body as any).error?.code]).toEqual([202, undefined]);
+    } finally {
+      if (saved === undefined) delete process.env.STATION_CLAIM_LOCK_MAX_HOLDERS; else process.env.STATION_CLAIM_LOCK_MAX_HOLDERS = saved;
+    }
+  });
+
+  it('the holder cap defaults to a quarter of the pool, at least one, and can be set', () => {
+    expect(stationClaimLockMaxHolders({})).toBe(5);
+    expect(stationClaimLockMaxHolders({ DB_POOL_SIZE: '8' })).toBe(2);
+    expect(stationClaimLockMaxHolders({ DB_POOL_SIZE: '2' })).toBe(1);
+    expect(stationClaimLockMaxHolders({ STATION_CLAIM_LOCK_MAX_HOLDERS: '3' })).toBe(3);
+    expect(stationClaimLockMaxHolders({ STATION_CLAIM_LOCK_MAX_HOLDERS: '0', DB_POOL_SIZE: '40' })).toBe(10);
   });
 
   it('without a dedicated connection for the lock, neither runs (fail closed)', async () => {
