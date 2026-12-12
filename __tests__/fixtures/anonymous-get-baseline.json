@@ -109,6 +109,7 @@
     "/api/stations/:stationId/reward-trail",
     "/api/stations/:stationId/site-check",
     "/api/stations/:stationId/submissions",
+    "/api/stations/:stationId/uptime",
     "/api/storage/weather/realtime/:stationId",
     "/api/v1/weather/wrf-forecast/*",
     "/api/wallet-auth/:address",

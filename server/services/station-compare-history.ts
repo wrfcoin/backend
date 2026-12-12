@@ -49,6 +49,7 @@ import type { ChainTailReader } from './chain-station-tail.js';
 import { CLOSE_WITHIN, cell, median } from './station-compare.js';
 import { nodeJobReadsPerMinute, processNodeReadClock, reserveNodeReads, type NodeReadClock } from './node-read-pacer.js';
 import { createChainTailReader, type Core4Fetch } from './chain-station-tail.js';
+import { PRESENCE_PRUNE_SQL, PRESENCE_RETENTION_MS, PRESENCE_UPSERT_SQL, stationUptimeEnabled } from './station-uptime.js';
 
 export type Query = (sql: string, params?: unknown[]) => Promise<{ rows: any[] }>;
 
@@ -304,6 +305,8 @@ export interface SamplerDeps {
   nws: NwsPairSource;
   now?: () => number;
   state?: SamplerState;
+  /** Also store one uptime row per station read (station-uptime.ts). Defaults to STATION_UPTIME_ENABLED. */
+  uptime?: boolean;
 }
 
 export interface SamplerCounts {
@@ -312,6 +315,10 @@ export interface SamplerCounts {
   /** Stations the node refused or answered in the wrong shape (their turn for the hour is used). */
   refused: number;
   nodeUnavailable: boolean; nodeBusy: boolean; backingOff: boolean;
+  /** Uptime rows stored, and uptime writes that failed (a failure never stops the pass). */
+  presence: number; presenceErrors: number;
+  /** Station reads that could not say "no reading" for sure (partial tail): no uptime row. */
+  presenceInconclusive: number;
 }
 
 const INSERT_SQL = `INSERT INTO station_compare_samples
@@ -327,7 +334,9 @@ export async function sampleStations(deps: SamplerDeps): Promise<SamplerCounts> 
   const counts: SamplerCounts = {
     stations: 0, alreadySampled: 0, alreadyTried: 0, read: 0, stored: 0, noReading: 0, noReference: 0,
     referenceOnHold: 0, referenceErrors: 0, refused: 0, nodeUnavailable: false, nodeBusy: false, backingOff: false,
+    presence: 0, presenceErrors: 0, presenceInconclusive: 0,
   };
+  const uptime = deps.uptime ?? stationUptimeEnabled();
   if (state.resumeAt > now()) { counts.backingOff = true; return counts; }
 
   const hourMs = Math.floor(now() / HOUR_MS) * HOUR_MS;
@@ -335,6 +344,9 @@ export async function sampleStations(deps: SamplerDeps): Promise<SamplerCounts> 
 
   if (now() - state.lastPrunedAt > DAY_MS) {
     await deps.query('DELETE FROM station_compare_samples WHERE sampled_hour < $1', [new Date(now() - RETENTION_DAYS * DAY_MS).toISOString()]);
+    if (uptime) {
+      try { await deps.query(PRESENCE_PRUNE_SQL, [new Date(now() - PRESENCE_RETENTION_MS).toISOString()]); } catch { counts.presenceErrors += 1; }
+    }
     state.lastPrunedAt = now();
   }
 
@@ -407,6 +419,28 @@ export async function sampleStations(deps: SamplerDeps): Promise<SamplerCounts> 
     state.tried.add(stationId);
     const mine = readingFromTailItem(tail.items[0]);
     const nowS = Math.floor(now() / 1000);
+    if (uptime) {
+      // The node answered for this station this hour: one uptime row, whatever happens to the NWS pair below.
+      // Seen = the newest chain reading is at most an hour old (the same freshness the pair uses).
+      const seen = mine !== null && nowS - mine.observedAt <= SAMPLE_MAX_AGE_S && mine.observedAt <= nowS + 300;
+      if (Math.floor(now() / HOUR_MS) * HOUR_MS !== hourMs) {
+        // The read finished in a later hour than the pass started in: its answer belongs to neither hour
+        // for sure, so it is not stored. The next pass samples the new hour.
+        counts.presenceInconclusive += 1;
+      } else if (!seen && tail.complete !== true) {
+        // The walk stopped early (call cap or deadline): a fresh reading may be in the part not read.
+        // That is our uncertainty, not the station's downtime, so the hour stays "not sampled".
+        counts.presenceInconclusive += 1;
+      } else {
+        try {
+          await deps.query(PRESENCE_UPSERT_SQL, [stationId, hourIso, seen]);
+          counts.presence += 1;
+        } catch {
+          // Table missing or database busy: uptime is best effort and must not cost the comparison its pass.
+          counts.presenceErrors += 1;
+        }
+      }
+    }
     if (!mine || nowS - mine.observedAt > SAMPLE_MAX_AGE_S || mine.observedAt > nowS + 300
       || (mine.temperatureC === null && mine.humidityPct === null && mine.pressureHpa === null)) {
       counts.noReading += 1;
@@ -492,7 +526,7 @@ export async function startStationCompareSampler(deps: {
     if (running || !stationCompareHistoryEnabled()) return;
     running = true;
     sampleStations({ query, chainTail, nws, now: deps.now, state })
-      .then((c) => { if (c.stored > 0 || c.nodeBusy || c.nodeUnavailable || c.refused > 0 || c.referenceErrors > 0) deps.logger?.info('station compare history: sample pass', c); })
+      .then((c) => { if (c.stored > 0 || c.presenceErrors > 0 || c.nodeBusy || c.nodeUnavailable || c.refused > 0 || c.referenceErrors > 0) deps.logger?.info('station compare history: sample pass', c); })
       .catch(() => deps.logger?.warn('station compare history: sample pass failed (details withheld)'))
       .finally(() => { running = false; });
   };

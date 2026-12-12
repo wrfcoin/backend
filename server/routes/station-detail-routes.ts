@@ -9,6 +9,7 @@ import {
   type AddressEarnedReader,
 } from '../services/address-lifetime-earned.js';
 import { peekWalletSubject } from '../middleware/authMiddleware.js';
+import { readUptime, stationUptimeEnabled } from '../services/station-uptime.js';
 import { hasOperatorOrReaderToken } from '../middleware/operator-token-auth.js';
 import { isStationAlias, resolveStationAlias, scrubRawId as scrubRawIdImpl } from '../utils/station-alias.js';
 import {
@@ -343,8 +344,15 @@ export function createStationDetailRouter(deps: {
   addressEarned?: AddressEarnedReader;
   /** "How does my station compare?" (Epic 8). Built from db + chainTail + NWS by default. */
   comparer?: StationComparer;
+  /** Public uptime counts (Epic 21, station-uptime.ts). Defaults to STATION_UPTIME_ENABLED. */
+  uptimeEnabled?: () => boolean;
 } = {}): express.Router {
   const router = express.Router();
+  // Epic 21 uptime switch (see the /uptime route below).
+  const uptimeEnabled = deps.uptimeEnabled ?? stationUptimeEnabled;
+  // Any request Express would route to /stations/:stationId/uptime: any letter case, a trailing slash, and
+  // HEAD (served by the GET route).
+  const UPTIME_PATH = /^\/stations\/[^/]+\/uptime\/?$/i;
   const db = deps.db ?? defaultDb();
   const fetchCore4Json = deps.fetchCore4Json ?? defaultFetchCore4Json;
   const readerToken = deps.readerToken ?? (() => process.env.WRFCOIN_READER_TOKEN?.trim() || undefined);
@@ -407,6 +415,11 @@ export function createStationDetailRouter(deps: {
   const notFound = (res: express.Response) =>
     res.status(404).json({ error: { code: 'STATION_NOT_FOUND', message: 'unknown station' } });
   router.param('stationId', async (req, res, next, raw: string) => {
+    // A switched-off /uptime answers 404 here, before the station lookup touches the database. This
+    // callback runs for every route variant that carries :stationId, whatever the method or letter case.
+    if (UPTIME_PATH.test(req.path) && !uptimeEnabled()) {
+      return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'not found' } });
+    }
     // Anonymous callers get fixed error text only (#1258 review P2): an
     // upstream message may name the internal station id.
     res.locals.anonymous = !isAuthenticated(req);
@@ -906,6 +919,28 @@ export function createStationDetailRouter(deps: {
     }
     res.set('Cache-Control', 'public, max-age=60');
     return send(res, { ...result, source: 'core4+nws' });
+  }));
+
+  // Epic 21: out of the hours the compare-history sampler looked at this station, how many had a chain
+  // reading, over 7 and 30 days. Public, by alias, no query string. Counts only: no timestamp, no location,
+  // no reading. Off (404, no database read beyond the alias lookup) unless STATION_UPTIME_ENABLED=true.
+  router.get('/stations/:stationId/uptime', failSafe(async (req, res) => {
+    const notFoundBody = { error: { code: 'NOT_FOUND', message: 'not found' } };
+    if (!uptimeEnabled()) return res.status(404).json(notFoundBody);
+    // Alias only and no query string, for every caller: the shared station middleware lets an
+    // operator/reader bearer use a raw id, which this public read does not take.
+    if (!isStationAlias(String(req.params.stationId ?? '')) || req.originalUrl.includes('?')) {
+      return res.status(404).json(notFoundBody);
+    }
+    const view = await readUptime(
+      (sql, params) => db.execute(sql, params) as Promise<{ rows: any[] }>,
+      stationIdOf(res),
+      now(),
+    );
+    res.set('Cache-Control', 'public, max-age=300');
+    // Sent as built, not through the raw-id scrubber: the body is a fixed schema of counts that never
+    // holds the station id, and the scrubber would drop a field whose key equals the id (e.g. "status").
+    return res.json({ ...view, source: 'backend-sampler' });
   }));
 
   return router;
