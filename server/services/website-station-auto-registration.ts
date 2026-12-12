@@ -183,9 +183,17 @@ const ACCEPTED_EXPIRED = `(c.status = 'accepted' AND c.updated_at < now() - inte
 const STILL_EXPIRED = `(${PENDING_EXPIRED} OR ${ACCEPTED_EXPIRED})`;
 
 /** The claim on a device, if any, with whether it may be taken over. $1 device hash. */
+/**
+ * How close to its expiry an accepted claim is treated like an expired one by
+ * a retry: longer than one retry can take (the registrar call times out at 90 s).
+ */
+export const CLAIM_RETRY_WINDOW = '10 minutes';
+
 export const SELECT_CLAIM_SQL = `SELECT c.station_id, c.status, c.attempt,
             ${PENDING_EXPIRED} AS pending_expired,
-            ${ACCEPTED_EXPIRED} AS accepted_expired
+            ${ACCEPTED_EXPIRED} AS accepted_expired,
+            (c.status = 'accepted'
+              AND c.updated_at < now() - (interval '${CLAIM_ACCEPTED_TTL}' - interval '${CLAIM_RETRY_WINDOW}')) AS accepted_near_expiry
        FROM website_station_device_claims c
       WHERE c.device_hash = $1`;
 
@@ -520,7 +528,18 @@ async function reserveDeviceOnce(
     // the registrar confirms it still holds the request, otherwise taken over
     // under a new attempt, so a definitive refusal releases it and a
     // concurrent stale-claim recovery (fenced on the old attempt) leaves it.
-    if (mine && current.status === 'accepted' && current.accepted_expired !== true) return { attempt: null };
+    if (mine && current.status === 'accepted' && current.accepted_expired !== true) {
+      if (current.accepted_near_expiry !== true) return { attempt: null };
+      // Could expire while this retry runs: send only after the registrar
+      // confirms it still holds the request and the claim is refreshed
+      // (fenced); otherwise wait for the expiry path.
+      const holds = await registrarHolds(deps, stationId);
+      if (holds === null) return { result: fail(503, 'REGISTRAR_UNAVAILABLE') };
+      if (!holds) return { result: fail(409, 'REQUEST_IN_PROGRESS') };
+      const refreshed = await deps.pool.query(ACCEPT_CLAIM_SQL, [hash, current.attempt]);
+      if ((refreshed.rows ?? []).length === 1) return { attempt: null };
+      continue;
+    }
     if (current.pending_expired !== true && current.accepted_expired !== true) {
       return { result: fail(409, mine ? 'REQUEST_IN_PROGRESS' : 'DUPLICATE_DEVICE') };
     }

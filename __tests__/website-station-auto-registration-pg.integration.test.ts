@@ -187,6 +187,21 @@ d('automatic website station registration against real Postgres', () => {
     expect(await expiry(q)).toMatchObject({ accepted_expired: false });
   });
 
+  it('an accepted claim counts as near expiry within the retry window of its TTL, and not before', async () => {
+    const w = wallet();
+    const id = await station(w, 'AA:00:00:00:0B:01');
+    const hash = crypto.randomBytes(32).toString('hex');
+    const a = att();
+    await insert(hash, id, a);
+    await pool.query(ACCEPT_CLAIM_SQL, [hash, a]);
+    await age(hash, '7 days - 20 minutes');
+    expect(await expiry(hash)).toMatchObject({ accepted_expired: false, accepted_near_expiry: false });
+    await age(hash, '7 days - 5 minutes');
+    expect(await expiry(hash)).toMatchObject({ accepted_expired: false, accepted_near_expiry: true });
+    await age(hash, '7 days 1 minute');
+    expect(await expiry(hash)).toMatchObject({ accepted_expired: true, accepted_near_expiry: true });
+  });
+
   it('a take-over read before its holder accepted or refreshed the claim changes nothing', async () => {
     const w = wallet();
     const id = await station(w, 'AA:00:00:00:0A:01');

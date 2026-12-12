@@ -80,7 +80,7 @@ function candidate(w: ReturnType<typeof wallet>, stationId = STATION, extra: Par
 
 function fakeDb(candidates: Candidate[], opts: { onChainElsewhere?: boolean; owned?: string[]; ownedBy?: string } = {}) {
   // device hash -> claim. `stale` stands for "past its TTL" (the SQL owns the clock).
-  interface Claim { station: string; status: 'pending' | 'accepted'; attempt: string; stale?: boolean }
+  interface Claim { station: string; status: 'pending' | 'accepted'; attempt: string; stale?: boolean; nearExpiry?: boolean }
   const claims = new Map<string, Claim>();
   const statements: string[] = [];
   const pool = {
@@ -97,6 +97,7 @@ function fakeDb(candidates: Candidate[], opts: { onChainElsewhere?: boolean; own
           station_id: c.station, status: c.status, attempt: c.attempt,
           pending_expired: c.status === 'pending' && c.stale === true,
           accepted_expired: c.status === 'accepted' && c.stale === true,
+          accepted_near_expiry: c.status === 'accepted' && (c.stale === true || c.nearExpiry === true),
         }] : [] };
       }
       if (sql === SELECT_STATION_OTHER_CLAIM_SQL) {
@@ -137,7 +138,7 @@ function fakeDb(candidates: Candidate[], opts: { onChainElsewhere?: boolean; own
         const [hash, attempt] = params as string[];
         const c = claims.get(hash);
         if (!c || c.attempt !== attempt) return { rows: [] };
-        c.status = 'accepted'; c.stale = false;
+        c.status = 'accepted'; c.stale = false; c.nearExpiry = false;
         return { rows: [{ attempt }] };
       }
       if (sql === RELEASE_CLAIM_SQL) {
@@ -814,6 +815,36 @@ describe('releaseStaleStationClaim', () => {
     expect(result.status).toBe(422);
     // Not kept for another week: the claim is gone and the owner can change the device.
     expect(t.db.claims.has(hash)).toBe(false);
+  });
+
+  it('a retry on an accepted claim about to expire is sent only after the registrar confirms it and the claim is refreshed', async () => {
+    const hash = deviceHash(SALT, 'ambient', 'aabbccddee01');
+    // The registrar holds it: refreshed first, then sent.
+    const t = setup();
+    t.db.claims.set(hash, { station: STATION, status: 'accepted', attempt: 'c'.repeat(32), nearExpiry: true });
+    const order: string[] = [];
+    const reg = registrar((r: any) => {
+      order.push(`${r.method}:${t.db.claims.get(hash)?.nearExpiry ? 'near' : 'refreshed'}`);
+      return (r.method === 'GET'
+        ? { status: 200, retryAfter: null, body: { ok: true, data: { stationId: STATION, status: 'held' } } }
+        : { status: 409, retryAfter: null, body: { ok: false, error: { code: 'ALREADY_REQUESTED' } } }) as RegistrarResponse;
+    });
+    await requestAutoRegistration(deps(t.db.pool, reg.transport), t.w.address, STATION, IP);
+    expect(order).toEqual(['GET:near', 'POST:refreshed']);
+    expect(t.db.claims.get(hash)).toMatchObject({ status: 'accepted', attempt: 'c'.repeat(32), nearExpiry: false });
+    // The registrar holds nothing: nothing is sent, the claim is left to expire.
+    const u = setup();
+    u.db.claims.set(hash, { station: STATION, status: 'accepted', attempt: 'c'.repeat(32), nearExpiry: true });
+    const none = registrar({ status: 404, retryAfter: null, body: { ok: false, error: { code: 'NOT_REQUESTED' } } });
+    const result = await requestAutoRegistration(deps(u.db.pool, none.transport), u.w.address, STATION, IP);
+    expect((result.body as { error: { code: string } }).error.code).toBe('REQUEST_IN_PROGRESS');
+    expect(none.calls.map((c: any) => c.method)).toEqual(['GET']);
+    // Well before expiry: sent as before, without asking first.
+    const v = setup();
+    v.db.claims.set(hash, { station: STATION, status: 'accepted', attempt: 'c'.repeat(32) });
+    const plain = registrar(HELD);
+    await requestAutoRegistration(deps(v.db.pool, plain.transport), v.w.address, STATION, IP);
+    expect(plain.calls.map((c: any) => c.method)).toEqual(['POST']);
   });
 
   it('a retry on an expired accepted claim the registrar still holds refreshes it', async () => {

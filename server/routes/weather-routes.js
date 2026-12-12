@@ -334,12 +334,14 @@ router.post('/stations', weatherPostLimiter, authenticateWeatherRequest, async (
     // first release the station's device claim if it has expired and the
     // registrar holds nothing for it, so a device change can be checked again.
     // Done here, outside the transaction below, because it asks the registrar.
+    // The same id the registration will use (it trims it the same way).
+    const requestedStationId = typeof req.body?.stationId === 'string' ? req.body.stationId.trim() : '';
     if (
       !isAdminOverride &&
-      typeof req.body?.stationId === 'string' &&
+      requestedStationId &&
       process.env.WEBSITE_STATION_AUTO_REGISTRATION_ENABLED === 'true'
     ) {
-      await tryReleaseStaleClaim(pool, ownerAddress, req.body.stationId);
+      await tryReleaseStaleClaim(pool, ownerAddress, requestedStationId);
     }
     // Single connection + explicit transaction: the service takes a per-owner
     // pg_advisory_xact_lock over its count-then-insert section, which only

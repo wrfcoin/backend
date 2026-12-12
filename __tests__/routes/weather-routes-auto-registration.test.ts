@@ -166,6 +166,14 @@ describe('POST /stations: a stale device claim is checked before the registratio
     expect(mockOrder).toEqual(['release', 'BEGIN', 'register']);
   });
 
+  test('the station id is trimmed as the registration trims it', async () => {
+    await request(app()).post('/api/weather/stations').send({ name: 'fixture', stationId: `  ${ID}\t` }).expect(201);
+    expect((mockRelease.mock.calls[0] as unknown[]).slice(1)).toEqual([OWNER, ID]);
+    mockRelease.mockClear();
+    await request(app()).post('/api/weather/stations').send({ name: 'fixture', stationId: '   ' }).expect(201);
+    expect(mockRelease).not.toHaveBeenCalled();
+  });
+
   test('not asked for a new station, with the switch off, or when release fails (registration still decides)', async () => {
     await request(app()).post('/api/weather/stations').send({ name: 'fixture' }).expect(201);
     process.env[SWITCH] = 'false';
