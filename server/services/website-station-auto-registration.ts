@@ -60,6 +60,9 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { isIP } from 'node:net';
 import { isReservedMobileStationId } from '../../shared/mobile-station-messages.js';
 import {
+  CLAIMED_DEVICE_ELSEWHERE_SQL, deviceClaimHashes, deviceHash, legacyOnChainMacMatchSql, macHexSql, storedMacHex,
+} from '../utils/device-mac.js';
+import {
   ACTIVE_INGESTION_SQL,
   NEUTRAL_STATION_ID_RE,
   ownerAddressFromPubkey,
@@ -122,18 +125,25 @@ export function resolveAutoRegistrationConfig(
 }
 
 /**
- * A device id with case and separators removed: a MAC becomes 12 hex, a uuid 32
- * hex. Letters past `f` are kept, so a brand whose device id is not hex still has
- * one distinct id.
+ * The device id of a station: its stored MAC as 12 hex digits (the one
+ * canonicalizer the registration and the export use), or '' when the stored
+ * value is not a MAC. Two spellings of one device never give two ids.
  */
 export function canonicalDeviceId(value: unknown): string {
-  return typeof value === 'string' ? value.toLowerCase().replace(/[^0-9a-z]/g, '') : '';
+  return storedMacHex(value) ?? '';
 }
 
 /** Salted hash of one device. The raw device id never leaves the backend. */
-export function deviceHash(salt: string, provider: string, deviceId: string): string {
-  return createHmac('sha256', salt).update(`${provider}:${deviceId}`).digest('hex');
-}
+export { deviceHash };
+
+/**
+ * The station's stored MAC, read after its device is reserved. FOR UPDATE
+ * waits for a registration transaction that has the row locked (it locks the
+ * row in a statement of its own before it reads the claims), so this sees any
+ * device change that could have missed the new claim. $1 station.
+ */
+export const STATION_DEVICE_RECHECK_SQL = `SELECT w.metadata->>'mac' AS mac
+       FROM weather_stations w WHERE w.station_id = $1 FOR UPDATE OF w`;
 
 /**
  * One station the caller owns that is waiting with its proof stored, a neutral
@@ -250,16 +260,17 @@ const DEFINITIVE_503_CODES = new Set([
 const LIVE_STATUSES = new Set(['held', 'submitted', 'registered', 'needs_review']);
 
 /**
- * Another station (however it was registered, the manual batch included) with
- * the same provider and device that the chain sync has seen on chain. $1 this
- * station, $2 provider, $3 canonical device id.
+ * Another station (however it was registered, the manual batch included, and
+ * under any provider: one physical device is one station) with the same device
+ * that the chain sync has seen on chain. A malformed legacy value matches the
+ * device it matched before MACs were checked (see legacyOnChainMacMatchSql).
+ * $1 this station, $2 canonical device id.
  */
 export const DEVICE_ON_CHAIN_ELSEWHERE_SQL = `SELECT 1
        FROM weather_stations w
        JOIN website_station_chain_registrations r ON r.station_id = w.station_id
       WHERE w.station_id <> $1
-        AND lower(btrim(COALESCE(w.metadata->>'provider', 'ambient'))) = $2
-        AND regexp_replace(lower(COALESCE(w.metadata->>'mac', '')), '[^0-9a-z]', '', 'g') = $3
+        AND (${macHexSql("w.metadata->>'mac'")} = $2 OR ${legacyOnChainMacMatchSql('w.metadata', '$2')})
         AND r.status = 'on_chain'
       LIMIT 1`;
 
@@ -311,6 +322,7 @@ export const MESSAGES: Record<string, string> = {
   DAILY_PER_OWNER: 'Too many requests from this wallet today; try later',
   NOT_REQUESTED: 'No automatic registration was requested for this station',
   REQUEST_IN_PROGRESS: 'A registration request for this device is already in progress; try again in a few minutes',
+  DEVICE_CHANGED: 'This station\'s device changed while it was being checked; try again',
 };
 
 function fail(status: number, code: string, extra: Record<string, unknown> = {}): ServiceResult {
@@ -579,7 +591,7 @@ export async function requestAutoRegistration(
   }, hash);
 
   // 3. The device is new: never claimed by another station, not on chain elsewhere.
-  const elsewhere = await deps.pool.query(DEVICE_ON_CHAIN_ELSEWHERE_SQL, [stationId, row.provider, device]);
+  const elsewhere = await deps.pool.query(DEVICE_ON_CHAIN_ELSEWHERE_SQL, [stationId, device]);
   if ((elsewhere.rows ?? []).length > 0) return fail(409, 'DUPLICATE_DEVICE');
   const reservation = await reserveDevice(deps, hash, stationId, row.provider);
   if ('result' in reservation) return reservation.result;
@@ -588,6 +600,36 @@ export async function requestAutoRegistration(
     // Fenced and best effort: a release that fails leaves a pending claim, which expires.
     if (attempt) await deps.pool.query(RELEASE_CLAIM_SQL, [hash, attempt]).catch(() => undefined);
   };
+  // The device was read before the provider check. A device change that
+  // committed since then (or is committing now: the read waits for it) means
+  // the claim is on a device the station no longer has: give it back.
+  let current: unknown;
+  try {
+    current = (await deps.pool.query(STATION_DEVICE_RECHECK_SQL, [stationId])).rows?.[0]?.mac;
+  } catch (error) {
+    await release();
+    throw error;
+  }
+  if (canonicalDeviceId(current) !== device) {
+    await release();
+    return fail(409, 'DEVICE_CHANGED');
+  }
+  // The claim key includes the provider, so the same device under another
+  // provider is a different row. Checked after this claim is written: of two
+  // stations claiming one device under two providers at once, the later check
+  // always sees the earlier claim, so at most one goes on.
+  let otherClaim: unknown[];
+  try {
+    otherClaim = (await deps.pool.query(CLAIMED_DEVICE_ELSEWHERE_SQL,
+      [deviceClaimHashes(deps.config.deviceSalt, device, row.provider), stationId])).rows ?? [];
+  } catch (error) {
+    await release();
+    throw error;
+  }
+  if (otherClaim.length > 0) {
+    await release();
+    return fail(409, 'DUPLICATE_DEVICE');
+  }
   // true only when this attempt's claim is (now) accepted.
   const accept = async (): Promise<boolean> => {
     if (!attempt) return true;

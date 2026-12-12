@@ -62,6 +62,8 @@ describe('POST /stations and the registration switch', () => {
     expect(mockRegister).toHaveBeenCalledTimes(1);
     // No generator is handed over: ids are issued the way they were before.
     expect(mockRegister.mock.calls[0][4].neutralStationId).toBeUndefined();
+    // Automatic website registration off: a MAC is held exactly as before.
+    expect(mockRegister.mock.calls[0][4].websiteAutoRegistration).toBe(false);
   });
 
   test('switch on and the module cannot be loaded: refused, and no station is created with a name-based id', async () => {

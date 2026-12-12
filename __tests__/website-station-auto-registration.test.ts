@@ -18,6 +18,7 @@ import {
   DEVICE_ON_CHAIN_ELSEWHERE_SQL,
   OWNED_WEBSITE_STATION_SQL,
   SELECT_AUTO_CANDIDATE_SQL,
+  STATION_DEVICE_RECHECK_SQL,
   canonicalDeviceId,
   deviceHash,
   readAutoRegistrationStatus,
@@ -30,6 +31,7 @@ import {
 } from '../server/services/website-station-auto-registration';
 import type { ProviderCheck, ProviderChecker } from '../server/services/website-station-export';
 import { buildStationOwnershipMessage } from '../shared/mobile-station-messages';
+import { CLAIMED_DEVICE_ELSEWHERE_SQL, macHexSql } from '../server/utils/device-mac';
 
 const PKCS8_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
 function wallet(seed: number) {
@@ -153,6 +155,15 @@ function fakeDb(candidates: Candidate[], opts: { onChainElsewhere?: boolean; own
         c.status = 'accepted'; c.stale = false;
         return { rows: [{ device_hash: hash }] };
       }
+      if (sql === CLAIMED_DEVICE_ELSEWHERE_SQL) {
+        const [hashes, id] = params as [string[], string];
+        const hit = [...claims.entries()].find(([h, c]) => hashes.includes(h) && c.station !== id);
+        return { rows: hit ? [{ station_id: hit[1].station }] : [] };
+      }
+      if (sql === STATION_DEVICE_RECHECK_SQL) {
+        const c = candidates.find((x) => x.station_id === (params as string[])[0]);
+        return { rows: c ? [{ mac: c.mac }] : [] };
+      }
       if (sql === OWNED_WEBSITE_STATION_SQL) {
         const [id] = params as [string];
         return { rows: (opts.owned ?? []).includes(id) ? [{ station_id: id }] : [] };
@@ -224,6 +235,38 @@ describe('switches and configuration', () => {
 });
 
 describe('requestAutoRegistration', () => {
+  it('refuses a device another station has claimed under another provider, and gives its own claim back', async () => {
+    const w = wallet(1);
+    const db = fakeDb([candidate(w)]);
+    // The same device, claimed for another station through Ecowitt.
+    db.claims.set(deviceHash(SALT, 'ecowitt', 'aabbccddee01'), { station: OTHER_STATION, status: 'accepted', attempt: 'b'.repeat(32) });
+    const reg = registrar(HELD);
+    const result = await requestAutoRegistration(deps(db.pool, reg.transport), w.address, STATION, IP);
+    expect(result.status).toBe(409);
+    expect((result.body as { error: { code: string } }).error.code).toBe('DUPLICATE_DEVICE');
+    expect(reg.calls).toHaveLength(0);
+    expect([...db.claims.values()].map((c) => c.station)).toEqual([OTHER_STATION]);
+  });
+
+  it('gives the claim back when the station changed its device while the brand was being asked', async () => {
+    const w = wallet(1);
+    const c = candidate(w);
+    const db = fakeDb([c]);
+    const reg = registrar(HELD);
+    // A device change commits during the provider check (A -> B).
+    const d = deps(db.pool, reg.transport, async () => { c.mac = 'AA:BB:CC:DD:EE:02'; return { kind: 'fresh', ageMinutes: 5 }; });
+    const result = await requestAutoRegistration(d, w.address, STATION, IP);
+    expect(result.status).toBe(409);
+    expect((result.body as { error: { code: string } }).error.code).toBe('DEVICE_CHANGED');
+    expect(db.claims.size).toBe(0);
+    expect(reg.calls).toHaveLength(0);
+    // The recheck runs after the device is reserved.
+    const insert = db.statements.indexOf(INSERT_CLAIM_SQL);
+    expect(insert).toBeGreaterThanOrEqual(0);
+    expect(db.statements.indexOf(STATION_DEVICE_RECHECK_SQL)).toBeGreaterThan(insert);
+    expect(STATION_DEVICE_RECHECK_SQL).toMatch(/FOR UPDATE OF w\s*$/);
+  });
+
   it('checks the brand, claims the device and hands the registrar the grid row with an HMAC', async () => {
     const w = wallet(1);
     const db = fakeDb([candidate(w)]);
@@ -289,6 +332,8 @@ describe('requestAutoRegistration', () => {
     for (const [extra, code] of [
       [{ provider: 'ecowitt' }, 'PROVIDER_NOT_SUPPORTED'],
       [{ mac: null }, 'CREDENTIALS_INCOMPLETE'],
+      // A stored value that is not a MAC is no device: never sent.
+      [{ mac: 'aa:bb:cc:dd:ee:01g' }, 'CREDENTIALS_INCOMPLETE'],
       [{ encrypted_app_key: null }, 'CREDENTIALS_INCOMPLETE'],
     ] as Array<[Partial<Candidate>, string]>) {
       const db = fakeDb([candidate(w, STATION, extra)]);
@@ -689,9 +734,27 @@ describe('readAutoRegistrationStatus', () => {
 });
 
 describe('helpers', () => {
+  it('the on-chain device check compares the validated MAC key, as the registration does', () => {
+    expect(DEVICE_ON_CHAIN_ELSEWHERE_SQL).toContain(`${macHexSql("w.metadata->>'mac'")} = $2`);
+    // Any provider: one physical device is one station.
+    expect(DEVICE_ON_CHAIN_ELSEWHERE_SQL).not.toContain("metadata->>'provider'");
+    expect(DEVICE_ON_CHAIN_ELSEWHERE_SQL).not.toContain('0-9a-z');
+  });
+
   it('canonical device ids and hashes', () => {
+    expect(canonicalDeviceId('AA:BB-cc-dd:ee01')).toBe('aabbccddee01');
+    // Stored before MACs were checked: '.' and spaces read as separators, as the roster reads them.
     expect(canonicalDeviceId('AA:BB-cc.dd ee01')).toBe('aabbccddee01');
+    expect(canonicalDeviceId(' aabbccddee01 ')).toBe('aabbccddee01');
     expect(canonicalDeviceId(null)).toBe('');
+    // Only 12 hex digits once ':' and '-' are removed is a device id.
+    for (const notMac of ['aa:bb:cc:dd:ee:ffg', 'aa:bb:cc:dd:ee:fg', 'aa:bb:cc:dd:ee', 'aabbccddeeff00', 'zz:bb:cc:dd:ee:ff']) {
+      expect(canonicalDeviceId(notMac)).toBe('');
+    }
+    // One device, one hash: a suffix never makes a second device of it.
+    const one = deviceHash(SALT, 'ambient', canonicalDeviceId('aa:bb:cc:dd:ee:ff'));
+    expect(deviceHash(SALT, 'ambient', canonicalDeviceId('AA-BB-CC-DD-EE-FF'))).toBe(one);
+    expect(canonicalDeviceId('aa:bb:cc:dd:ee:ffg')).not.toBe(canonicalDeviceId('aa:bb:cc:dd:ee:ff'));
     expect(deviceHash(SALT, 'ambient', 'aabbccddee01')).toMatch(/^[0-9a-f]{64}$/);
     expect(deviceHash(SALT, 'ambient', 'aabbccddee01')).not.toBe(deviceHash(SALT, 'ecowitt', 'aabbccddee01'));
     expect(deviceHash(SALT, 'ambient', 'aabbccddee01')).not.toBe(deviceHash('other-salt-0123456', 'ambient', 'aabbccddee01'));

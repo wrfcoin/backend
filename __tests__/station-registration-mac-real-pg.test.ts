@@ -7,7 +7,11 @@
  * Uses `pg` (the production driver) so jsonb parameters encode as they do live.
  */
 import pg from 'pg';
-import { registerStation, type FetchLike, type QueryablePool } from '../server/services/station-registration-service.js';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { STATION_DEVICE_STATE_SQL, registerStation, type FetchLike, type QueryablePool } from '../server/services/station-registration-service.js';
+import { STATION_DEVICE_RECHECK_SQL, canonicalDeviceId } from '../server/services/website-station-auto-registration.js';
+import { deviceHash } from '../server/utils/device-mac.js';
 
 const PG_URL = process.env.BACKFILL_TEST_PG_URL;
 if (process.env.BACKFILL_REQUIRE_PG === '1' && !PG_URL) {
@@ -74,6 +78,13 @@ describePg('one MAC = one active station on real PostgreSQL (#1261 P2-1)', () =>
       UNIQUE (station_id, provider))`);
   });
 
+  // The website claim tables, as automatic website registration uses them.
+  beforeAll(async () => {
+    const migration = readFileSync(join(__dirname, '..', 'drizzle', 'migrations', '0048_website_station_device_claims.sql'), 'utf8');
+    await sql.query(migration);
+    await sql.query(`CREATE TABLE IF NOT EXISTS website_station_chain_registrations (station_id text PRIMARY KEY, status text NOT NULL)`);
+  });
+
   afterAll(async () => {
     await sql?.end();
     await admin?.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
@@ -82,6 +93,7 @@ describePg('one MAC = one active station on real PostgreSQL (#1261 P2-1)', () =>
 
   beforeEach(async () => {
     await sql.query('TRUNCATE weather_stations CASCADE');
+    await sql.query('TRUNCATE website_station_device_claims, website_station_chain_registrations').catch(() => undefined);
   });
 
   it('same owner: s1 then s2 with one MAC -> 409 MAC_TAKEN; re-binding s1 stays 201', async () => {
@@ -156,5 +168,134 @@ describePg('one MAC = one active station on real PostgreSQL (#1261 P2-1)', () =>
       register('sp-2', 'owner-b', { mac: 'aa-bb-cc-dd-ee-ff' }, 150),
     ]);
     expect(results.map(r => r.status).sort()).toEqual([201, 409]);
+  });
+
+  // Website claims on: the claim-aware hold compares validated keys on real PostgreSQL.
+  const SALT = 'salt-0123456789abcdef';
+  const WEB = { websiteAutoRegistration: true, websiteDeviceHashSalt: SALT };
+  async function registerWeb(stationId: string, owner: string, overrides: Record<string, unknown>,
+    devices: string[], hook?: (text: string) => Promise<void>) {
+    const conn = await sql.connect();
+    const pool: QueryablePool = {
+      query: async (text: string, params: unknown[] = []) => {
+        const rows = (await conn.query(text, params as any[])).rows;
+        if (hook) await hook(text);
+        return { rows };
+      },
+    } as QueryablePool;
+    const fetchDevices: FetchLike = async () => ({ ok: true, status: 200, json: async () => devices.map(macAddress => ({ macAddress })) }) as any;
+    try {
+      await conn.query('BEGIN');
+      const result = await registerStation({ ...input, stationId, ...overrides }, owner,
+        { pool, fetchFn: fetchDevices, encryptionKey: 'a'.repeat(64) }, () => stationId, WEB);
+      await conn.query(result.status < 400 ? 'COMMIT' : 'ROLLBACK');
+      return result;
+    } catch (error) {
+      await conn.query('ROLLBACK');
+      throw error;
+    } finally {
+      conn.release();
+    }
+  }
+  const station = (id: string, owner: string, mac: string) => sql.query(
+    `INSERT INTO weather_stations (station_id, owner_address, location, is_active, metadata, latitude, longitude, name)
+     VALUES ($1, $2, 'x', true, $3::jsonb, 1, 2, $1)`, [id, owner, JSON.stringify({ mac, provider: 'ambient' })]);
+  const claim = (id: string, mac: string) => sql.query(
+    `INSERT INTO website_station_device_claims (device_hash, station_id, provider, status, attempt) VALUES ($1, $2, 'ambient', 'accepted', $3)`,
+    [deviceHash(SALT, 'ambient', canonicalDeviceId(mac)), id, 'a'.repeat(32)]);
+
+  it('with website claims, a claimed row whose stored value is not a MAC holds nothing; a legacy spelling still holds', async () => {
+    await station('pws-00000000000000b1', 'owner-b', 'aa:bb:cc:dd:ee:ffg');
+    await sql.query(`INSERT INTO website_station_device_claims (device_hash, station_id, provider, status, attempt) VALUES ($1, 'pws-00000000000000b1', 'ambient', 'accepted', $2)`,
+      ['b'.repeat(64), 'a'.repeat(32)]);
+    expect((await registerWeb('pws-00000000000000a1', 'owner-a', {}, [MAC])).status).toBe(201);
+    await sql.query('TRUNCATE weather_stations CASCADE');
+    await sql.query('TRUNCATE website_station_device_claims');
+    await station('pws-00000000000000b2', 'owner-b', 'AA BB CC DD EE FF');
+    await claim('pws-00000000000000b2', 'AA BB CC DD EE FF');
+    const held = await registerWeb('pws-00000000000000a2', 'owner-a', {}, [MAC]);
+    expect(held.status).toBe(409);
+    expect(held.body.error).toBe('MAC_TAKEN');
+  });
+
+  it('race: a device change holding the station row makes a claim made meanwhile see the new device', async () => {
+    const S = 'pws-00000000000000c1';
+    const A = 'aa:bb:cc:dd:ee:01';
+    const B = 'aa:bb:cc:dd:ee:02';
+    await station(S, 'owner-a', A);
+    let recheck: Promise<unknown> | null = null;
+    let settled = false;
+    let settledBeforeCommit: boolean | null = null;
+    // Right after the registration has read the (empty) claims, automatic
+    // registration reserves device A and re-reads the station.
+    const hook = async (text: string) => {
+      if (text !== STATION_DEVICE_STATE_SQL || recheck) return;
+      await claim(S, A);
+      recheck = sql.query(STATION_DEVICE_RECHECK_SQL, [S]).then(r => r.rows[0]?.mac);
+      recheck.then(() => { settled = true; }, () => { settled = true; });
+      await new Promise(resolve => setTimeout(resolve, 300));
+      settledBeforeCommit = settled;
+    };
+    const changed = await registerWeb(S, 'owner-a', { mac: B }, [A, B], hook);
+    expect(changed.status).toBe(201);
+    // The re-read waited for the registration's commit, then saw B, not A.
+    expect(settledBeforeCommit).toBe(false);
+    expect(canonicalDeviceId(await recheck)).toBe(canonicalDeviceId(B));
+  });
+
+  it('race: a claim committed while the registration waits for the station row is seen, and the device change is refused', async () => {
+    const S = 'pws-00000000000000d1';
+    const A = 'aa:bb:cc:dd:ee:01';
+    const B = 'aa:bb:cc:dd:ee:02';
+    await station(S, 'owner-a', A);
+    // Automatic registration's re-read holds the row (its FOR UPDATE).
+    const holder = await sql.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT 1 FROM weather_stations WHERE station_id = $1 FOR UPDATE', [S]);
+      // The registration starts and waits for the row.
+      const changing = registerWeb(S, 'owner-a', { mac: B }, [A, B]);
+      await new Promise(resolve => setTimeout(resolve, 300));
+      // Meanwhile the claim on A is committed, then the row is let go.
+      await claim(S, A);
+      await holder.query('COMMIT');
+      const result = await changing;
+      expect(result.status).toBe(409);
+      expect(result.body.error).toBe('DEVICE_CHANGE_REFUSED');
+    } finally {
+      holder.release();
+    }
+    const stored = (await sql.query(`SELECT metadata->>'mac' AS mac FROM weather_stations WHERE station_id = $1`, [S])).rows[0].mac;
+    expect(stored).toBe(A);
+  });
+
+  it('a device claimed by a station whose stored MAC was set aside is held against other stations', async () => {
+    await sql.query(
+      `INSERT INTO weather_stations (station_id, owner_address, location, is_active, metadata, latitude, longitude, name)
+       VALUES ('pws-00000000000000e1', 'owner-b', 'x', true, $1::jsonb, 1, 2, 'e1')`,
+      [JSON.stringify({ mac_invalid: 'aa:bb:cc:dd:ee:ffg', provider: 'ambient' })]);
+    await claim('pws-00000000000000e1', MAC);
+    const taken = await registerWeb('pws-00000000000000e2', 'owner-a', {}, [MAC]);
+    expect(taken.status).toBe(409);
+    expect(taken.body.error).toBe('MAC_TAKEN');
+    // The claimed station re-enters its device.
+    expect((await registerWeb('pws-00000000000000e1', 'owner-b', {}, [MAC])).status).toBe(201);
+  });
+
+  it.each([
+    ['still in mac', { mac: 'aa:bb:cc:dd:ee:ffg' }],
+    ['moved to mac_invalid', { mac_invalid: 'aa:bb:cc:dd:ee:ffg' }],
+  ])('a legacy on-chain station whose stored value is malformed (%s) keeps holding the device it matched', async (_label, meta) => {
+    await sql.query(
+      `INSERT INTO weather_stations (station_id, owner_address, location, is_active, metadata, latitude, longitude, name)
+       VALUES ('pws-00000000000000f1', 'owner-b', 'x', true, $1::jsonb, 1, 2, 'f1')`,
+      [JSON.stringify({ ...meta, provider: 'ambient' })]);
+    await sql.query(`INSERT INTO website_station_chain_registrations (station_id, status) VALUES ('pws-00000000000000f1', 'on_chain')`);
+    const taken = await registerWeb('pws-00000000000000f2', 'owner-a', {}, [MAC]);
+    expect(taken.status).toBe(409);
+    expect(taken.body.error).toBe('MAC_TAKEN');
+    // Not on chain: a malformed value holds nothing.
+    await sql.query(`UPDATE website_station_chain_registrations SET status = 'db_only' WHERE station_id = 'pws-00000000000000f1'`);
+    expect((await registerWeb('pws-00000000000000f3', 'owner-a', {}, [MAC])).status).toBe(201);
   });
 });
