@@ -348,6 +348,16 @@ export function createStationDetailRouter(deps: {
   uptimeEnabled?: () => boolean;
 } = {}): express.Router {
   const router = express.Router();
+  // Epic 21 uptime switch. Checked by a plain middleware registered first, so a switched-off /uptime
+  // answers 404 before the station-id lookup below touches the database (that lookup runs as a
+  // router.param callback, ahead of any route handler).
+  const uptimeEnabled = deps.uptimeEnabled ?? stationUptimeEnabled;
+  router.use((req, res, next) => {
+    if (req.method === 'GET' && /^\/stations\/[^/]+\/uptime\/?$/.test(req.path) && !uptimeEnabled()) {
+      return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'not found' } });
+    }
+    return next();
+  });
   const db = deps.db ?? defaultDb();
   const fetchCore4Json = deps.fetchCore4Json ?? defaultFetchCore4Json;
   const readerToken = deps.readerToken ?? (() => process.env.WRFCOIN_READER_TOKEN?.trim() || undefined);
@@ -914,7 +924,6 @@ export function createStationDetailRouter(deps: {
   // Epic 21: out of the hours the compare-history sampler looked at this station, how many had a chain
   // reading, over 7 and 30 days. Public, by alias, no query string. Counts only: no timestamp, no location,
   // no reading. Off (404, no database read beyond the alias lookup) unless STATION_UPTIME_ENABLED=true.
-  const uptimeEnabled = deps.uptimeEnabled ?? stationUptimeEnabled;
   router.get('/stations/:stationId/uptime', failSafe(async (req, res) => {
     const notFoundBody = { error: { code: 'NOT_FOUND', message: 'not found' } };
     if (!uptimeEnabled()) return res.status(404).json(notFoundBody);

@@ -211,6 +211,20 @@ describe('GET /api/stations/:alias/uptime', () => {
     }
   });
 
+  it('switched off, answers 404 before the station lookup, even when the database is down', async () => {
+    const execute = jest.fn(async () => { throw new Error('connect ECONNREFUSED'); });
+    const a = express();
+    a.use('/api', createStationDetailRouter({ db: { execute }, now: () => NOW_S * 1000, uptimeEnabled: () => false, isAuthenticated: () => false, readerToken: () => undefined } as any));
+    const res = await request(a).get(`/api/stations/${alias}/uptime`);
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: { code: 'NOT_FOUND', message: 'not found' } });
+    expect(execute).not.toHaveBeenCalled();
+    // Switched on, the same database failure is the fixed 503 from the lookup, as for the other reads.
+    const on = express();
+    on.use('/api', createStationDetailRouter({ db: { execute }, now: () => NOW_S * 1000, uptimeEnabled: () => true, isAuthenticated: () => false, readerToken: () => undefined } as any));
+    expect((await request(on).get(`/api/stations/${alias}/uptime`)).status).toBe(503);
+  });
+
   it('answers the fixed 503 when the table is missing', async () => {
     const res = await request(app(true, null).a).get(`/api/stations/${alias}/uptime`);
     expect(res.status).toBe(503);
