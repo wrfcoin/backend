@@ -218,6 +218,12 @@ describe('GET /api/stations/:alias/uptime', () => {
     const res = await request(a).get(`/api/stations/${alias}/uptime`);
     expect(res.status).toBe(404);
     expect(res.body).toEqual({ error: { code: 'NOT_FOUND', message: 'not found' } });
+    // Every variant Express routes to /uptime: letter case, trailing slash, HEAD.
+    for (const path of [`/api/stations/${alias}/UPTIME`, `/api/stations/${alias}/Uptime/`, `/api/stations/${alias}/uptime/`]) {
+      expect((await request(a).get(path)).status).toBe(404);
+    }
+    expect((await request(a).head(`/api/stations/${alias}/uptime`)).status).toBe(404);
+    expect((await request(a).head(`/api/stations/${alias}/UPTIME`)).status).toBe(404);
     expect(execute).not.toHaveBeenCalled();
     // Switched on, the same database failure is the fixed 503 from the lookup, as for the other reads.
     const on = express();

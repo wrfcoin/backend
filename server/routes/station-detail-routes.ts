@@ -348,16 +348,11 @@ export function createStationDetailRouter(deps: {
   uptimeEnabled?: () => boolean;
 } = {}): express.Router {
   const router = express.Router();
-  // Epic 21 uptime switch. Checked by a plain middleware registered first, so a switched-off /uptime
-  // answers 404 before the station-id lookup below touches the database (that lookup runs as a
-  // router.param callback, ahead of any route handler).
+  // Epic 21 uptime switch (see the /uptime route below).
   const uptimeEnabled = deps.uptimeEnabled ?? stationUptimeEnabled;
-  router.use((req, res, next) => {
-    if (req.method === 'GET' && /^\/stations\/[^/]+\/uptime\/?$/.test(req.path) && !uptimeEnabled()) {
-      return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'not found' } });
-    }
-    return next();
-  });
+  // Any request Express would route to /stations/:stationId/uptime: any letter case, a trailing slash, and
+  // HEAD (served by the GET route).
+  const UPTIME_PATH = /^\/stations\/[^/]+\/uptime\/?$/i;
   const db = deps.db ?? defaultDb();
   const fetchCore4Json = deps.fetchCore4Json ?? defaultFetchCore4Json;
   const readerToken = deps.readerToken ?? (() => process.env.WRFCOIN_READER_TOKEN?.trim() || undefined);
@@ -420,6 +415,11 @@ export function createStationDetailRouter(deps: {
   const notFound = (res: express.Response) =>
     res.status(404).json({ error: { code: 'STATION_NOT_FOUND', message: 'unknown station' } });
   router.param('stationId', async (req, res, next, raw: string) => {
+    // A switched-off /uptime answers 404 here, before the station lookup touches the database. This
+    // callback runs for every route variant that carries :stationId, whatever the method or letter case.
+    if (UPTIME_PATH.test(req.path) && !uptimeEnabled()) {
+      return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'not found' } });
+    }
     // Anonymous callers get fixed error text only (#1258 review P2): an
     // upstream message may name the internal station id.
     res.locals.anonymous = !isAuthenticated(req);
