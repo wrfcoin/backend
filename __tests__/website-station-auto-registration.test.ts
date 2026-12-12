@@ -733,7 +733,7 @@ describe('requestAutoRegistration', () => {
 describe('releaseStaleStationClaim', () => {
   const statusAnswer = (status: number, state?: string): RegistrarResponse => ({
     status, retryAfter: null,
-    body: state ? { ok: true, data: { stationId: STATION, status: state } } : { ok: false, error: { code: 'NOT_FOUND' } },
+    body: state ? { ok: true, data: { stationId: STATION, status: state } } : { ok: false, error: { code: status === 404 ? 'NOT_REQUESTED' : 'X' } },
   });
   const setup = (claim?: { status: 'pending' | 'accepted'; stale?: boolean }, answer: RegistrarResponse = statusAnswer(404)) => {
     const w = wallet(1);
@@ -765,6 +765,36 @@ describe('releaseStaleStationClaim', () => {
     expect(await releaseStaleStationClaim(down.d, down.w.address, STATION)).toBe('unavailable');
     expect(down.db.claims.size).toBe(1);
     expect(await releaseStaleStationClaim(setup().d, wallet(1).address, STATION)).toBe('none');
+  });
+
+  it('a 404 that is not the registrar\'s own "no request" answer is unknown: the claim is kept', async () => {
+    for (const body of [null, {}, { ok: false, error: { code: 'NOT_FOUND' } }, '<html>404</html>']) {
+      const t = setup({ status: 'accepted', stale: true }, { status: 404, retryAfter: null, body } as RegistrarResponse);
+      expect(await releaseStaleStationClaim(t.d, t.w.address, STATION)).toBe('unavailable');
+      expect(t.db.claims.size).toBe(1);
+    }
+  });
+
+  it('a retry of the station\'s accepted request while recovery is asking the registrar keeps the claim', async () => {
+    const t = setup();
+    // The station's accepted claim on its own device, past its TTL.
+    t.db.claims.set(deviceHash(SALT, 'ambient', 'aabbccddee01'), { station: STATION, status: 'accepted', attempt: 'c'.repeat(32), stale: true });
+    let retry: Promise<unknown> | null = null;
+    const transport = async (req: any) => {
+      if (req.method === 'GET') {
+        // While recovery waits for the registrar's answer, the owner retries
+        // automatic registration for the same device; the registrar takes it.
+        retry = requestAutoRegistration(deps(t.db.pool, async () => HELD), t.w.address, STATION, IP);
+        await retry;
+        return { status: 404, retryAfter: null, body: { ok: false, error: { code: 'NOT_REQUESTED' } } } as RegistrarResponse;
+      }
+      return HELD;
+    };
+    const outcome = await releaseStaleStationClaim(deps(t.db.pool, transport), t.w.address, STATION);
+    expect(((await retry) as { status: number }).status).toBe(202);
+    expect(outcome).toBe('current');
+    expect(t.db.claims.size).toBe(1);
+    expect([...t.db.claims.values()][0]).toMatchObject({ station: STATION, status: 'accepted', stale: false });
   });
 
   it('only for the station\'s owner', async () => {

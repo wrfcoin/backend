@@ -313,7 +313,7 @@ describePg('one MAC = one active station on real PostgreSQL (#1261 P2-1)', () =>
       status: answer.status, retryAfter: null,
       body: answer.state
         ? { ok: true, data: { stationId: req.url.pathname.split('/').pop(), status: answer.state } }
-        : { ok: false },
+        : { ok: false, error: { code: answer.status === 404 ? 'NOT_REQUESTED' : 'X' } },
     }),
   });
   async function expiredClaim(id: string, mac: string, status: 'pending' | 'accepted', age: string) {

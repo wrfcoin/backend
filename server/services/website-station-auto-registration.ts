@@ -447,7 +447,13 @@ async function registrarHolds(
   } catch {
     return null;
   }
-  if (response.status === 404) return false;
+  // Only the registrar's own "no request for this station" answer means it holds
+  // nothing; any other 404 (an empty body, a proxy's or another route's) is not
+  // an answer and is treated as unknown.
+  if (response.status === 404) {
+    const code = (response.body as { error?: { code?: unknown } } | null)?.error?.code;
+    return code === 'NOT_REQUESTED' ? false : null;
+  }
   if (response.status !== 200) return null;
   const data = statusOf((response.body as { data?: unknown } | null)?.data, stationId);
   if (!data) return null;
@@ -509,7 +515,15 @@ async function reserveDeviceOnce(
       continue; // Another attempt inserted first: read what it holds.
     }
     const mine = current.station_id === stationId;
-    if (mine && current.status === 'accepted') return { attempt: null };
+    if (mine && current.status === 'accepted') {
+      // A retry of this station's accepted request refreshes the claim before
+      // anything is sent, fenced on the attempt read: a stale-claim recovery
+      // that already asked the registrar then finds it no longer expired and
+      // keeps it. If the recovery removed it first, read again (a new claim).
+      const refreshed = await deps.pool.query(ACCEPT_CLAIM_SQL, [hash, current.attempt]);
+      if ((refreshed.rows ?? []).length === 1) return { attempt: null };
+      continue;
+    }
     if (current.pending_expired !== true && current.accepted_expired !== true) {
       return { result: fail(409, mine ? 'REQUEST_IN_PROGRESS' : 'DUPLICATE_DEVICE') };
     }

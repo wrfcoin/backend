@@ -20,7 +20,10 @@ jest.mock('../../server/middleware/auth-middleware.js', () => ({
   },
 }));
 
-const mockClient = { query: jest.fn(async () => ({ rows: [] })), release: jest.fn() };
+const mockClient = {
+  query: jest.fn(async (sql: string) => { if (sql === 'BEGIN') mockOrder.push('BEGIN'); return { rows: [] }; }),
+  release: jest.fn(),
+};
 jest.mock('../../server/db.js', () => ({ pool: { query: jest.fn(), connect: async () => mockClient } }));
 const mockOrder: string[] = [];
 const mockRegister = jest.fn(async () => { mockOrder.push('register'); return { status: 201, body: { stationId: 'pws-0123456789abcdef' } }; });
@@ -159,9 +162,8 @@ describe('POST /stations: a stale device claim is checked before the registratio
     await request(app()).post('/api/weather/stations').send({ name: 'fixture', stationId: ID }).expect(201);
     expect(mockRelease).toHaveBeenCalledTimes(1);
     expect((mockRelease.mock.calls[0] as unknown[]).slice(1)).toEqual([OWNER, ID]);
-    expect(mockOrder).toEqual(['release', 'register']);
-    // The transaction began after the release.
-    expect(mockClient.query).toHaveBeenCalledWith('BEGIN');
+    // The release (a network call) comes before the transaction begins.
+    expect(mockOrder).toEqual(['release', 'BEGIN', 'register']);
   });
 
   test('not asked for a new station, with the switch off, or when release fails (registration still decides)', async () => {

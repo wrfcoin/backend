@@ -283,6 +283,15 @@ describe('Ambient MAC account binding and cross-wallet admission (#1261)',()=>{
     const restored=await db.register({stationId:'pws-00000000000000aa',mac:'AA-BB-CC-DD-EE-FF'},'owner-a',[MAC],false,opts);
     expect(restored.status).toBe(201);expect(db.rows[0].metadata.mac).toBe('aa:bb:cc:dd:ee:ff');
   });
+  it('an old set-aside value authorizes nothing once the on-chain station has a valid MAC',async()=>{
+    const opts={websiteAutoRegistration:true,websiteDeviceHashSalt:'salt-0123456789abcdef'};
+    // Normalized from malformed A, later registered with valid B, then on chain without a claim.
+    const db=database([{station_id:'pws-00000000000000aa',owner_address:'owner-a',is_active:true,onChain:true,
+      metadata:{mac:'11:22:33:44:55:66',mac_invalid:'aa:bb:cc:dd:ee:ffg',provider:'ambient'}}]);
+    const back=await db.register({stationId:'pws-00000000000000aa',mac:MAC},'owner-a',[MAC,'11:22:33:44:55:66'],false,opts);
+    expect(back.status).toBe(409);expect(back.body.error).toBe('DEVICE_CHANGE_REFUSED');
+    expect(db.rows[0].metadata.mac).toBe('11:22:33:44:55:66');
+  });
   it('keeps a MAC stored before MACs were checked, in the one form, on a metadata-only update',async()=>{
     const db=database([{station_id:'1',owner_address:'owner-a',is_active:true,metadata:{mac:'AA BB CC DD EE FF',provider:'ambient'}}]);
     const result=await db.register({stationId:'1',mac:undefined,ambientApiKey:'',ambientAppKey:''});

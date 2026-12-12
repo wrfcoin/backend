@@ -933,7 +933,10 @@ export async function registerStation(
           // An on-chain station without a claim whose stored value is a malformed
           // legacy one (in `mac`, or moved to `mac_invalid`) may re-enter the
           // device that value matched before MACs were checked: it already holds it.
-          const legacyDevice = claimHash === null && row.on_chain === true
+          // `mac_invalid` counts only while the station has no valid MAC: once a
+          // valid one is stored, an old set-aside value authorizes nothing.
+          const currentValid = storedMacHex(row.mac) !== null;
+          const legacyDevice = claimHash === null && row.on_chain === true && !currentValid
             && (legacyMacHex(row.mac) === macKey || legacyMacHex(row.mac_invalid) === macKey);
           if (!claimedDevice && !legacyDevice && (claimHash !== null || row.on_chain === true)) return {
             status: 409,
