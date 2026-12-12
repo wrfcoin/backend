@@ -24,6 +24,8 @@ import {
   SELECT_CLAIM_SQL,
   SELECT_STATION_OTHER_CLAIM_SQL,
   TAKE_OVER_CLAIM_SQL,
+  deviceHash,
+  releaseStaleStationClaim,
   requestAutoRegistration,
   type RegistrarResponse,
 } from '../server/services/website-station-auto-registration';
@@ -187,19 +189,39 @@ d('automatic website station registration against real Postgres', () => {
     expect(await expiry(q)).toMatchObject({ accepted_expired: false });
   });
 
-  it('an accepted claim counts as near expiry within the retry window of its TTL, and not before', async () => {
+  it('race: a stale-claim recovery waits for an automatic registration of the same station that is under way', async () => {
     const w = wallet();
-    const id = await station(w, 'AA:00:00:00:0B:01');
-    const hash = crypto.randomBytes(32).toString('hex');
+    const id = await station(w, 'AA:00:00:00:0C:01');
+    const hash = deviceHash('salt-0123456789abcdef', 'ambient', 'aa0000000c01');
     const a = att();
     await insert(hash, id, a);
     await pool.query(ACCEPT_CLAIM_SQL, [hash, a]);
-    await age(hash, '7 days - 20 minutes');
-    expect(await expiry(hash)).toMatchObject({ accepted_expired: false, accepted_near_expiry: false });
-    await age(hash, '7 days - 5 minutes');
-    expect(await expiry(hash)).toMatchObject({ accepted_expired: false, accepted_near_expiry: true });
-    await age(hash, '7 days 1 minute');
-    expect(await expiry(hash)).toMatchObject({ accepted_expired: true, accepted_near_expiry: true });
+    await age(hash, '8 days');
+    const notRequested = { status: 404, retryAfter: null, body: { ok: false, error: { code: 'NOT_REQUESTED' } } } as RegistrarResponse;
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    let posted = false;
+    // The retry: nothing held yet, so it takes the expired claim over, then its send is held open.
+    const retryTransport = async (req: any): Promise<RegistrarResponse> => {
+      if (req.method === 'GET') return notRequested;
+      posted = true;
+      await gate;
+      return { status: 202, retryAfter: null, body: { ok: true, data: { stationId: id, status: 'held', releaseAt: '2026-12-11T00:00:00.000Z' } } };
+    };
+    const retry = requestAutoRegistration({ ...deps(), transport: retryTransport }, w.address, id, IP);
+    for (let i = 0; i < 200 && !posted; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(posted).toBe(true);
+    // Recovery starts while the retry is waiting on the registrar.
+    let settled = false;
+    const recovery = releaseStaleStationClaim({ ...deps(), transport: async () => notRequested }, w.address, id)
+      .finally(() => { settled = true; });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(settled).toBe(false);
+    open();
+    expect((await retry).status).toBe(202);
+    // Only now does recovery run: the claim is the retry's fresh accepted one, so it is kept.
+    expect(await recovery).toBe('current');
+    expect(await expiry(hash)).toMatchObject({ station_id: id, status: 'accepted', accepted_expired: false });
   });
 
   it('a take-over read before its holder accepted or refreshed the claim changes nothing', async () => {

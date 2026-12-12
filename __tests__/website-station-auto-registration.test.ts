@@ -18,6 +18,9 @@ import {
   DEVICE_ON_CHAIN_ELSEWHERE_SQL,
   OWNED_WEBSITE_STATION_SQL,
   SELECT_AUTO_CANDIDATE_SQL,
+  STATION_CLAIM_LOCK_SQL,
+  STATION_CLAIM_TRY_LOCK_SQL,
+  STATION_CLAIM_UNLOCK_SQL,
   SELECT_STATION_CLAIM_SQL,
   releaseStaleStationClaim,
   STATION_DEVICE_RECHECK_SQL,
@@ -80,7 +83,7 @@ function candidate(w: ReturnType<typeof wallet>, stationId = STATION, extra: Par
 
 function fakeDb(candidates: Candidate[], opts: { onChainElsewhere?: boolean; owned?: string[]; ownedBy?: string } = {}) {
   // device hash -> claim. `stale` stands for "past its TTL" (the SQL owns the clock).
-  interface Claim { station: string; status: 'pending' | 'accepted'; attempt: string; stale?: boolean; nearExpiry?: boolean }
+  interface Claim { station: string; status: 'pending' | 'accepted'; attempt: string; stale?: boolean }
   const claims = new Map<string, Claim>();
   const statements: string[] = [];
   const pool = {
@@ -97,7 +100,6 @@ function fakeDb(candidates: Candidate[], opts: { onChainElsewhere?: boolean; own
           station_id: c.station, status: c.status, attempt: c.attempt,
           pending_expired: c.status === 'pending' && c.stale === true,
           accepted_expired: c.status === 'accepted' && c.stale === true,
-          accepted_near_expiry: c.status === 'accepted' && (c.stale === true || c.nearExpiry === true),
         }] : [] };
       }
       if (sql === SELECT_STATION_OTHER_CLAIM_SQL) {
@@ -138,7 +140,7 @@ function fakeDb(candidates: Candidate[], opts: { onChainElsewhere?: boolean; own
         const [hash, attempt] = params as string[];
         const c = claims.get(hash);
         if (!c || c.attempt !== attempt) return { rows: [] };
-        c.status = 'accepted'; c.stale = false; c.nearExpiry = false;
+        c.status = 'accepted'; c.stale = false;
         return { rows: [{ attempt }] };
       }
       if (sql === RELEASE_CLAIM_SQL) {
@@ -183,6 +185,17 @@ function fakeDb(candidates: Candidate[], opts: { onChainElsewhere?: boolean; own
       throw new Error(`unexpected SQL: ${sql.slice(0, 60)}`);
     },
   };
+  // The per-station claim lock runs on a dedicated connection; here it is recorded.
+  (pool as any).connect = async () => ({
+    query: async (sql: string, params: unknown[] = []) => {
+      if (sql === STATION_CLAIM_LOCK_SQL || sql === STATION_CLAIM_TRY_LOCK_SQL || sql === STATION_CLAIM_UNLOCK_SQL) {
+        statements.push(`${sql === STATION_CLAIM_UNLOCK_SQL ? 'UNLOCK' : 'LOCK'} ${String(params[0])}`);
+        return { rows: [{ locked: true }] };
+      }
+      return pool.query(sql, params);
+    },
+    release: () => { statements.push('RELEASE'); },
+  });
   return { pool, claims, statements };
 }
 
@@ -776,34 +789,6 @@ describe('releaseStaleStationClaim', () => {
     }
   });
 
-  it('a retry of the station\'s accepted request while recovery is asking the registrar keeps the claim', async () => {
-    const t = setup();
-    // The station's accepted claim on its own device, past its TTL.
-    t.db.claims.set(deviceHash(SALT, 'ambient', 'aabbccddee01'), { station: STATION, status: 'accepted', attempt: 'c'.repeat(32), stale: true });
-    let retry: Promise<unknown> | null = null;
-    const transport = async (req: any) => {
-      if (req.method === 'GET') {
-        // While recovery waits for the registrar's answer, the owner retries
-        // automatic registration for the same device; the registrar takes it.
-        // The retry asks the registrar too (nothing held yet), then sends.
-        const retryTransport = async (r: any) => (r.method === 'GET'
-          ? { status: 404, retryAfter: null, body: { ok: false, error: { code: 'NOT_REQUESTED' } } } as RegistrarResponse
-          : HELD);
-        retry = requestAutoRegistration(deps(t.db.pool, retryTransport), t.w.address, STATION, IP);
-        await retry;
-        return { status: 404, retryAfter: null, body: { ok: false, error: { code: 'NOT_REQUESTED' } } } as RegistrarResponse;
-      }
-      return HELD;
-    };
-    const outcome = await releaseStaleStationClaim(deps(t.db.pool, transport), t.w.address, STATION);
-    expect(((await retry) as { status: number }).status).toBe(202);
-    expect(outcome).toBe('current');
-    expect(t.db.claims.size).toBe(1);
-    expect([...t.db.claims.values()][0]).toMatchObject({ station: STATION, status: 'accepted', stale: false });
-    // Held under the retry's own attempt, not the old one recovery read.
-    expect([...t.db.claims.values()][0].attempt).not.toBe('c'.repeat(32));
-  });
-
   it('a retry on an expired accepted claim is not refreshed before the registrar answers: a refusal frees it', async () => {
     const t = setup();
     const hash = deviceHash(SALT, 'ambient', 'aabbccddee01');
@@ -817,36 +802,6 @@ describe('releaseStaleStationClaim', () => {
     expect(t.db.claims.has(hash)).toBe(false);
   });
 
-  it('a retry on an accepted claim about to expire is sent only after the registrar confirms it and the claim is refreshed', async () => {
-    const hash = deviceHash(SALT, 'ambient', 'aabbccddee01');
-    // The registrar holds it: refreshed first, then sent.
-    const t = setup();
-    t.db.claims.set(hash, { station: STATION, status: 'accepted', attempt: 'c'.repeat(32), nearExpiry: true });
-    const order: string[] = [];
-    const reg = registrar((r: any) => {
-      order.push(`${r.method}:${t.db.claims.get(hash)?.nearExpiry ? 'near' : 'refreshed'}`);
-      return (r.method === 'GET'
-        ? { status: 200, retryAfter: null, body: { ok: true, data: { stationId: STATION, status: 'held' } } }
-        : { status: 409, retryAfter: null, body: { ok: false, error: { code: 'ALREADY_REQUESTED' } } }) as RegistrarResponse;
-    });
-    await requestAutoRegistration(deps(t.db.pool, reg.transport), t.w.address, STATION, IP);
-    expect(order).toEqual(['GET:near', 'POST:refreshed']);
-    expect(t.db.claims.get(hash)).toMatchObject({ status: 'accepted', attempt: 'c'.repeat(32), nearExpiry: false });
-    // The registrar holds nothing: nothing is sent, the claim is left to expire.
-    const u = setup();
-    u.db.claims.set(hash, { station: STATION, status: 'accepted', attempt: 'c'.repeat(32), nearExpiry: true });
-    const none = registrar({ status: 404, retryAfter: null, body: { ok: false, error: { code: 'NOT_REQUESTED' } } });
-    const result = await requestAutoRegistration(deps(u.db.pool, none.transport), u.w.address, STATION, IP);
-    expect((result.body as { error: { code: string } }).error.code).toBe('REQUEST_IN_PROGRESS');
-    expect(none.calls.map((c: any) => c.method)).toEqual(['GET']);
-    // Well before expiry: sent as before, without asking first.
-    const v = setup();
-    v.db.claims.set(hash, { station: STATION, status: 'accepted', attempt: 'c'.repeat(32) });
-    const plain = registrar(HELD);
-    await requestAutoRegistration(deps(v.db.pool, plain.transport), v.w.address, STATION, IP);
-    expect(plain.calls.map((c: any) => c.method)).toEqual(['POST']);
-  });
-
   it('a retry on an expired accepted claim the registrar still holds refreshes it', async () => {
     const t = setup();
     const hash = deviceHash(SALT, 'ambient', 'aabbccddee01');
@@ -858,6 +813,34 @@ describe('releaseStaleStationClaim', () => {
     // Asked first; refreshed (still the same accepted claim) only because the registrar holds it.
     expect(reg.calls[0].method).toBe('GET');
     expect(t.db.claims.get(hash)).toMatchObject({ status: 'accepted', stale: false, attempt: 'c'.repeat(32) });
+  });
+
+  it('recovery and automatic registration hold the station\'s claim lock around all their claim work', async () => {
+    const key = `LOCK website-station-claim:${STATION}`;
+    const unkey = `UNLOCK website-station-claim:${STATION}`;
+    const t = setup({ status: 'accepted', stale: true });
+    await releaseStaleStationClaim(t.d, t.w.address, STATION);
+    const r = t.db.statements;
+    expect(r[0]).toBe(key);
+    expect(r.slice(-2)).toEqual([unkey, 'RELEASE']);
+    expect(r.indexOf(SELECT_STATION_CLAIM_SQL)).toBeGreaterThan(0);
+    expect(r.indexOf(DROP_EXPIRED_CLAIM_SQL)).toBeLessThan(r.indexOf(unkey));
+    const u = setup();
+    await requestAutoRegistration(deps(u.db.pool, registrar(HELD).transport), u.w.address, STATION, IP);
+    const q = u.db.statements;
+    expect(q[0]).toBe(key);
+    expect(q.slice(-2)).toEqual([unkey, 'RELEASE']);
+    expect(q.indexOf(INSERT_CLAIM_SQL)).toBeGreaterThan(0);
+    expect(q.lastIndexOf(ACCEPT_CLAIM_SQL)).toBeLessThan(q.indexOf(unkey));
+  });
+
+  it('without a dedicated connection for the lock, neither runs (fail closed)', async () => {
+    const t = setup({ status: 'accepted', stale: true });
+    delete (t.db.pool as any).connect;
+    await expect(releaseStaleStationClaim(t.d, t.w.address, STATION)).rejects.toThrow(/connect/);
+    await expect(requestAutoRegistration(t.d, t.w.address, STATION, IP)).rejects.toThrow(/connect/);
+    expect(t.db.claims.size).toBe(1);
+    expect(t.reg.calls).toHaveLength(0);
   });
 
   it('only for the station\'s owner', async () => {
