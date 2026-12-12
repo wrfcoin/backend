@@ -266,6 +266,19 @@ const TRAIL_BLOCKERS: Record<string, { at: 'eligible' | 'settled' | 'inWallet'; 
 };
 const TRAIL_ORDER = ['eligible', 'settled', 'inWallet'] as const;
 
+function count(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+// A pruned attestation summary also produces 0/0/false. Never describe that as a vote.
+function retainedVotes(status: Row | undefined) {
+  if (!status) return null;
+  const { approvals, rejections, oracle_quorum: quorum, has_quorum: reached } = status;
+  if (!count(approvals) || !count(rejections) || (!approvals && !rejections)
+    || !count(quorum) || !quorum || reached !== (approvals >= quorum)) return null;
+  return { approvals, rejections, quorum, reached };
+}
+
 export function rewardTrail(readingHeight: number | null, evidence: Row | null): RewardTrail {
   const accepted: TrailStep = readingHeight !== null
     ? { state: 'done', height: readingHeight }
@@ -855,12 +868,24 @@ export function createStationDetailRouter(deps: {
     });
   }));
 
-  // Reward trail (plan 2026-11-17-reward-trail, slice 1): where each of the station's newest chain readings
-  // is on its way to the owner's wallet, as plain stages (rewardTrail above). Its own leaf, apart from
-  // /earnings: the body carries the commit id (already public on /observations), heights, fixed states,
-  // fixed reason codes and (owner ruling 2026-11-19) each reading's own reward amount on its eligible and
-  // settled steps. No total, no lifetime, no rate, no address. Bare form only (no query): a fixed window of the newest TRAIL_READINGS commits, read
-  // through the same per-commit evidence cache as /earnings (zero extra reads when both are asked).
+  // The node scans historical records before filtering this page. Keep the read
+  // opt-in and share successes and failures across stations for 20 seconds.
+  const pendingEnabled = process.env.STATION_TIMELINE_PENDING_ENABLED === 'true';
+  let pendingPage: { until: number; rows: Promise<Row[] | null> } | undefined;
+  function recentPending(token: string) {
+    if (pendingPage && pendingPage.until > now()) return pendingPage.rows;
+    const rows = Promise.resolve().then(async (): Promise<Row[] | null> => {
+      const reply = await fetchCore4Json('/transactions/contributions/status', {
+        headers: { authorization: `Bearer ${token}` },
+        query: { status: 'committed_pending_reveal', limit: 100 }, timeoutMs: 2500,
+      });
+      const body = reply.payload?.data ?? reply.payload;
+      return reply.ok && Array.isArray(body?.items) ? body.items.slice(0, 100) : null;
+    }).catch(() => null);
+    pendingPage = { until: now() + 20_000, rows };
+    return rows;
+  }
+
   const TRAIL_READINGS = 10;
   router.get('/stations/:stationId/reward-trail', failSafe(async (_req, res) => {
     const token = readerToken();
@@ -873,18 +898,42 @@ export function createStationDetailRouter(deps: {
       });
     }
     if (tail.kind !== 'ok') return unavailable('core4 is unavailable, so no reading stages can be read');
-    const picked: Array<{ commitId: string; readingHeight: number | null }> = [];
+    const picked: Array<{ commitId: string; readingHeight: number | null; observedAt: number | null }> = [];
     for (const item of tail.items) {
       const commitId = hashOrNull(item.commit_id);
       if (!commitId || picked.some((p) => p.commitId === commitId)) continue;
       const h = nullableNumber(item.height);
-      picked.push({ commitId, readingHeight: h !== null && Number.isSafeInteger(h) && h >= 0 ? h : null });
+      const observedAt = count(item.observed_at) && item.observed_at > 0 ? item.observed_at : null;
+      picked.push({ commitId, observedAt, readingHeight: h !== null && Number.isSafeInteger(h) && h >= 0 ? h : null });
       if (picked.length >= TRAIL_READINGS) break;
     }
-    const evidence = await Promise.all(picked.map((p) => rewardEvidenceFor(p.commitId, token)));
-    const readings = picked.map((p, i) => ({ ...p, trail: rewardTrail(p.readingHeight, evidence[i]) }));
+    const [evidence, page] = await Promise.all([
+      Promise.all(picked.map((p) => rewardEvidenceFor(p.commitId, token))),
+      pendingEnabled ? recentPending(token) : null,
+    ]);
+    const station = stationIdOf(res);
+    const readings = picked.map(({ commitId, readingHeight, observedAt }, i) => {
+      const e = evidence[i];
+      const status = e?.contribution as Row | undefined;
+      const reward = e?.reward as Row | undefined;
+      const matches = e?.commit_id === commitId && (status?.commit_id == null || status.commit_id === commitId)
+        && (status?.station_id == null || status.station_id === station)
+        && (!reward || reward.station_id === station);
+      return {
+        commitId, readingHeight, trail: rewardTrail(readingHeight, matches ? e : null),
+        timeline: { observedAt, votes: matches ? retainedVotes(status) : null },
+      };
+    });
+    const open = page?.find(r => r?.station_id === station && r.contribution_type === 'contribution'
+      && r.status === 'committed_pending_reveal' && r.revealed_at === null
+      && hashOrNull(r.commit_id) && !tail.items.some(item => item.commit_id === r.commit_id)
+      && count(r.committed_at) && r.committed_at > 0 && count(r.reveal_expires_at)
+      && r.reveal_expires_at >= Math.max(r.committed_at, tail.chainHeight ?? 0));
     return send(res, {
       readings,
+      pending: open ? { committedAt: open.committed_at, expiresAt: open.reveal_expires_at } : null,
+      pendingEnabled,
+      pendingAvailable: page !== null,
       window: { readings: readings.length, complete: tail.complete, scope: 'recent-observations' },
       amountUnits: stationRewardTrailUnits(),
       source: 'core4',
