@@ -515,15 +515,12 @@ async function reserveDeviceOnce(
       continue; // Another attempt inserted first: read what it holds.
     }
     const mine = current.station_id === stationId;
-    if (mine && current.status === 'accepted') {
-      // A retry of this station's accepted request refreshes the claim before
-      // anything is sent, fenced on the attempt read: a stale-claim recovery
-      // that already asked the registrar then finds it no longer expired and
-      // keeps it. If the recovery removed it first, read again (a new claim).
-      const refreshed = await deps.pool.query(ACCEPT_CLAIM_SQL, [hash, current.attempt]);
-      if ((refreshed.rows ?? []).length === 1) return { attempt: null };
-      continue;
-    }
+    // This station's accepted claim, not expired: kept as it is. An EXPIRED one
+    // goes through the expiry path below like any other: refreshed only when
+    // the registrar confirms it still holds the request, otherwise taken over
+    // under a new attempt, so a definitive refusal releases it and a
+    // concurrent stale-claim recovery (fenced on the old attempt) leaves it.
+    if (mine && current.status === 'accepted' && current.accepted_expired !== true) return { attempt: null };
     if (current.pending_expired !== true && current.accepted_expired !== true) {
       return { result: fail(409, mine ? 'REQUEST_IN_PROGRESS' : 'DUPLICATE_DEVICE') };
     }

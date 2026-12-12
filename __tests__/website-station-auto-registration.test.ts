@@ -784,7 +784,11 @@ describe('releaseStaleStationClaim', () => {
       if (req.method === 'GET') {
         // While recovery waits for the registrar's answer, the owner retries
         // automatic registration for the same device; the registrar takes it.
-        retry = requestAutoRegistration(deps(t.db.pool, async () => HELD), t.w.address, STATION, IP);
+        // The retry asks the registrar too (nothing held yet), then sends.
+        const retryTransport = async (r: any) => (r.method === 'GET'
+          ? { status: 404, retryAfter: null, body: { ok: false, error: { code: 'NOT_REQUESTED' } } } as RegistrarResponse
+          : HELD);
+        retry = requestAutoRegistration(deps(t.db.pool, retryTransport), t.w.address, STATION, IP);
         await retry;
         return { status: 404, retryAfter: null, body: { ok: false, error: { code: 'NOT_REQUESTED' } } } as RegistrarResponse;
       }
@@ -795,6 +799,34 @@ describe('releaseStaleStationClaim', () => {
     expect(outcome).toBe('current');
     expect(t.db.claims.size).toBe(1);
     expect([...t.db.claims.values()][0]).toMatchObject({ station: STATION, status: 'accepted', stale: false });
+    // Held under the retry's own attempt, not the old one recovery read.
+    expect([...t.db.claims.values()][0].attempt).not.toBe('c'.repeat(32));
+  });
+
+  it('a retry on an expired accepted claim is not refreshed before the registrar answers: a refusal frees it', async () => {
+    const t = setup();
+    const hash = deviceHash(SALT, 'ambient', 'aabbccddee01');
+    t.db.claims.set(hash, { station: STATION, status: 'accepted', attempt: 'c'.repeat(32), stale: true });
+    const transport = async (r: any) => (r.method === 'GET'
+      ? { status: 404, retryAfter: null, body: { ok: false, error: { code: 'NOT_REQUESTED' } } }
+      : { status: 422, retryAfter: null, body: { ok: false, error: { code: 'REGISTRATION_REFUSED' } } }) as RegistrarResponse;
+    const result = await requestAutoRegistration(deps(t.db.pool, transport), t.w.address, STATION, IP);
+    expect(result.status).toBe(422);
+    // Not kept for another week: the claim is gone and the owner can change the device.
+    expect(t.db.claims.has(hash)).toBe(false);
+  });
+
+  it('a retry on an expired accepted claim the registrar still holds refreshes it', async () => {
+    const t = setup();
+    const hash = deviceHash(SALT, 'ambient', 'aabbccddee01');
+    t.db.claims.set(hash, { station: STATION, status: 'accepted', attempt: 'c'.repeat(32), stale: true });
+    const reg = registrar((r: any) => (r.method === 'GET'
+      ? { status: 200, retryAfter: null, body: { ok: true, data: { stationId: STATION, status: 'held' } } }
+      : { status: 409, retryAfter: null, body: { ok: false, error: { code: 'ALREADY_REQUESTED' } } }) as RegistrarResponse);
+    await requestAutoRegistration(deps(t.db.pool, reg.transport), t.w.address, STATION, IP);
+    // Asked first; refreshed (still the same accepted claim) only because the registrar holds it.
+    expect(reg.calls[0].method).toBe('GET');
+    expect(t.db.claims.get(hash)).toMatchObject({ status: 'accepted', stale: false, attempt: 'c'.repeat(32) });
   });
 
   it('only for the station\'s owner', async () => {
