@@ -4,7 +4,7 @@
  */
 import express from 'express';
 import request from 'supertest';
-import { describe, expect, it, jest } from '@jest/globals';
+import { afterAll, describe, expect, it, jest } from '@jest/globals';
 import { createStationDetailRouter } from '../../server/routes/station-detail-routes.js';
 import { newSamplerState, sampleStations } from '../../server/services/station-compare-history.js';
 import {
@@ -215,6 +215,57 @@ describe('GET /api/stations/:alias/uptime', () => {
     const res = await request(app(true, null).a).get(`/api/stations/${alias}/uptime`);
     expect(res.status).toBe(503);
     expect(JSON.stringify(res.body)).not.toMatch(/relation|station_hourly_presence/);
+  });
+});
+
+// The production switch itself, with no override: unset and anything but "true" is off for both the route and the sampler.
+describe('STATION_UPTIME_ENABLED (no overrides)', () => {
+  const saved = process.env.STATION_UPTIME_ENABLED;
+  const setEnv = (value: string | undefined) => {
+    if (value === undefined) delete process.env.STATION_UPTIME_ENABLED;
+    else process.env.STATION_UPTIME_ENABLED = value;
+  };
+  afterAll(() => setEnv(saved));
+
+  const startMs = Math.floor((NOW_S * 1000) / HOUR_MS) * HOUR_MS + 10 * 60_000;
+  async function samplerWrites(): Promise<boolean> {
+    const sql: string[] = [];
+    const query = jest.fn(async (text: string) => {
+      sql.push(text);
+      if (/FROM weather_stations/.test(text)) return { rows: [{ station_id: 'alpha', latitude: 0.05, longitude: 0.25 }] };
+      return { rows: [] };
+    });
+    const nowS = Math.floor(startMs / 1000);
+    const latest = jest.fn(async () => ({ kind: 'ok' as const, items: [{ observed_at: nowS - 300, values: { temperature_c: 10 } }], chainHeight: 100, fromHeight: 0, toHeight: 100, complete: true }));
+    const nws = { latest: jest.fn(async () => null) };
+    // No `uptime` field: the sampler reads the environment.
+    await sampleStations({ query, chainTail: { latest, lastSeenMs: async () => null } as any, nws, now: () => startMs, state: newSamplerState() });
+    return sql.some((q) => /station_hourly_presence/.test(q));
+  }
+  async function routeStatus(): Promise<number> {
+    const db = {
+      execute: jest.fn(async (sql: string) => {
+        if (/weather_stations/.test(sql)) return { rows: [{ station_id: 'alice-backyard-ws' }] };
+        if (sql === UPTIME_COUNTS_SQL) return { rows: [{ sampled_7: 1, seen_7: 1, sampled_30: 1, seen_30: 1 }] };
+        return { rows: [] };
+      }),
+    };
+    const a = express();
+    // No `uptimeEnabled` override: the route reads the environment.
+    a.use('/api', createStationDetailRouter({ db, now: () => NOW_S * 1000, isAuthenticated: () => false, readerToken: () => undefined } as any));
+    return (await request(a).get(`/api/stations/${stationAlias('alice-backyard-ws')}/uptime`)).status;
+  }
+
+  it.each([
+    ['unset', undefined, false],
+    ['"false"', 'false', false],
+    ['"TRUE" (not exactly true)', 'TRUE', false],
+    ['"1"', '1', false],
+    ['"true"', 'true', true],
+  ])('%s: route and sampler are %s', async (_label, value, on) => {
+    setEnv(value);
+    expect(await routeStatus()).toBe(on ? 200 : 404);
+    expect(await samplerWrites()).toBe(on);
   });
 });
 
