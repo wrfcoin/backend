@@ -107,3 +107,16 @@ export function legacyMacHexSql(expression: string): string {
 export function legacyOnChainMacMatchSql(metadata: string, param: string): string {
   return `(${legacyMacHexSql(`${metadata}->>'mac'`)} = ${param} OR ${legacyMacHexSql(`${metadata}->>'mac_invalid'`)} = ${param})`;
 }
+
+/** The shortest device hash salt (WEBSITE_STATION_DEVICE_HASH_SALT) any path accepts. */
+export const MIN_DEVICE_HASH_SALT_LENGTH = 16;
+
+/** One rule for the device hash salt, shared by registration and automatic registration. */
+export function validDeviceHashSalt(value: unknown): value is string {
+  return typeof value === 'string' && value.length >= MIN_DEVICE_HASH_SALT_LENGTH;
+}
+
+/** The JS twin of {@link legacyMacHexSql}: case and every non-hex character dropped ('' for a non-string). */
+export function legacyMacHex(value: unknown): string {
+  return typeof value === 'string' ? value.toLowerCase().replace(/[^0-9a-f]/g, '') : '';
+}

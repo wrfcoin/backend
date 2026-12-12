@@ -23,7 +23,7 @@ function database(rows: Array<Record<string, any>> = []) {
       }
       if(sql.includes('COUNT(*)')) return {rows:[{n:0}]};
       if(sql.includes('device_hash = ANY')) return {rows:rows.filter(row=>row.claimed===true && row.station_id!==params[1] && (params[0] as string[]).includes(row.claimHash??'f'.repeat(64))).map(row=>({station_id:row.station_id}))};
-      if(sql.includes('AS claim_device_hash')) return {rows:rows.filter(row=>row.station_id===params[0]).map(row=>({mac:row.metadata.mac,claim_device_hash:row.claimed===true?(row.claimHash??'f'.repeat(64)):null,claim_provider:row.claimed===true?(row.claimProvider??'ambient'):null,on_chain:row.onChain===true}))};
+      if(sql.includes('AS claim_device_hash')) return {rows:rows.filter(row=>row.station_id===params[0]).map(row=>({mac:row.metadata.mac,claim_device_hash:row.claimed===true?(row.claimHash??'f'.repeat(64)):null,claim_provider:row.claimed===true?(row.claimProvider??'ambient'):null,on_chain:row.onChain===true,mac_invalid:row.metadata.mac_invalid}))};
       if(sql.includes("metadata->>'mac'")) {
         // Emulates the query's canonical (separator/case-insensitive) MAC and case-insensitive provider match.
         const canon=(v:unknown)=>String(v).toLowerCase().replace(/[^0-9a-f]/g,'');
@@ -263,6 +263,34 @@ describe('Ambient MAC account binding and cross-wallet admission (#1261)',()=>{
     // The claimed station itself recovers it.
     const own=await db.register({stationId:'pws-00000000000000aa',mac:'AA:BB:CC:DD:EE:FF'},'owner-a',[MAC],false,opts);
     expect(own.status).toBe(201);expect(db.rows[0].metadata.mac).toBe('aa:bb:cc:dd:ee:ff');
+  });
+  it('a device hash salt shorter than automatic registration accepts is refused (fail closed)',async()=>{
+    for(const salt of ['','short','x'.repeat(15)]){
+      const db=database();
+      const result=await db.register({},'owner-a',[MAC],false,{websiteAutoRegistration:true,websiteDeviceHashSalt:salt});
+      expect(result.status).toBe(503);expect(db.rows).toHaveLength(0);
+    }
+    const db=database();
+    expect((await db.register({},'owner-a',[MAC],false,{websiteAutoRegistration:true,websiteDeviceHashSalt:'x'.repeat(16)})).status).toBe(201);
+  });
+  it.each([['in mac',{mac:'aa:bb:cc:dd:ee:ffg'}],['in mac_invalid',{mac_invalid:'aa:bb:cc:dd:ee:ffg'}]])('an on-chain station whose legacy value (%s) is malformed may re-enter the device it matched, and nothing else',async(_l,meta)=>{
+    const opts={websiteAutoRegistration:true,websiteDeviceHashSalt:'salt-0123456789abcdef'};
+    const station=()=>({station_id:'pws-00000000000000aa',owner_address:'owner-a',is_active:true,onChain:true,metadata:{...meta,provider:'ambient'}});
+    const other=database([station()]);
+    const refused=await other.register({stationId:'pws-00000000000000aa',mac:'11:22:33:44:55:66'},'owner-a',[MAC,'11:22:33:44:55:66'],false,opts);
+    expect(refused.status).toBe(409);expect(refused.body.error).toBe('DEVICE_CHANGE_REFUSED');
+    const db=database([station()]);
+    const restored=await db.register({stationId:'pws-00000000000000aa',mac:'AA-BB-CC-DD-EE-FF'},'owner-a',[MAC],false,opts);
+    expect(restored.status).toBe(201);expect(db.rows[0].metadata.mac).toBe('aa:bb:cc:dd:ee:ff');
+  });
+  it('an old set-aside value authorizes nothing once the on-chain station has a valid MAC',async()=>{
+    const opts={websiteAutoRegistration:true,websiteDeviceHashSalt:'salt-0123456789abcdef'};
+    // Normalized from malformed A, later registered with valid B, then on chain without a claim.
+    const db=database([{station_id:'pws-00000000000000aa',owner_address:'owner-a',is_active:true,onChain:true,
+      metadata:{mac:'11:22:33:44:55:66',mac_invalid:'aa:bb:cc:dd:ee:ffg',provider:'ambient'}}]);
+    const back=await db.register({stationId:'pws-00000000000000aa',mac:MAC},'owner-a',[MAC,'11:22:33:44:55:66'],false,opts);
+    expect(back.status).toBe(409);expect(back.body.error).toBe('DEVICE_CHANGE_REFUSED');
+    expect(db.rows[0].metadata.mac).toBe('11:22:33:44:55:66');
   });
   it('keeps a MAC stored before MACs were checked, in the one form, on a metadata-only update',async()=>{
     const db=database([{station_id:'1',owner_address:'owner-a',is_active:true,metadata:{mac:'AA BB CC DD EE FF',provider:'ambient'}}]);

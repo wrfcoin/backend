@@ -18,6 +18,13 @@ import {
   DEVICE_ON_CHAIN_ELSEWHERE_SQL,
   OWNED_WEBSITE_STATION_SQL,
   SELECT_AUTO_CANDIDATE_SQL,
+  RECOVERY_LOCK_TIMEOUT_SQL,
+  STATION_CLAIM_LOCK_SQL,
+  STATION_CLAIM_TRY_LOCK_SQL,
+  SELECT_STATION_CLAIM_SQL,
+  releaseStaleStationClaim,
+  stationClaimLockHolders,
+  stationClaimLockMaxHolders,
   STATION_DEVICE_RECHECK_SQL,
   canonicalDeviceId,
   deviceHash,
@@ -76,7 +83,7 @@ function candidate(w: ReturnType<typeof wallet>, stationId = STATION, extra: Par
   };
 }
 
-function fakeDb(candidates: Candidate[], opts: { onChainElsewhere?: boolean; owned?: string[] } = {}) {
+function fakeDb(candidates: Candidate[], opts: { onChainElsewhere?: boolean; owned?: string[]; ownedBy?: string; lockBusy?: boolean } = {}) {
   // device hash -> claim. `stale` stands for "past its TTL" (the SQL owns the clock).
   interface Claim { station: string; status: 'pending' | 'accepted'; attempt: string; stale?: boolean }
   const claims = new Map<string, Claim>();
@@ -164,13 +171,43 @@ function fakeDb(candidates: Candidate[], opts: { onChainElsewhere?: boolean; own
         const c = candidates.find((x) => x.station_id === (params as string[])[0]);
         return { rows: c ? [{ mac: c.mac }] : [] };
       }
+      if (sql === SELECT_STATION_CLAIM_SQL) {
+        const hit = [...claims.entries()].find(([, c]) => c.station === (params as string[])[0]);
+        return { rows: hit ? [{
+          device_hash: hit[0], status: hit[1].status, attempt: hit[1].attempt,
+          pending_expired: hit[1].status === 'pending' && hit[1].stale === true,
+          accepted_expired: hit[1].status === 'accepted' && hit[1].stale === true,
+        }] : [] };
+      }
       if (sql === OWNED_WEBSITE_STATION_SQL) {
-        const [id] = params as [string];
-        return { rows: (opts.owned ?? []).includes(id) ? [{ station_id: id }] : [] };
+        const [id, by] = params as [string, string];
+        const mine = opts.ownedBy === undefined || opts.ownedBy === by;
+        return { rows: mine && (opts.owned ?? []).includes(id) ? [{ station_id: id }] : [] };
       }
       throw new Error(`unexpected SQL: ${sql.slice(0, 60)}`);
     },
   };
+  // The per-station claim lock runs on a dedicated connection; here it is recorded.
+  // The per-station claim lock: a transaction of its own on a reserved connection.
+  (pool as any).connect = async () => ({
+    query: async (sql: string, params: unknown[] = []) => {
+      if (sql === 'BEGIN' || sql === 'ROLLBACK' || sql === 'COMMIT' || sql === RECOVERY_LOCK_TIMEOUT_SQL) {
+        statements.push(sql);
+        return { rows: [] };
+      }
+      if (sql === STATION_CLAIM_TRY_LOCK_SQL) {
+        statements.push(`TRY ${String(params[0])}`);
+        return { rows: [{ locked: opts.lockBusy !== true }] };
+      }
+      if (sql === STATION_CLAIM_LOCK_SQL) {
+        statements.push(`LOCK ${String(params[0])}`);
+        if (opts.lockBusy) throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
+        return { rows: [] };
+      }
+      throw new Error(`unexpected SQL on the lock connection: ${sql.slice(0, 40)}`);
+    },
+    release: () => { statements.push('RELEASE'); },
+  });
   return { pool, claims, statements };
 }
 
@@ -716,6 +753,221 @@ describe('requestAutoRegistration', () => {
     const db = fakeDb([candidate(w)]);
     const limited = await requestAutoRegistration(deps(db.pool, registrar(cases[0][0]).transport), w.address, STATION, IP);
     expect((limited.body as any).error.retryAfterSeconds).toBe(3600);
+  });
+});
+
+describe('releaseStaleStationClaim', () => {
+  const statusAnswer = (status: number, state?: string): RegistrarResponse => ({
+    status, retryAfter: null,
+    body: state ? { ok: true, data: { stationId: STATION, status: state } } : { ok: false, error: { code: status === 404 ? 'NOT_REQUESTED' : 'X' } },
+  });
+  const setup = (claim?: { status: 'pending' | 'accepted'; stale?: boolean }, answer: RegistrarResponse = statusAnswer(404)) => {
+    const w = wallet(1);
+    const db = fakeDb([candidate(w)], { owned: [STATION], ownedBy: w.address.toLowerCase() });
+    if (claim) db.claims.set('a'.repeat(64), { station: STATION, attempt: 'c'.repeat(32), ...claim });
+    const reg = registrar(answer);
+    return { w, db, reg, d: deps(db.pool, reg.transport) };
+  };
+
+  it('releases an expired claim when the registrar holds nothing for the station', async () => {
+    for (const status of ['pending', 'accepted'] as const) {
+      for (const answer of [statusAnswer(404), statusAnswer(200, 'refused')]) {
+        const t = setup({ status, stale: true }, answer);
+        expect(await releaseStaleStationClaim(t.d, t.w.address, STATION)).toBe('released');
+        expect(t.db.claims.size).toBe(0);
+        expect(t.reg.calls).toHaveLength(1);
+      }
+    }
+  });
+
+  it('keeps a claim that has not expired, one the registrar still holds, or when the registrar cannot be asked', async () => {
+    const fresh = setup({ status: 'accepted' });
+    expect(await releaseStaleStationClaim(fresh.d, fresh.w.address, STATION)).toBe('current');
+    expect(fresh.reg.calls).toHaveLength(0);
+    const held = setup({ status: 'accepted', stale: true }, statusAnswer(200, 'held'));
+    expect(await releaseStaleStationClaim(held.d, held.w.address, STATION)).toBe('held');
+    expect([...held.db.claims.values()][0]).toMatchObject({ status: 'accepted', stale: false });
+    const down = setup({ status: 'pending', stale: true }, statusAnswer(503));
+    expect(await releaseStaleStationClaim(down.d, down.w.address, STATION)).toBe('unavailable');
+    expect(down.db.claims.size).toBe(1);
+    expect(await releaseStaleStationClaim(setup().d, wallet(1).address, STATION)).toBe('none');
+  });
+
+  it('a 404 that is not the registrar\'s own "no request" answer is unknown: the claim is kept', async () => {
+    for (const body of [null, {}, { ok: false, error: { code: 'NOT_FOUND' } }, '<html>404</html>']) {
+      const t = setup({ status: 'accepted', stale: true }, { status: 404, retryAfter: null, body } as RegistrarResponse);
+      expect(await releaseStaleStationClaim(t.d, t.w.address, STATION)).toBe('unavailable');
+      expect(t.db.claims.size).toBe(1);
+    }
+  });
+
+  it('a retry on an expired accepted claim is not refreshed before the registrar answers: a refusal frees it', async () => {
+    const t = setup();
+    const hash = deviceHash(SALT, 'ambient', 'aabbccddee01');
+    t.db.claims.set(hash, { station: STATION, status: 'accepted', attempt: 'c'.repeat(32), stale: true });
+    const transport = async (r: any) => (r.method === 'GET'
+      ? { status: 404, retryAfter: null, body: { ok: false, error: { code: 'NOT_REQUESTED' } } }
+      : { status: 422, retryAfter: null, body: { ok: false, error: { code: 'REGISTRATION_REFUSED' } } }) as RegistrarResponse;
+    const result = await requestAutoRegistration(deps(t.db.pool, transport), t.w.address, STATION, IP);
+    expect(result.status).toBe(422);
+    // Not kept for another week: the claim is gone and the owner can change the device.
+    expect(t.db.claims.has(hash)).toBe(false);
+  });
+
+  it('a retry on an expired accepted claim the registrar still holds refreshes it', async () => {
+    const t = setup();
+    const hash = deviceHash(SALT, 'ambient', 'aabbccddee01');
+    t.db.claims.set(hash, { station: STATION, status: 'accepted', attempt: 'c'.repeat(32), stale: true });
+    const reg = registrar((r: any) => (r.method === 'GET'
+      ? { status: 200, retryAfter: null, body: { ok: true, data: { stationId: STATION, status: 'held' } } }
+      : { status: 409, retryAfter: null, body: { ok: false, error: { code: 'ALREADY_REQUESTED' } } }) as RegistrarResponse);
+    await requestAutoRegistration(deps(t.db.pool, reg.transport), t.w.address, STATION, IP);
+    // Asked first; refreshed (still the same accepted claim) only because the registrar holds it.
+    expect(reg.calls[0].method).toBe('GET');
+    expect(t.db.claims.get(hash)).toMatchObject({ status: 'accepted', stale: false, attempt: 'c'.repeat(32) });
+  });
+
+  it('recovery and automatic registration check ownership first, then hold the station\'s claim lock around all their claim work', async () => {
+    const key = `website-station-claim:${STATION}`;
+    const t = setup({ status: 'accepted', stale: true });
+    expect(await releaseStaleStationClaim(t.d, t.w.address, STATION)).toBe('released');
+    const r = t.db.statements;
+    expect(r.indexOf(OWNED_WEBSITE_STATION_SQL)).toBeLessThan(r.indexOf('BEGIN'));
+    expect(r.slice(r.indexOf('BEGIN'), r.indexOf('BEGIN') + 3)).toEqual(['BEGIN', RECOVERY_LOCK_TIMEOUT_SQL, `LOCK ${key}`]);
+    expect(r.indexOf(SELECT_STATION_CLAIM_SQL)).toBeGreaterThan(r.indexOf(`LOCK ${key}`));
+    expect(r.indexOf(DROP_EXPIRED_CLAIM_SQL)).toBeLessThan(r.indexOf('ROLLBACK'));
+    expect(r.slice(-2)).toEqual(['ROLLBACK', 'RELEASE']);
+    const u = setup();
+    await requestAutoRegistration(deps(u.db.pool, registrar(HELD).transport), u.w.address, STATION, IP);
+    const q = u.db.statements;
+    expect(q.indexOf(SELECT_AUTO_CANDIDATE_SQL)).toBeLessThan(q.indexOf('BEGIN'));
+    expect(q[q.indexOf('BEGIN') + 1]).toBe(`TRY ${key}`);
+    expect(q.indexOf(INSERT_CLAIM_SQL)).toBeGreaterThan(q.indexOf(`TRY ${key}`));
+    expect(q.lastIndexOf(ACCEPT_CLAIM_SQL)).toBeLessThan(q.indexOf('ROLLBACK'));
+    expect(q.slice(-2)).toEqual(['ROLLBACK', 'RELEASE']);
+  });
+
+  it('while a registration of the station is under way: recovery answers busy and deletes nothing; a second request is in progress', async () => {
+    const w = wallet(1);
+    const db = fakeDb([candidate(w)], { owned: [STATION], ownedBy: w.address.toLowerCase(), lockBusy: true });
+    db.claims.set('a'.repeat(64), { station: STATION, status: 'accepted', attempt: 'c'.repeat(32), stale: true });
+    const reg = registrar({ status: 404, retryAfter: null, body: { ok: false, error: { code: 'NOT_REQUESTED' } } });
+    expect(await releaseStaleStationClaim(deps(db.pool, reg.transport), w.address, STATION)).toBe('busy');
+    expect(db.claims.size).toBe(1);
+    expect(db.statements).not.toContain(DROP_EXPIRED_CLAIM_SQL);
+    const second = await requestAutoRegistration(deps(db.pool, reg.transport), w.address, STATION, IP);
+    expect((second.body as { error: { code: string } }).error.code).toBe('REQUEST_IN_PROGRESS');
+    expect(reg.calls).toHaveLength(0);
+  });
+
+  it('a non-owner never reaches the lock, so learns nothing about another wallet\'s busy station', async () => {
+    const w = wallet(1);
+    const db = fakeDb([candidate(w)], { owned: [STATION], ownedBy: w.address.toLowerCase(), lockBusy: true });
+    const stranger = wallet(2);
+    const reg = registrar(HELD);
+    const auto = await requestAutoRegistration(deps(db.pool, reg.transport), stranger.address, STATION, IP);
+    expect((auto.body as { error: { code: string } }).error.code).toBe('NOT_READY');
+    expect(await releaseStaleStationClaim(deps(db.pool, reg.transport), stranger.address, STATION)).toBe('not_owner');
+    expect(db.statements).not.toContain('BEGIN');
+  });
+
+  it('when the lock-holder cap is full, both answer busy at once without reserving a connection', async () => {
+    const saved = process.env.STATION_CLAIM_LOCK_MAX_HOLDERS;
+    // Room for exactly one more holder (an earlier test leaves one request that never answers).
+    process.env.STATION_CLAIM_LOCK_MAX_HOLDERS = String(stationClaimLockHolders() + 1);
+    try {
+      const w = wallet(1);
+      const other = wallet(2);
+      const db = fakeDb([candidate(w), candidate(other, OTHER_STATION, { mac: 'AA:BB:CC:DD:EE:02' })], { owned: [STATION, OTHER_STATION] });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let sent!: () => void;
+      const sending = new Promise<void>((resolve) => { sent = resolve; });
+      const first = requestAutoRegistration(deps(db.pool, async (r: any) => { if (r.method === 'POST') { sent(); await gate; } return HELD; }),
+        w.address, STATION, IP);
+      await sending;
+      const connects = db.statements.filter((x) => x === 'BEGIN').length;
+      const second = await requestAutoRegistration(deps(db.pool, registrar(HELD).transport), other.address, OTHER_STATION, IP);
+      expect((second.body as { error: { code: string } }).error.code).toBe('REQUEST_IN_PROGRESS');
+      expect(await releaseStaleStationClaim(deps(db.pool, registrar(HELD).transport), other.address, OTHER_STATION)).toBe('busy');
+      expect(db.statements.filter((x) => x === 'BEGIN').length).toBe(connects);
+      release();
+      expect((await first).status).toBe(202);
+      // Freed: the other station goes through now.
+      const heldOther = { ...HELD, body: { ok: true, data: { stationId: OTHER_STATION, status: 'held', releaseAt: '2026-12-11T00:00:00.000Z' } } };
+      const after = await requestAutoRegistration(deps(db.pool, registrar(heldOther).transport), other.address, OTHER_STATION, IP);
+      expect([after.status, (after.body as any).error?.code]).toEqual([202, undefined]);
+    } finally {
+      if (saved === undefined) delete process.env.STATION_CLAIM_LOCK_MAX_HOLDERS; else process.env.STATION_CLAIM_LOCK_MAX_HOLDERS = saved;
+    }
+  });
+
+  it('the holder cap defaults to a quarter of the pool, at least one, and can be set', () => {
+    expect(stationClaimLockMaxHolders({})).toBe(5);
+    expect(stationClaimLockMaxHolders({ DB_POOL_SIZE: '8' })).toBe(2);
+    expect(stationClaimLockMaxHolders({ DB_POOL_SIZE: '2' })).toBe(1);
+    expect(stationClaimLockMaxHolders({ STATION_CLAIM_LOCK_MAX_HOLDERS: '3' })).toBe(3);
+    expect(stationClaimLockMaxHolders({ STATION_CLAIM_LOCK_MAX_HOLDERS: '0', DB_POOL_SIZE: '40' })).toBe(10);
+  });
+
+  it('the holder cap is always below the pool: a larger setting is ignored, and a pool of 1 allows none', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      expect(stationClaimLockMaxHolders({ DB_POOL_SIZE: '4', STATION_CLAIM_LOCK_MAX_HOLDERS: '4' })).toBe(1);
+      expect(stationClaimLockMaxHolders({ DB_POOL_SIZE: '4', STATION_CLAIM_LOCK_MAX_HOLDERS: '50' })).toBe(1);
+      expect(stationClaimLockMaxHolders({ DB_POOL_SIZE: '4', STATION_CLAIM_LOCK_MAX_HOLDERS: '3' })).toBe(3);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(stationClaimLockMaxHolders({ DB_POOL_SIZE: '1' })).toBe(0);
+      expect(stationClaimLockMaxHolders({ DB_POOL_SIZE: '1', STATION_CLAIM_LOCK_MAX_HOLDERS: '1' })).toBe(0);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('with a pool of 1, both answer busy and never reserve a connection', async () => {
+    const saved = { pool: process.env.DB_POOL_SIZE, cap: process.env.STATION_CLAIM_LOCK_MAX_HOLDERS };
+    process.env.DB_POOL_SIZE = '1';
+    delete process.env.STATION_CLAIM_LOCK_MAX_HOLDERS;
+    try {
+      const w = wallet(1);
+      const db = fakeDb([candidate(w)], { owned: [STATION], ownedBy: w.address.toLowerCase() });
+      db.claims.set('a'.repeat(64), { station: STATION, status: 'accepted', attempt: 'c'.repeat(32), stale: true });
+      let reserved = 0;
+      const connect = (db.pool as any).connect;
+      (db.pool as any).connect = async () => { reserved += 1; return connect(); };
+      const reg = registrar(HELD);
+      // A fresh copy of the module: no holders counted from other tests.
+      let fresh!: typeof import('../server/services/website-station-auto-registration');
+      jest.isolateModules(() => { fresh = require('../server/services/website-station-auto-registration'); });
+      expect(fresh.stationClaimLockHolders()).toBe(0);
+      const auto = await fresh.requestAutoRegistration(deps(db.pool, reg.transport), w.address, STATION, IP);
+      expect((auto.body as { error: { code: string } }).error.code).toBe('REQUEST_IN_PROGRESS');
+      expect(await fresh.releaseStaleStationClaim(deps(db.pool, reg.transport), w.address, STATION)).toBe('busy');
+      expect(reserved).toBe(0);
+      expect(reg.calls).toHaveLength(0);
+      expect(db.claims.size).toBe(1);
+    } finally {
+      for (const [k, v] of [['DB_POOL_SIZE', saved.pool], ['STATION_CLAIM_LOCK_MAX_HOLDERS', saved.cap]] as const) {
+        if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      }
+    }
+  });
+
+  it('without a dedicated connection for the lock, neither runs (fail closed)', async () => {
+    const t = setup({ status: 'accepted', stale: true });
+    delete (t.db.pool as any).connect;
+    await expect(releaseStaleStationClaim(t.d, t.w.address, STATION)).rejects.toThrow(/connect/);
+    await expect(requestAutoRegistration(t.d, t.w.address, STATION, IP)).rejects.toThrow(/connect/);
+    expect(t.db.claims.size).toBe(1);
+    expect(t.reg.calls).toHaveLength(0);
+  });
+
+  it('only for the station\'s owner', async () => {
+    const t = setup({ status: 'pending', stale: true });
+    expect(await releaseStaleStationClaim(t.d, wallet(2).address, STATION)).toBe('not_owner');
+    expect(await releaseStaleStationClaim(t.d, t.w.address, 'mob-' + '0'.repeat(32))).toBe('not_owner');
+    expect(t.db.claims.size).toBe(1);
+    expect(t.reg.calls).toHaveLength(0);
   });
 });
 
