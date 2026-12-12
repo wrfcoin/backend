@@ -910,6 +910,49 @@ describe('releaseStaleStationClaim', () => {
     expect(stationClaimLockMaxHolders({ STATION_CLAIM_LOCK_MAX_HOLDERS: '0', DB_POOL_SIZE: '40' })).toBe(10);
   });
 
+  it('the holder cap is always below the pool: a larger setting is ignored, and a pool of 1 allows none', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      expect(stationClaimLockMaxHolders({ DB_POOL_SIZE: '4', STATION_CLAIM_LOCK_MAX_HOLDERS: '4' })).toBe(1);
+      expect(stationClaimLockMaxHolders({ DB_POOL_SIZE: '4', STATION_CLAIM_LOCK_MAX_HOLDERS: '50' })).toBe(1);
+      expect(stationClaimLockMaxHolders({ DB_POOL_SIZE: '4', STATION_CLAIM_LOCK_MAX_HOLDERS: '3' })).toBe(3);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(stationClaimLockMaxHolders({ DB_POOL_SIZE: '1' })).toBe(0);
+      expect(stationClaimLockMaxHolders({ DB_POOL_SIZE: '1', STATION_CLAIM_LOCK_MAX_HOLDERS: '1' })).toBe(0);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('with a pool of 1, both answer busy and never reserve a connection', async () => {
+    const saved = { pool: process.env.DB_POOL_SIZE, cap: process.env.STATION_CLAIM_LOCK_MAX_HOLDERS };
+    process.env.DB_POOL_SIZE = '1';
+    delete process.env.STATION_CLAIM_LOCK_MAX_HOLDERS;
+    try {
+      const w = wallet(1);
+      const db = fakeDb([candidate(w)], { owned: [STATION], ownedBy: w.address.toLowerCase() });
+      db.claims.set('a'.repeat(64), { station: STATION, status: 'accepted', attempt: 'c'.repeat(32), stale: true });
+      let reserved = 0;
+      const connect = (db.pool as any).connect;
+      (db.pool as any).connect = async () => { reserved += 1; return connect(); };
+      const reg = registrar(HELD);
+      // A fresh copy of the module: no holders counted from other tests.
+      let fresh!: typeof import('../server/services/website-station-auto-registration');
+      jest.isolateModules(() => { fresh = require('../server/services/website-station-auto-registration'); });
+      expect(fresh.stationClaimLockHolders()).toBe(0);
+      const auto = await fresh.requestAutoRegistration(deps(db.pool, reg.transport), w.address, STATION, IP);
+      expect((auto.body as { error: { code: string } }).error.code).toBe('REQUEST_IN_PROGRESS');
+      expect(await fresh.releaseStaleStationClaim(deps(db.pool, reg.transport), w.address, STATION)).toBe('busy');
+      expect(reserved).toBe(0);
+      expect(reg.calls).toHaveLength(0);
+      expect(db.claims.size).toBe(1);
+    } finally {
+      for (const [k, v] of [['DB_POOL_SIZE', saved.pool], ['STATION_CLAIM_LOCK_MAX_HOLDERS', saved.cap]] as const) {
+        if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      }
+    }
+  });
+
   it('without a dedicated connection for the lock, neither runs (fail closed)', async () => {
     const t = setup({ status: 'accepted', stale: true });
     delete (t.db.pool as any).connect;

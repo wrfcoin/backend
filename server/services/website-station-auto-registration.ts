@@ -571,16 +571,28 @@ const LOCK_NOT_AVAILABLE = '55P03';
 /**
  * Each lock holder keeps one reserved connection for its lock and borrows
  * pool connections for its work, so the number of holders at once is capped
- * well below the pool size (DB_POOL_SIZE, default 20): a quarter of it, at
- * least 1, unless STATION_CLAIM_LOCK_MAX_HOLDERS sets it (1..100). When the
- * cap is reached an operation is answered busy at once and never waits, so
- * the pool can never be filled by lock holders.
+ * strictly below the pool size (DB_POOL_SIZE, default 20): a quarter of it, at
+ * least 1, unless STATION_CLAIM_LOCK_MAX_HOLDERS sets it (1..100). The cap is
+ * never more than poolSize - 1; a larger setting is ignored (logged once).
+ * With a pool under 2 the cap is 0: every operation is answered busy and none
+ * reserves a connection. When the cap is reached an operation is answered busy
+ * at once and never waits, so lock holders can never fill the pool.
  */
+let warnedOversizedCap = false;
 export function stationClaimLockMaxHolders(env: Env = process.env): number {
+  const parsedPool = Number.parseInt(env.DB_POOL_SIZE || '20', 10);
+  const poolSize = Number.isFinite(parsedPool) && parsedPool > 0 ? parsedPool : 20;
+  const ceiling = Math.max(0, poolSize - 1);
+  const fallback = Math.min(ceiling, Math.max(1, Math.floor(poolSize / 4)));
   const set = Number(env.STATION_CLAIM_LOCK_MAX_HOLDERS);
-  if (Number.isInteger(set) && set >= 1 && set <= 100) return set;
-  const poolSize = Number.parseInt(env.DB_POOL_SIZE || '20', 10);
-  return Math.max(1, Math.floor((Number.isFinite(poolSize) && poolSize > 0 ? poolSize : 20) / 4));
+  if (Number.isInteger(set) && set >= 1 && set <= 100) {
+    if (set <= ceiling) return set;
+    if (!warnedOversizedCap) {
+      warnedOversizedCap = true;
+      console.warn('[station-claim-lock] STATION_CLAIM_LOCK_MAX_HOLDERS is not below DB_POOL_SIZE; ignored');
+    }
+  }
+  return fallback;
 }
 let lockHolders = 0;
 /** How many station claim locks this process holds now (read-only). */
