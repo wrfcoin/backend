@@ -192,10 +192,14 @@ describe('GET /api/network/nodes', () => {
     expect(seen).toEqual([]);
   });
 
-  it('roster matches core4 genesis_producer_pins.rs byte for byte', () => {
+  it('roster is chain 888s genesis producer set (pinned copy of infra testnet/cut-pins.env), exactly', () => {
     const { TESTNET_GENESIS_PRODUCER_ROSTER } = require('../server/routes/network-nodes-routes');
+    const pinned = require('./fixtures/chain-888-producer-set.json').producer_set.members;
+    expect(TESTNET_GENESIS_PRODUCER_ROSTER).toEqual(pinned.map((m: { producer_id: string; public_key: string; payout_address: string }) => (
+      { producerId: m.producer_id, publicKey: m.public_key, payoutAddress: m.payout_address.toLowerCase() })));
+    // n5-node-a is paid at 0x19147ee4... on 888, not at core4's compiled pre-888 0x680d51f7...
     expect(TESTNET_GENESIS_PRODUCER_ROSTER).toEqual([
-      { producerId: 'n5-node-a', publicKey: N5, payoutAddress: '0x680d51f7543ca70029866956376306d47ce60ed0' },
+      { producerId: 'n5-node-a', publicKey: N5, payoutAddress: '0x19147ee4e2057669db0d9ff98559266ebbff8cf9' },
       { producerId: 'producer-standby', publicKey: 'cd77a1f439ec6896727f585e81228795c8008c8f8db7763bb9c42afa8d119aaa', payoutAddress: '0x39ee2e595a55c71256282fe5c42a398594985b1a' },
       { producerId: 'mango-mini', publicKey: MANGO, payoutAddress: '0xc536d2026661522cb8631b3c723d4af43784a990' },
     ]);

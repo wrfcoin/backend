@@ -1,0 +1,23 @@
+{
+  "_source": "wrfcoin/infra testnet/cut-pins.env WRFCOIN_GENESIS_PRODUCER_SET at eea454c47ca4eaa87af859682f2c8e408282edfa (chain 888 genesis producer set; every node runs with it and consensus checks coinbases against it)",
+  "producer_set": {
+    "version": 1,
+    "members": [
+      {
+        "producer_id": "n5-node-a",
+        "payout_address": "0x19147ee4e2057669db0d9ff98559266ebbff8cf9",
+        "public_key": "1e5180e7add06bbe07cf2698ec9d4882ae1cfb54b13de67bae92a4e625ceec1a"
+      },
+      {
+        "producer_id": "producer-standby",
+        "payout_address": "0x39ee2e595a55c71256282fe5c42a398594985b1a",
+        "public_key": "cd77a1f439ec6896727f585e81228795c8008c8f8db7763bb9c42afa8d119aaa"
+      },
+      {
+        "producer_id": "mango-mini",
+        "payout_address": "0xc536d2026661522cb8631b3c723d4af43784a990",
+        "public_key": "1f7a4ec7699e361390cb89297a2b4441e676b17c95b122063eda25b1f64e0f1e"
+      }
+    ]
+  }
+}
