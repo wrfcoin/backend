@@ -22,7 +22,8 @@ const { passkeyAddress } = require('../../server/services/passkey/webauthn');
 
 const JWT_SECRET = 'passkey-wallet-login-test-secret-'.padEnd(64, 'x');
 const ORIGIN = 'https://wrfcoin.com';
-const CHAIN_ID = 888;
+// An opaque string, as core4 uses it (mainnet is "001", never 1).
+const CHAIN_ID = '888';
 const NETWORK = 'testnet';
 const P256_N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
 const sha256 = (b: Buffer) => crypto.createHash('sha256').update(b).digest();
