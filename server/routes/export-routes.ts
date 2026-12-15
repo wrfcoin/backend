@@ -2,6 +2,8 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import type { ParsedUrlQuery } from 'querystring';
 import { hasOperatorToken } from '../middleware/operator-token-auth.js';
 import { coarsenCoordinate } from '../utils/anonymous-projection.js';
+import { storageGridSql, toStorageGrid } from '../utils/coordinate-grid.js';
+import { stationAlias } from '../utils/station-alias.js';
 // backend#1222: the rate-limit key must not be a client-chosen header. The shared
 // resolver honours X-Forwarded-For only from configured trusted proxies and walks
 // it right to left (backend#1229).
@@ -174,12 +176,23 @@ function normalizeDate(value: unknown): string | null {
 // per-submission reward amount, and distance rounded to whole km (precise
 // distances from caller-chosen centres would trilaterate the exact point).
 // The operator bearer gets exact rows.
+//
+// Region export, anonymous callers: WHICH rows come back is decided on the 0.1
+// degree grid as well (centre and row position both, see storageGridSql), so
+// the selection has the same precision as the rows. Those rows also name the
+// station by its public alias, not its id: a caller who did not ask for a
+// station by id gets the alias.
 export const ANONYMOUS_MIN_REGION_RADIUS_KM = 25;
 
-function mapObservationRow(row: Record<string, unknown>, exact: boolean): ExportObservation {
+function mapObservationRow(
+  row: Record<string, unknown>,
+  exact: boolean,
+  aliasStationId = false
+): ExportObservation {
   const distanceKm = normalizeNumber(row.distance_km);
+  const stationId = normalizeString(row.station_id);
   return {
-    stationId: normalizeString(row.station_id),
+    stationId: aliasStationId && stationId !== null ? stationAlias(stationId) : stationId,
     temperature: normalizeNumber(row.temperature),
     pressure: normalizeNumber(row.pressure),
     humidity: normalizeNumber(row.humidity),
@@ -279,8 +292,14 @@ async function fetchRegionObservationChunk(
   radiusKm: number,
   range: DateRange,
   offset: number,
-  limit: number
+  limit: number,
+  onGrid = false
 ): Promise<Record<string, unknown>[]> {
+  // onGrid (every caller without the operator token): the distance that
+  // decides membership is cell centre to cell centre. The clamp keeps acos in
+  // range when the two are the same point, which is now the common case.
+  const rowLat = onGrid ? storageGridSql('latitude') : 'latitude::double precision';
+  const rowLon = onGrid ? storageGridSql('longitude') : 'longitude::double precision';
   const result = await executeQuery(
     `WITH filtered AS (
        SELECT
@@ -295,13 +314,13 @@ async function fetchRegionObservationChunk(
          longitude,
          submitted_at,
          (
-           6371 * acos(
+           6371 * acos(LEAST(1.0, GREATEST(-1.0,
              cos(radians($1::double precision)) *
-             cos(radians(latitude::double precision)) *
-             cos(radians(longitude::double precision) - radians($2::double precision)) +
+             cos(radians(${rowLat})) *
+             cos(radians(${rowLon}) - radians($2::double precision)) +
              sin(radians($1::double precision)) *
-             sin(radians(latitude::double precision))
-           )
+             sin(radians(${rowLat}))
+           )))
          ) AS distance_km
        FROM weather_submissions
        WHERE latitude IS NOT NULL
@@ -326,7 +345,8 @@ async function streamJsonObservations(
     offset: number,
     limit: number
   ) => Promise<Record<string, unknown>[]>,
-  exact: boolean
+  exact: boolean,
+  aliasStationId = false
 ): Promise<void> {
   res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
 
@@ -343,7 +363,7 @@ async function streamJsonObservations(
     }
 
     for (const row of rows) {
-      const observation = mapObservationRow(row, exact);
+      const observation = mapObservationRow(row, exact, aliasStationId);
       if (!first) {
         res.write(',');
       }
@@ -366,7 +386,8 @@ async function streamCsvObservations(
     offset: number,
     limit: number
   ) => Promise<Record<string, unknown>[]>,
-  exact: boolean
+  exact: boolean,
+  aliasStationId = false
 ): Promise<void> {
   res.writeHead(200, {
     'Content-Type': 'text/csv; charset=utf-8',
@@ -385,7 +406,7 @@ async function streamCsvObservations(
     }
 
     for (const row of rows) {
-      const observation = mapObservationRow(row, exact);
+      const observation = mapObservationRow(row, exact, aliasStationId);
       res.write(
         [
           csvEscape(observation.stationId),
@@ -588,9 +609,13 @@ export async function handleWeatherExportRequest(
 
   // The echoed centre is coarsened for anonymous callers too: no anonymous
   // body carries a coordinate finer than 0.1 deg (owner ruling 2026-10-01).
+  // The centre the query USES is the coarse one too, not only the echo: with
+  // the rows also compared on the grid, the result depends on cells alone.
+  const centreLat = exact ? latValue : toStorageGrid(latValue);
+  const centreLon = exact ? lonValue : toStorageGrid(lonValue);
   const filters = {
-    lat: exact ? latValue : coarsenCoordinate(latValue),
-    lon: exact ? lonValue : coarsenCoordinate(lonValue),
+    lat: centreLat,
+    lon: centreLon,
     radiusKm,
     from: range.from,
     to: range.to,
@@ -599,19 +624,20 @@ export async function handleWeatherExportRequest(
   const fetchChunk = (offset: number, limit: number) =>
     fetchRegionObservationChunk(
       executeQuery,
-      latValue,
-      lonValue,
+      centreLat,
+      centreLon,
       radiusKm,
       range,
       offset,
-      limit
+      limit,
+      !exact
     );
 
   if (format === 'csv') {
-    await streamCsvObservations(res, 'regional-weather-observations.csv', fetchChunk, exact);
+    await streamCsvObservations(res, 'regional-weather-observations.csv', fetchChunk, exact, !exact);
     return true;
   }
 
-  await streamJsonObservations(res, filters, fetchChunk, exact);
+  await streamJsonObservations(res, filters, fetchChunk, exact, !exact);
   return true;
 }

@@ -25,6 +25,7 @@ import { hasOperatorToken } from '../middleware/operator-token-auth.js';
 import { peekWalletSubject } from '../middleware/authMiddleware.js';
 import { profileKeyFor, shortAddress } from '../utils/contributor-alias.js';
 import { coarsenCoordinatesInName } from '../utils/anonymous-projection.js';
+import { storageGridSql } from '../utils/coordinate-grid.js';
 import { fetchCore4Json as defaultFetchCore4Json } from '../../shared/core4-route-client.js';
 import { createAddressEarnedReader, getDefaultAddressEarnedReader, EARNINGS_MAX_ADDRESSES } from '../services/address-lifetime-earned.js';
 import { baseUnitsToWrf } from '../../shared/currency.js';
@@ -179,14 +180,20 @@ function buildGeoWhere(
     n++;
   }
   if (gf.bbox && gf.near) {
+    // Both the box and the distance are evaluated on the row's 0.1 degree
+    // cell, never on the stored position, so the filter has the same precision
+    // as the rows it returns (see storageGridSql).
+    // The centre is on the same grid (parseNear).
+    const cellLat = storageGridSql(`${tableAlias}.latitude`);
+    const cellLng = storageGridSql(`${tableAlias}.longitude`);
     parts.push(
-      `${tableAlias}.latitude BETWEEN $${n} AND $${n + 1} AND ${tableAlias}.longitude BETWEEN $${n + 2} AND $${n + 3}`,
+      `${cellLat} BETWEEN $${n} AND $${n + 1} AND ${cellLng} BETWEEN $${n + 2} AND $${n + 3}`,
     );
     params.push(gf.bbox.latMin, gf.bbox.latMax, gf.bbox.lngMin, gf.bbox.lngMax);
     n += 4;
     // Haversine post-filter in km (earth radius 6371).
     parts.push(
-      `6371 * acos(LEAST(1.0, cos(radians($${n})) * cos(radians(${tableAlias}.latitude)) * cos(radians(${tableAlias}.longitude) - radians($${n + 1})) + sin(radians($${n})) * sin(radians(${tableAlias}.latitude)))) <= $${n + 2}`,
+      `6371 * acos(LEAST(1.0, cos(radians($${n})) * cos(radians(${cellLat})) * cos(radians(${cellLng}) - radians($${n + 1})) + sin(radians($${n})) * sin(radians(${cellLat})))) <= $${n + 2}`,
     );
     params.push(gf.near.lat, gf.near.lng, gf.near.radiusKm);
     n += 3;

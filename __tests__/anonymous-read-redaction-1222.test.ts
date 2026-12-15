@@ -226,8 +226,9 @@ describe('/api/v1/export', () => {
 describe('GET /api/weather/leaderboard', () => {
   it('clamps near radius_km up to the minimum', () => {
     expect(NEAR_MIN_RADIUS_KM).toBe(25);
-    expect(parseNear('10.12,-20.99', '0.1')).toEqual({ lat: 10.12, lng: -20.99, radiusKm: 25 });
-    expect(parseNear('10.12,-20.99', '100')).toEqual({ lat: 10.12, lng: -20.99, radiusKm: 100 });
+    // The centre is on the 0.1 degree grid.
+    expect(parseNear('10.12,-20.99', '0.1')).toEqual({ lat: 10.1, lng: -21, radiusKm: 25 });
+    expect(parseNear('10.12,-20.99', '100')).toEqual({ lat: 10.1, lng: -21, radiusKm: 100 });
   });
 
   it('does not echo DB error text', async () => {

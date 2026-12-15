@@ -6,6 +6,8 @@
  * shared types so Cindy's region-tab UI stays in lock-step with the server.
  */
 
+import { toStorageGrid } from '../utils/coordinate-grid.js';
+
 export const LEADERBOARD_REGIONS = [
   'Global',
   'North America',
@@ -92,5 +94,8 @@ export function parseNear(nearRaw: unknown, radiusRaw: unknown): ParsedNear | nu
     radiusKm = Math.min(Math.max(parsed, NEAR_MIN_RADIUS_KM), NEAR_MAX_RADIUS_KM);
   }
 
-  return { lat, lng, radiusKm };
+  // The centre is used on the 0.1 degree grid only, like the positions it is
+  // compared with (storageGridSql): who is "near" then depends on cells, never
+  // on an exact stored position, and the echoed centre is coarse too.
+  return { lat: toStorageGrid(lat), lng: toStorageGrid(lng), radiusKm };
 }
