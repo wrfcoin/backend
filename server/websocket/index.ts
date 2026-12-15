@@ -48,6 +48,10 @@ export interface RealtimeWebSocketHubStats {
   backpressureDisconnects: number;
 }
 
+// Clients only send subscribe and unsubscribe messages. A full subscription list
+// is around 2 KiB; anything above this closes that one socket with 1009.
+const MAX_CLIENT_MESSAGE_BYTES = 16 * 1024;
+
 const PUBLIC_CHANNELS = new Set([CHANNELS.BLOCKCHAIN, CHANNELS.BLOCKS, CHANNELS.GOVERNANCE]);
 
 function makeClientId(): string {
@@ -308,7 +312,11 @@ export function initializeRealtimeWebSocketServer(server: HttpServer): RealtimeW
     process.env.WS_MAX_BUFFERED_BYTES || String(1024 * 1024)
   );
 
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  const wss = new WebSocketServer({
+    server,
+    path: '/ws',
+    maxPayload: MAX_CLIENT_MESSAGE_BYTES,
+  });
   const clients = new Map<WebSocket, ClientState>();
   const subscribersByChannel = new Map<Channel, Set<WebSocket>>();
   const pollState: PollState = { latestHeight: -1 };
@@ -510,6 +518,16 @@ export function initializeRealtimeWebSocketServer(server: HttpServer): RealtimeW
   }, 30_000);
 
   wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
+    const connectionId = makeClientId();
+
+    // Must come before any close below: an 'error' event with no listener is thrown.
+    ws.on('error', error => {
+      appLogger.warn('WebSocket client error', {
+        connectionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+
     if (clients.size >= maxConnections) {
       ws.close(1013, 'Connection limit reached');
       return;
@@ -523,7 +541,7 @@ export function initializeRealtimeWebSocketServer(server: HttpServer): RealtimeW
     }
 
     const state: ClientState = {
-      id: makeClientId(),
+      id: connectionId,
       auth,
       subscriptions: new Set<Channel>(),
       missedPongs: 0,
@@ -546,13 +564,20 @@ export function initializeRealtimeWebSocketServer(server: HttpServer): RealtimeW
     });
 
     ws.on('message', raw => {
-      let msg: Record<string, unknown>;
+      let parsed: unknown;
       try {
-        msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+        parsed = JSON.parse(raw.toString());
       } catch {
         send(ws, { event: 'error', payload: { message: 'Invalid JSON payload' } });
         return;
       }
+
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        send(ws, { event: 'error', payload: { message: 'Message must be a JSON object' } });
+        return;
+      }
+
+      const msg = parsed as Record<string, unknown>;
 
       const action = typeof msg.action === 'string' ? msg.action : '';
       const channelInput = msg.channel;
@@ -608,13 +633,6 @@ export function initializeRealtimeWebSocketServer(server: HttpServer): RealtimeW
 
     ws.on('close', () => {
       removeClient(ws);
-    });
-
-    ws.on('error', error => {
-      appLogger.warn('WebSocket client error', {
-        connectionId: state.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
     });
   });
 
