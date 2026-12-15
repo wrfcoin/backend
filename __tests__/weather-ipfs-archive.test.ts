@@ -4,7 +4,17 @@ import path from 'node:path';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
 import express from 'express';
 import { StorageProvidersClient } from '../server/services/storage-providers-client';
-import { archiveWeatherDay, archiveReleasedDays } from '../server/services/weather-ipfs-archive';
+import {
+  LATEST_RELEASE_SQL,
+  archiveWeatherDay,
+  archiveReleasedDays,
+  formatArchiveMetrics,
+  initialArchiveMetricsSnapshot,
+  parseArchiveMetricsPort,
+  queryDailyReleaseFreshness,
+  runArchiveSweep,
+  startArchiveMetricsServer,
+} from '../server/services/weather-ipfs-archive';
 
 const CID = 'QmNLei78zWmzUdbeRB3CiUfAizWUrbeeZh5K1rhAQKCh51';
 const day = '2026-10-01';
@@ -194,5 +204,145 @@ test('the real HTTP client uploads the summary and retrieves its exact archived 
     expect(JSON.parse(content!.toString()).cells[0].latE1).toBe(100);
   } finally {
     await new Promise<void>((done, reject) => server.close(error => error ? reject(error) : done()));
+  }
+});
+
+test('queryDailyReleaseFreshness reads only non-suppressed daily releases and parses bigint epochs', async () => {
+  query.mockResolvedValueOnce({
+    rows: [{ latest_release_ts: '1790906700', latest_day_ts: '1790812800' }],
+  });
+  const freshness = await queryDailyReleaseFreshness({ query });
+  expect(freshness).toEqual({
+    latestReleaseTimestampSeconds: 1790906700,
+    latestDayTimestampSeconds: 1790812800,
+  });
+  expect(query.mock.calls[0][0]).toBe(LATEST_RELEASE_SQL);
+  expect(query.mock.calls[0][0]).toMatch(/FROM weather_temperature_daily_release/);
+  expect(query.mock.calls[0][0]).toMatch(/WHERE min_c IS NOT NULL/);
+  expect(query.mock.calls[0][0]).not.toMatch(/weather_submissions/);
+
+  query.mockResolvedValueOnce({ rows: [] });
+  expect(await queryDailyReleaseFreshness({ query })).toEqual({
+    latestReleaseTimestampSeconds: 0,
+    latestDayTimestampSeconds: 0,
+  });
+});
+
+test('runArchiveSweep tracks freshness, empty-table sweeps, unavailable uploads and DB failures', async () => {
+  const initial = initialArchiveMetricsSnapshot();
+
+  // 1. Clean sweep with one archived day.
+  query.mockImplementation(async (sql: string) => {
+    if (sql.includes('MAX(released_at)')) {
+      return { rows: [{ latest_release_ts: '1790906700', latest_day_ts: '1790812800' }] };
+    }
+    return { rows: sql.includes('SELECT DISTINCT') ? [{ day }] : [row] };
+  });
+  const okSweep = await runArchiveSweep({ query }, { storeIpfs }, directory, initial, now);
+  expect(okSweep.results).toEqual([{ day, status: 'archived' }]);
+  expect(okSweep.snapshot).toEqual({
+    latestReleaseTimestampSeconds: 1790906700,
+    latestDayTimestampSeconds: 1790812800,
+    lastSweepTimestampSeconds: Math.floor(now.getTime() / 1000),
+    lastSweepOk: 1,
+    lastSweepArchivedDays: 1,
+    lastSweepUnavailableDays: 0,
+  });
+
+  // 2. DB failure keeps prior freshness timestamp and marks lastSweepOk=0.
+  const later = new Date(now.getTime() + 3_600_000);
+  query.mockRejectedValueOnce(new Error('db unreachable'));
+  const dbFail = await runArchiveSweep({ query }, { storeIpfs }, directory, okSweep.snapshot, later);
+  expect(dbFail.results).toBeUndefined();
+  expect(dbFail.snapshot).toEqual({
+    latestReleaseTimestampSeconds: 1790906700,
+    latestDayTimestampSeconds: 1790812800,
+    lastSweepTimestampSeconds: Math.floor(later.getTime() / 1000),
+    lastSweepOk: 0,
+    lastSweepArchivedDays: 0,
+    lastSweepUnavailableDays: 0,
+  });
+
+  // 3. Storage upload unavailable still records freshness from DB and sets lastSweepOk=0.
+  const nextDay = '2026-10-02';
+  const dayAfter = new Date('2026-10-03T03:00:00Z');
+  query.mockImplementation(async (sql: string) => {
+    if (sql.includes('MAX(released_at)')) {
+      return { rows: [{ latest_release_ts: '1790993100', latest_day_ts: '1790899200' }] };
+    }
+    return { rows: sql.includes('SELECT DISTINCT') ? [{ day: nextDay }] : [row] };
+  });
+  storeIpfs.mockRejectedValueOnce(new Error('storage offline'));
+  const storageFail = await runArchiveSweep({ query }, { storeIpfs }, directory, dbFail.snapshot, dayAfter);
+  expect(storageFail.results).toEqual([{ day: nextDay, status: 'unavailable' }]);
+  expect(storageFail.snapshot).toEqual({
+    latestReleaseTimestampSeconds: 1790993100,
+    latestDayTimestampSeconds: 1790899200,
+    lastSweepTimestampSeconds: Math.floor(dayAfter.getTime() / 1000),
+    lastSweepOk: 0,
+    lastSweepArchivedDays: 0,
+    lastSweepUnavailableDays: 1,
+  });
+
+  // 4. Empty release table reports ok=1 with latestReleaseTimestampSeconds=0.
+  query.mockImplementation(async (sql: string) => {
+    if (sql.includes('MAX(released_at)')) {
+      return { rows: [{ latest_release_ts: '0', latest_day_ts: '0' }] };
+    }
+    return { rows: [] };
+  });
+  const emptySweep = await runArchiveSweep({ query }, { storeIpfs }, directory, initial, dayAfter);
+  expect(emptySweep.results).toEqual([]);
+  expect(emptySweep.snapshot.lastSweepOk).toBe(1);
+  expect(emptySweep.snapshot.latestReleaseTimestampSeconds).toBe(0);
+});
+
+test('parseArchiveMetricsPort is default-off when unset and rejects invalid ports', () => {
+  expect(parseArchiveMetricsPort(undefined)).toBeNull();
+  expect(parseArchiveMetricsPort('')).toBeNull();
+  expect(parseArchiveMetricsPort('   ')).toBeNull();
+  expect(parseArchiveMetricsPort('9196')).toBe(9196);
+  for (const bad of ['0', '65536', '-1', 'abc', '9196.5', '9196/metrics']) {
+    expect(() => parseArchiveMetricsPort(bad)).toThrow('Archive configuration unavailable');
+  }
+});
+
+test('startArchiveMetricsServer serves Prometheus gauges on GET /metrics only and reflects live updates', async () => {
+  let current = initialArchiveMetricsSnapshot();
+  const server = await startArchiveMetricsServer(0, () => current, '127.0.0.1');
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Loopback unavailable');
+    const base = `http://127.0.0.1:${address.port}`;
+
+    const initialResp = await fetch(`${base}/metrics`);
+    expect(initialResp.status).toBe(200);
+    expect(initialResp.headers.get('content-type')).toBe('text/plain; version=0.0.4; charset=utf-8');
+    expect(initialResp.headers.get('cache-control')).toBe('no-store');
+    expect(await initialResp.text()).toBe(formatArchiveMetrics(current));
+
+    current = {
+      latestReleaseTimestampSeconds: 1790906700,
+      latestDayTimestampSeconds: 1790812800,
+      lastSweepTimestampSeconds: 1790910000,
+      lastSweepOk: 1,
+      lastSweepArchivedDays: 2,
+      lastSweepUnavailableDays: 0,
+    };
+    const updatedText = await (await fetch(`${base}/metrics`)).text();
+    expect(updatedText).toContain('wrfcoin_weather_daily_release_latest_timestamp_seconds 1790906700\n');
+    expect(updatedText).toContain('wrfcoin_weather_daily_release_latest_day_timestamp_seconds 1790812800\n');
+    expect(updatedText).toContain('wrfcoin_weather_archive_last_sweep_timestamp_seconds 1790910000\n');
+    expect(updatedText).toContain('wrfcoin_weather_archive_last_sweep_ok 1\n');
+    expect(updatedText).toContain('wrfcoin_weather_archive_last_sweep_archived_days 2\n');
+    expect(updatedText).toContain('wrfcoin_weather_archive_last_sweep_unavailable_days 0\n');
+
+    expect((await fetch(`${base}/metrics`, { method: 'POST' })).status).toBe(405);
+    expect((await fetch(`${base}/`)).status).toBe(404);
+    expect((await fetch(`${base}/health`)).status).toBe(404);
+    expect((await fetch(`${base}/metrics?x=1`)).status).toBe(404);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
