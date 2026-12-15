@@ -534,7 +534,7 @@ describe('ed25519 login JWT → wallet routes (real requireAuth, mocked core4)',
       .get(`/api/wallet/${VECTOR.address}/nonce`)
       .set('Authorization', `Bearer ${token}`);
     expect(nonceRes.status).toBe(200);
-    expect(nonceRes.body).toEqual({ address: VECTOR.address, nonce: '3' });
+    expect(nonceRes.body).toEqual({ address: VECTOR.address, nonce: '3', transfer_fee: null });
     expect(mockFetchCore4Json.mock.calls[0][0]).toBe(`/addresses/${VECTOR.address}`);
 
     mockFetchCore4Json.mockResolvedValueOnce({ ok: true, status: 202, payload: { tx_id: 'tx-1' } });
