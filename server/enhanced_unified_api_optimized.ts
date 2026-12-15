@@ -1658,6 +1658,9 @@ async function startEnhancedUnifiedApiServer(): Promise<void> {
   // Owner decision 2026-11-01 (public status page): default-OFF public network status read, aggregate
   // numbers only (block pace, producers online by label, peers, node-pay epoch, scheduled upgrades).
   safeMount('/api/public/network-status',   './routes/public-network-status-routes');
+  // Listing-site supply endpoints (CoinMarketCap / CoinGecko Annex C): default-OFF bare JSON numbers
+  // in whole WRF computed directly from chain state (/transactions/stake/metrics, never the DB).
+  safeMount('/api/public/supply',           './routes/public-supply-routes');
   // backend#229 (owner demo queue 2026-11-01): default-OFF public proof card for one station reading,
   // read from the node (reward evidence + reveal scan + block), never from a backend table.
   safeMount('/api/proofs',                  './routes/proof-card-routes');

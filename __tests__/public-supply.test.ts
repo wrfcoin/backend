@@ -1,0 +1,321 @@
+/**
+ * Public supply reads for listing sites (CoinMarketCap / CoinGecko Annex C):
+ *   GET /api/public/supply/total        -> bare JSON number in whole WRF
+ *   GET /api/public/supply/circulating  -> bare JSON number in whole WRF
+ *
+ * Computed from chain state (/transactions/stake/metrics, never the backend DB), default OFF,
+ * 30/min per IP (shared Redis limiter), 30 s single-flight cache shared by both paths, no query
+ * parameters, upstream failures are 502/503/504 (never a fabricated 0).
+ */
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import express from 'express';
+import request from 'supertest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { formatBaseUnitsAsWrf } from '../server/routes/public-supply-routes';
+
+function redisFake() {
+  const sets = new Map<string, Array<{ score: number; member: string }>>();
+  return {
+    status: 'ready', on: jest.fn(), connect: jest.fn(async () => undefined), quit: jest.fn(async () => 'OK'), disconnect: jest.fn(),
+    ttl: jest.fn(async () => -2), exists: jest.fn(async () => 0), incr: jest.fn(async () => 1), expire: jest.fn(async () => 1),
+    setex: jest.fn(async () => 'OK'), del: jest.fn(async () => 1),
+    pipeline: () => {
+      const ops: Array<() => unknown> = [];
+      const p: any = {
+        zremrangebyscore: (k: string, min: number, max: number) => { ops.push(() => { sets.set(k, (sets.get(k) || []).filter((e) => e.score < min || e.score > max)); return 0; }); return p; },
+        zadd: (k: string, score: number, member: string) => { ops.push(() => { sets.set(k, [...(sets.get(k) || []), { score, member }]); return 1; }); return p; },
+        zcard: (k: string) => { ops.push(() => (sets.get(k) || []).length); return p; },
+        expire: () => { ops.push(() => 1); return p; },
+        exec: async () => ops.map((op) => [null, op()]),
+      };
+      return p;
+    },
+  };
+}
+jest.mock('ioredis', () => jest.fn().mockImplementation(() => (global as any).__supplyRedis));
+
+type Seen = { path: string; headers: http.IncomingHttpHeaders };
+type Reply = { status: number; json: unknown };
+const READER = 'reader-token-for-public-supply-test';
+
+const okMetrics = (over: Record<string, unknown> = {}): Reply => ({
+  status: 200,
+  json: {
+    account_count: 14,
+    total_stake_required: '250000000000',
+    total_stake_locked: '250000000000',       // 2,500 WRF locked (bonds/escrow/stake/forfeiture)
+    total_spendable_balance: '1234567800000', // 12,345.678 WRF circulating
+    total_earned_balance: '1484567800000',
+    network_stake_maturity_percent: 100.0,
+    ...over,
+  },
+});
+
+describe('formatBaseUnitsAsWrf', () => {
+  it.each([
+    [0n, '0'],
+    [1n, '0.00000001'],
+    [10n, '0.0000001'],
+    [100_000_000n, '1'],
+    [1_234_567_800_000n, '12345.678'],
+    [1_484_567_800_000n, '14845.678'],
+    [2_100_000_000_000_000n, '21000000'],
+    [2_099_999_999_999_999n, '20999999.99999999'],
+  ])('formats %s base units exactly as %s WRF', (units, expected) => {
+    expect(formatBaseUnitsAsWrf(units)).toBe(expected);
+  });
+
+  it('rejects negative values', () => {
+    expect(() => formatBaseUnitsAsWrf(-1n)).toThrow(RangeError);
+  });
+});
+
+describe('GET /api/public/supply/{total,circulating}', () => {
+  const envKeys = ['CORE4_API_URL', 'WRFCOIN_READER_TOKEN', 'PUBLIC_SUPPLY_READ_ENABLED', 'TRUSTED_PROXIES', 'DISABLE_FILE_LOG_TRANSPORTS'];
+  const saved = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
+  let seen: Seen[] = [];
+  let metricsReply: Reply = okMetrics();
+  let upstream: http.Server;
+  let clock = 1_000_000;
+
+  beforeAll(async () => {
+    upstream = http.createServer((req, res) => {
+      seen.push({ path: req.url ?? '', headers: req.headers });
+      res.writeHead(metricsReply.status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(metricsReply.json));
+    });
+    await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', () => r()));
+  });
+  afterAll(async () => {
+    for (const k of envKeys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+    await new Promise<void>((r) => upstream.close(() => r()));
+  });
+  beforeEach(() => {
+    jest.resetModules();
+    (global as any).__supplyRedis = redisFake();
+    Object.assign(process.env, {
+      CORE4_API_URL: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
+      WRFCOIN_READER_TOKEN: READER,
+      PUBLIC_SUPPLY_READ_ENABLED: 'true',
+      TRUSTED_PROXIES: '127.0.0.1,::1',
+      DISABLE_FILE_LOG_TRANSPORTS: 'true',
+    });
+    seen = [];
+    metricsReply = okMetrics();
+    clock = 1_000_000;
+  });
+  afterEach(() => { delete (global as any).__supplyRedis; });
+
+  function makeApp(deps: Record<string, unknown> = {}) {
+    const { createPublicSupplyRouter } = require('../server/routes/public-supply-routes');
+    const app = express();
+    app.use('/api/public/supply', createPublicSupplyRouter({ now: () => clock, ...deps }));
+    return app;
+  }
+
+  it('returns bare JSON numbers in whole WRF: total = spendable + locked, circulating = spendable only (excludes locked bonds/escrow/stake)', async () => {
+    const app = makeApp();
+    const total = await request(app)
+      .get('/api/public/supply/total')
+      .set('Authorization', 'Bearer caller-token-must-not-travel')
+      .set('x-request-id', 'caller-request-id');
+
+    expect(total.status).toBe(200);
+    expect(total.headers['content-type']).toMatch(/^application\/json/);
+    expect(total.headers['cache-control']).toBe('public, max-age=30');
+    expect(total.text).toBe('14845.678');
+    expect(JSON.parse(total.text)).toBe(14845.678);
+
+    // Circulating hits the same shared 30 s snapshot (no second upstream call) and excludes the 2,500 locked WRF.
+    const circ = await request(app).get('/api/public/supply/circulating');
+    expect(circ.status).toBe(200);
+    expect(circ.headers['content-type']).toMatch(/^application\/json/);
+    expect(circ.headers['cache-control']).toBe('public, max-age=30');
+    expect(circ.text).toBe('12345.678');
+    expect(JSON.parse(circ.text)).toBe(12345.678);
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0].path).toBe('/transactions/stake/metrics');
+    expect(seen[0].headers.authorization).toBe(`Bearer ${READER}`);
+    expect(seen[0].headers['x-request-id']).toBeUndefined();
+    expect(total.text).not.toContain(READER);
+  });
+
+  it('returns exact 0 at genesis (all accounts zero) without envelope', async () => {
+    metricsReply = okMetrics({ total_spendable_balance: '0', total_stake_locked: '0' });
+    const app = makeApp();
+    const t = await request(app).get('/api/public/supply/total');
+    const c = await request(app).get('/api/public/supply/circulating');
+    expect(t.status).toBe(200);
+    expect(t.text).toBe('0');
+    expect(c.status).toBe(200);
+    expect(c.text).toBe('0');
+  });
+
+  it('handles wrapped { ok: true, data } responses and large 21M-WRF base-unit totals without float loss', async () => {
+    metricsReply = {
+      status: 200,
+      json: {
+        ok: true,
+        data: {
+          total_spendable_balance: '2099999999999999', // 20,999,999.99999999 WRF
+          total_stake_locked: '1',                     // 0.00000001 WRF
+        },
+      },
+    };
+    const app = makeApp();
+    const total = await request(app).get('/api/public/supply/total');
+    const circ = await request(app).get('/api/public/supply/circulating');
+    expect(total.status).toBe(200);
+    expect(total.text).toBe('21000000');
+    expect(circ.status).toBe(200);
+    expect(circ.text).toBe('20999999.99999999');
+  });
+
+  it('shares a single-flight fetch across concurrent callers and refreshes after the 30 s TTL', async () => {
+    const app = makeApp();
+    const [a, b, c] = await Promise.all([
+      request(app).get('/api/public/supply/total'),
+      request(app).get('/api/public/supply/circulating'),
+      request(app).get('/api/public/supply/total'),
+    ]);
+    expect([a.status, b.status, c.status]).toEqual([200, 200, 200]);
+    expect(seen).toHaveLength(1);
+
+    clock += 29_999;
+    expect((await request(app).get('/api/public/supply/total')).status).toBe(200);
+    expect(seen).toHaveLength(1);
+
+    clock += 1;
+    metricsReply = okMetrics({ total_spendable_balance: '2000000000000', total_stake_locked: '500000000000' });
+    const refreshed = await request(app).get('/api/public/supply/total');
+    expect(refreshed.status).toBe(200);
+    expect(refreshed.text).toBe('25000');
+    expect(seen).toHaveLength(2);
+  });
+
+  it('is 404 when PUBLIC_SUPPLY_READ_ENABLED is off (default), before limiter or node', async () => {
+    delete process.env.PUBLIC_SUPPLY_READ_ENABLED;
+    const rateLimit = jest.fn((_req: unknown, _res: unknown, next: () => void) => next());
+    const app = makeApp({ rateLimit });
+    for (const p of ['/api/public/supply/total', '/api/public/supply/circulating']) {
+      const r = await request(app).get(p);
+      expect(r.status).toBe(404);
+      expect(r.headers['cache-control']).toBe('no-store');
+    }
+    expect(rateLimit).not.toHaveBeenCalled();
+    expect(seen).toHaveLength(0);
+  });
+
+  it.each([
+    '/api/public/supply/total?format=json',
+    '/api/public/supply/circulating?x=1',
+    '/api/public/supply/total?foo',
+  ])('rejects non-empty query string (%s) with 400 before hitting the node', async (url) => {
+    const r = await request(makeApp()).get(url);
+    expect(r.status).toBe(400);
+    expect(r.body.error.code).toBe('VALIDATION_ERROR');
+    expect(r.headers['cache-control']).toBe('no-store');
+    expect(seen).toHaveLength(0);
+  });
+
+  it('returns 503 when WRFCOIN_READER_TOKEN is missing, without calling the node', async () => {
+    delete process.env.WRFCOIN_READER_TOKEN;
+    const r = await request(makeApp()).get('/api/public/supply/total');
+    expect(r.status).toBe(503);
+    expect(r.body.error.code).toBe('CORE4_READER_CREDENTIAL_UNCONFIGURED');
+    expect(r.headers['cache-control']).toBe('no-store');
+    expect(seen).toHaveLength(0);
+  });
+
+  it.each([
+    ['HTTP 500 from node', { status: 500, json: { ok: false } }],
+    ['missing total_spendable_balance', okMetrics({ total_spendable_balance: undefined })],
+    ['missing total_stake_locked', okMetrics({ total_stake_locked: undefined })],
+    ['numeric float instead of decimal string', okMetrics({ total_spendable_balance: 12345 })],
+    ['negative decimal string', okMetrics({ total_spendable_balance: '-100' })],
+    ['leading zero string', okMetrics({ total_stake_locked: '0100' })],
+    ['non-object payload', { status: 200, json: 'not-an-object' }],
+  ])('fails closed with 502 on bad upstream (%s) and never fabricates 0', async (_label, badReply) => {
+    metricsReply = badReply;
+    const app = makeApp();
+    const r = await request(app).get('/api/public/supply/circulating');
+    expect(r.status).toBe(502);
+    expect(r.body.error.code).toBe('UPSTREAM_ERROR');
+    expect(r.headers['cache-control']).toBe('no-store');
+    // Failure is cached for 5 s so a broken node is not hammered.
+    const r2 = await request(app).get('/api/public/supply/total');
+    expect(r2.status).toBe(502);
+    expect(seen).toHaveLength(1);
+    clock += 5_000;
+    metricsReply = okMetrics();
+    const r3 = await request(app).get('/api/public/supply/total');
+    expect(r3.status).toBe(200);
+    expect(r3.text).toBe('14845.678');
+    expect(seen).toHaveLength(2);
+  });
+
+  it('returns 504 on upstream timeout', async () => {
+    const app = makeApp({
+      fetchCore4Json: async () => {
+        const err = new Error('aborted');
+        err.name = 'AbortError';
+        throw err;
+      },
+    });
+    const r = await request(app).get('/api/public/supply/total');
+    expect(r.status).toBe(504);
+    expect(r.body.error.code).toBe('UPSTREAM_TIMEOUT');
+    expect(r.headers['cache-control']).toBe('no-store');
+  });
+
+  it('enforces the shared 30/min per-IP rate limit across /total and /circulating', async () => {
+    const app = makeApp();
+    for (let i = 0; i < 30; i += 1) {
+      const path = i % 2 === 0 ? '/api/public/supply/total' : '/api/public/supply/circulating';
+      const r = await request(app).get(path).set('X-Forwarded-For', '198.51.100.7');
+      expect(r.status).toBe(200);
+    }
+    const blocked = await request(app).get('/api/public/supply/total').set('X-Forwarded-For', '198.51.100.7');
+    expect(blocked.status).toBe(429);
+    // A distinct IP still succeeds.
+    const other = await request(app).get('/api/public/supply/circulating').set('X-Forwarded-For', '198.51.100.8');
+    expect(other.status).toBe(200);
+    expect(seen).toHaveLength(1);
+  });
+
+  it('keeps an untrusted peer in its own bucket however it spoofs X-Forwarded-For', async () => {
+    process.env.TRUSTED_PROXIES = '10.9.9.9';
+    const app = makeApp();
+    for (let i = 0; i < 30; i += 1) {
+      const r = await request(app).get('/api/public/supply/total').set('X-Forwarded-For', `203.0.113.${i + 1}`);
+      expect(r.status).toBe(200);
+    }
+    const spoofed = await request(app).get('/api/public/supply/circulating').set('X-Forwarded-For', '192.0.2.77');
+    expect(spoofed.status).toBe(429);
+  });
+
+  it('returns 502 when the chain node is unreachable', async () => {
+    process.env.CORE4_API_URL = 'http://127.0.0.1:1';
+    const r = await request(makeApp()).get('/api/public/supply/total');
+    expect(r.status).toBe(502);
+    expect(r.body.error.code).toBe('UPSTREAM_ERROR');
+  });
+
+  it('fails closed with 503 if the rate limiter cannot initialize', async () => {
+    jest.doMock('../shared/middleware/rate-limit-redis.js', () => {
+      throw new Error('redis middleware unavailable');
+    });
+    const app = makeApp();
+    const r = await request(app).get('/api/public/supply/total');
+    expect(r.status).toBe(503);
+    expect(r.body.error.code).toBe('RATE_LIMIT_UNAVAILABLE');
+    expect(r.headers['cache-control']).toBe('no-store');
+    expect(seen).toHaveLength(0);
+    jest.dontMock('../shared/middleware/rate-limit-redis.js');
+  });
+});
