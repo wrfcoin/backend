@@ -3,7 +3,7 @@
  * The main API never starts this worker, and weather-ipfs-archive stays
  * strictly read-only on PostgreSQL.
  */
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   createChainObservationsReader,
@@ -71,7 +71,7 @@ async function run(): Promise<void> {
   try {
     const once = process.argv.includes('--once');
     while (!stop.signal.aborted) {
-      let lockClient: Awaited<ReturnType<Pool['connect']>> | null = null;
+      let lockClient: PoolClient | null = null;
       let acquired = false;
       try {
         lockClient = await pool.connect();
