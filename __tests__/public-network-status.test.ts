@@ -18,7 +18,7 @@ const NOW = Date.parse('2026-11-14T12:00:00Z');
 const STEP_S = 77;
 
 describe('GET /api/public/network-status', () => {
-  const envKeys = ['CORE4_API_URL', 'WRFCOIN_READER_TOKEN', 'NETWORK_STATUS_READ_ENABLED', 'NETWORK_STATUS_TARGET_BLOCK_SECONDS', 'DISABLE_FILE_LOG_TRANSPORTS'];
+  const envKeys = ['WRFCOIN_CHAIN_ID', 'WRFCOIN_NETWORK_ID', 'CORE4_API_URL', 'WRFCOIN_READER_TOKEN', 'NETWORK_STATUS_READ_ENABLED', 'NETWORK_STATUS_TARGET_BLOCK_SECONDS', 'DISABLE_FILE_LOG_TRANSPORTS'];
   const saved = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
   let seen: Array<{ path: string; query: string; auth: string | undefined }> = [];
   let tip = 25_000;
@@ -110,6 +110,8 @@ describe('GET /api/public/network-status', () => {
       NETWORK_STATUS_READ_ENABLED: 'true',
       DISABLE_FILE_LOG_TRANSPORTS: 'true',
     });
+    delete process.env.WRFCOIN_CHAIN_ID;
+    delete process.env.WRFCOIN_NETWORK_ID;
     delete process.env.NETWORK_STATUS_TARGET_BLOCK_SECONDS;
     seen = [];
     tip = 25_000;
@@ -205,7 +207,33 @@ describe('GET /api/public/network-status', () => {
     }
   });
 
-  it('publishes only chain 888 / "testnet", never a configured network or chain id', async () => {
+  it('publishes mainnet only when the configured pair matches the node', async () => {
+    process.env.WRFCOIN_CHAIN_ID = '111';
+    process.env.WRFCOIN_NETWORK_ID = 'mainnet';
+    infoIds = { chain_id: '111', network_id: 'mainnet' };
+    const r = await request(makeApp()).get('/api/public/network-status');
+    expect(r.body.network).toMatchObject({ chainId: '111', networkId: 'mainnet' });
+    expect(seen.filter(({ path }) => path === '/network/info')).toHaveLength(1);
+    infoIds = { chain_id: '888', network_id: 'testnet' };
+    const mismatch = await request(makeApp()).get('/api/public/network-status');
+    expect(mismatch.body.network).toMatchObject({ chainId: null, networkId: null });
+  });
+
+  it('withholds both ids on a partial match or a contradictory deployment', async () => {
+    infoIds = { chain_id: '888', network_id: 'mainnet' };
+    const mismatch = await request(makeApp()).get('/api/public/network-status');
+    expect(mismatch.body.network).toMatchObject({ chainId: null, networkId: null });
+    process.env.WRFCOIN_NETWORK_ID = 'mainnet';
+    process.env.WRFCOIN_CHAIN_ID = '888';
+    const invalid = await request(makeApp()).get('/api/public/network-status');
+    expect(invalid.body.network).toMatchObject({ chainId: null, networkId: null });
+    process.env.WRFCOIN_CHAIN_ID = '0111';
+    infoIds = { chain_id: '0111', network_id: 'mainnet' };
+    const padded = await request(makeApp()).get('/api/public/network-status');
+    expect(padded.body.network).toMatchObject({ chainId: null, networkId: null });
+  });
+
+  it('defaults to public testnet and withholds arbitrary node identifiers', async () => {
     for (const ids of [
       { chain_id: '888-tony-laptop', network_id: 'tony-home-lab' },
       { chain_id: '10.0.0.5', network_id: '192.0.2.17' },
