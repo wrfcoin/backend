@@ -8,9 +8,10 @@
  * backend table. The ladder rungs (node -> bonded node -> attester -> producer) as the node exposes them:
  *
  *   producers  core4 has NO route that lists the producer set (it lives in consensus state only). The
- *              names, keys and payout addresses below are core4's own compiled testnet genesis roster,
- *              native-chain/src/bin/launch_api/genesis_producer_pins.rs TESTNET_GENESIS_PRODUCER_SET
- *              (core4 origin/main 8390566). Activity is proven from the chain, not from that file: the
+ *              names, keys and payout addresses below are chain 888's genesis producer set
+ *              (infra testnet/cut-pins.env WRFCOIN_GENESIS_PRODUCER_SET, the value every 888 node runs with).
+ *              NOT core4's compiled genesis_producer_pins.rs: that is the pre-888 set, and n5-node-a is
+ *              paid at a different address on 888. Activity is proven from the chain, not from that file: the
  *              newest blocks are read one by one (/chain/block/<h>, producer_pubkey) and each key is
  *              counted. A key that signs blocks but is not in the roster is listed as an unnamed producer.
  *              Paid totals: /addresses/<payout> earned_balance_total.
@@ -65,9 +66,9 @@ export interface NetworkNodesDeps {
 
 export type ProducerPin = { producerId: string; publicKey: string; payoutAddress: string };
 
-/** core4 genesis_producer_pins.rs TESTNET_GENESIS_PRODUCER_SET (origin/main 8390566), copied verbatim. */
+/** Chain 888's genesis producer set (infra testnet/cut-pins.env; a test pins it against a copy of that value). */
 export const TESTNET_GENESIS_PRODUCER_ROSTER: readonly ProducerPin[] = Object.freeze([
-  { producerId: 'n5-node-a', publicKey: '1e5180e7add06bbe07cf2698ec9d4882ae1cfb54b13de67bae92a4e625ceec1a', payoutAddress: '0x680d51f7543ca70029866956376306d47ce60ed0' },
+  { producerId: 'n5-node-a', publicKey: '1e5180e7add06bbe07cf2698ec9d4882ae1cfb54b13de67bae92a4e625ceec1a', payoutAddress: '0x19147ee4e2057669db0d9ff98559266ebbff8cf9' },
   { producerId: 'producer-standby', publicKey: 'cd77a1f439ec6896727f585e81228795c8008c8f8db7763bb9c42afa8d119aaa', payoutAddress: '0x39ee2e595a55c71256282fe5c42a398594985b1a' },
   { producerId: 'mango-mini', publicKey: '1f7a4ec7699e361390cb89297a2b4441e676b17c95b122063eda25b1f64e0f1e', payoutAddress: '0xc536d2026661522cb8631b3c723d4af43784a990' },
 ]);
@@ -287,7 +288,7 @@ export function createNetworkNodesRouter(deps: NetworkNodesDeps = {}): express.R
 
     // Producers: newest blocks, read incrementally.
     let producers: NetworkNodesSnapshot['producers'] = {
-      status: 'unavailable', rosterSource: 'core4 genesis_producer_pins.rs (testnet genesis roster)', window: null, members: [], unrostered: [],
+      status: 'unavailable', rosterSource: 'chain 888 genesis producer set (infra testnet/cut-pins.env)', window: null, members: [], unrostered: [],
     };
     if (tip !== null && tip >= 1) {
       const from = Math.max(1, tip - PRODUCER_WINDOW_BLOCKS + 1);
