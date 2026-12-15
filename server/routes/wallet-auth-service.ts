@@ -346,10 +346,11 @@ export function walletLoginPurpose(network: string): string {
   return network === 'mainnet' ? 'Sign in to WRFCoin Mainnet.' : 'Sign in to WRFCoin Testnet.';
 }
 
-export function buildWalletLoginMessage(input: WalletLoginMessageInput): string {
+/** `network` names the network in the purpose line; omitted, the line is testnet's (unchanged bytes). */
+export function buildWalletLoginMessage(input: WalletLoginMessageInput & { network?: string }): string {
   const { getAddress } = require('ethers');
   const domain = new URL(input.origin).host;
-  return `${domain} wants you to sign in with your Ethereum account:\n${getAddress(input.address)}\n\nSign in to WRFCoin Testnet.\n\nURI: ${input.origin}\nVersion: 1\nChain ID: ${input.chainId}\nNonce: ${input.nonce}\nIssued At: ${input.issuedAt}\nExpiration Time: ${input.expirationTime}`;
+  return `${domain} wants you to sign in with your Ethereum account:\n${getAddress(input.address)}\n\n${walletLoginPurpose(input.network ?? 'testnet')}\n\nURI: ${input.origin}\nVersion: 1\nChain ID: ${input.chainId}\nNonce: ${input.nonce}\nIssued At: ${input.issuedAt}\nExpiration Time: ${input.expirationTime}`;
 }
 
 /**
@@ -607,7 +608,7 @@ export function createWalletAuthService(options: CreateWalletAuthServiceOptions 
     }
     return scheme === 'ed25519'
       ? buildEd25519WalletLoginMessage({ ...input, network: walletAuthNetwork })
-      : buildWalletLoginMessage(input);
+      : buildWalletLoginMessage({ ...input, network: walletAuthNetwork });
   }
 
   function parseSessionPublicKey(raw: unknown): string {
