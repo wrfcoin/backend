@@ -24,6 +24,7 @@ import {
   cellBounds,
   getTemperatureHistory,
   resolveDailyReleaseWriter,
+  resolveDailyReleaseWriterForRoute,
   type TransactionRunner,
 } from '../../server/services/temperature-history.js';
 
@@ -191,9 +192,31 @@ describe('getTemperatureHistory', () => {
       expect(after.calls).toHaveLength(2);
       expect(after.calls.some((c) => c.sql === RELEASE_SQL)).toBe(false);
 
-      // Conflicting writer config fails fast at router creation too.
-      process.env.WRFCOIN_WEATHER_DAILY_RELEASE_WRITER = 'legacy';
-      expect(() => createWeatherTemperatureHistoryRouter(run)).toThrow(/Conflicting daily release writer/);
+      // A typo or conflicting writer env on the public route path logs a warning
+      // and falls back to read-only ('onchain') instead of throwing / crashing.
+      const warnings: string[] = [];
+      process.env.WRFCOIN_WEATHER_DAILY_RELEASE_WRITER = 'on-chain';
+      delete process.env.WRFCOIN_WEATHER_DAILY_RELEASE_ENABLED;
+      expect(resolveDailyReleaseWriterForRoute(process.env, (m) => warnings.push(m))).toBe('onchain');
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toMatch(/Invalid WRFCOIN_WEATHER_DAILY_RELEASE_WRITER/);
+
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        expect(() => createWeatherTemperatureHistoryRouter(run)).not.toThrow();
+        const fallback = makeRunner([{ day: '2026-09-29', min_c: 10, max_c: 12, mean_c: 11, count_bucket: 10 }]);
+        const out = await getTemperatureHistory(fallback.run, { latE1: 400, lonE1: -1050, days: 1 }, new Date('2026-09-30T15:30:00Z'));
+        expect(out.sampleCount).toBe(10);
+        expect(fallback.calls.some((c) => c.sql === RELEASE_SQL)).toBe(false);
+        expect(warnSpy).toHaveBeenCalled();
+
+        // Conflicting legacy + enabled=true also falls back safely to read-only on the route.
+        process.env.WRFCOIN_WEATHER_DAILY_RELEASE_WRITER = 'legacy';
+        process.env.WRFCOIN_WEATHER_DAILY_RELEASE_ENABLED = 'true';
+        expect(() => createWeatherTemperatureHistoryRouter(run)).not.toThrow();
+      } finally {
+        warnSpy.mockRestore();
+      }
     } finally {
       if (prevEnabled === undefined) delete process.env.WRFCOIN_WEATHER_DAILY_RELEASE_ENABLED;
       else process.env.WRFCOIN_WEATHER_DAILY_RELEASE_ENABLED = prevEnabled;
