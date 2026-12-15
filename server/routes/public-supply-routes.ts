@@ -79,6 +79,7 @@ export const PUBLIC_SUPPLY_CACHE_TTL_MS = 30_000;
 export const PUBLIC_SUPPLY_FAILURE_TTL_MS = 5_000;
 export const WRF_DECIMALS = 8;
 export const BASE_UNITS_PER_WRF = 100_000_000n;
+export const MAX_SUPPLY_WRF = '21000000';
 
 const CALL_TIMEOUT_MS = 4_000;
 const BASE_UNITS_RE = /^(0|[1-9][0-9]{0,38})$/;
@@ -279,7 +280,7 @@ export function createPublicSupplyRouter(deps: PublicSupplyDeps = {}): express.R
     return entry.value;
   }
 
-  function serve(kind: 'total' | 'circulating'): RequestHandler {
+  function serve(kind: 'total' | 'circulating' | 'max'): RequestHandler {
     return (req, res, next) => {
       if (!enabled()) return notFound(res);
       getRateLimit().then(
@@ -289,9 +290,13 @@ export function createPublicSupplyRouter(deps: PublicSupplyDeps = {}): express.R
     };
   }
 
-  async function handle(kind: 'total' | 'circulating', req: Request, res: Response) {
+  async function handle(kind: 'total' | 'circulating' | 'max', req: Request, res: Response) {
     if (hasNonEmptyQuery(req)) {
       return fail(res, 400, 'VALIDATION_ERROR', 'This read takes no query parameters.');
+    }
+    if (kind === 'max') {
+      res.set('Cache-Control', 'public, max-age=3600');
+      return res.status(200).type('application/json; charset=utf-8').send(MAX_SUPPLY_WRF);
     }
     const token = readerToken();
     if (!token) {
@@ -311,6 +316,7 @@ export function createPublicSupplyRouter(deps: PublicSupplyDeps = {}): express.R
 
   router.get('/total', serve('total'));
   router.get('/circulating', serve('circulating'));
+  router.get('/max', serve('max'));
 
   return router;
 }
