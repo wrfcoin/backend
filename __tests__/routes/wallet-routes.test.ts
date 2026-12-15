@@ -492,6 +492,40 @@ describe('wallet-routes', () => {
       expect(res.body).not.toHaveProperty('from');
     });
 
+    it('returns core4\'s burned transfer fee as authoritative when the node reports one', async () => {
+      mockFetchCore4Json.mockImplementationOnce(async (path: string) => {
+        expect(path).toBe('/network/info');
+        return { ok: true, status: 200, payload: { transfer_fee: { active: true, scheduled: true, base_units: '5000' } } };
+      });
+      const res = mockRes();
+
+      await handler(mockReq({}, { to: TO, amount: '100000000' }), res);
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toEqual({
+        success: true,
+        amountBaseUnits: '100000000',
+        feeBaseUnits: '5000',
+        unit: 'integer base units',
+        currency: 'WRF',
+        authoritative: true,
+        source: 'core4-transfer-fee',
+        burned: true,
+        note: expect.stringContaining('burns it'),
+      });
+    });
+
+    it('returns an authoritative zero when core4 reports no fee in force', async () => {
+      mockFetchCore4Json.mockResolvedValueOnce({
+        ok: true, status: 200, payload: { transfer_fee: { active: false, scheduled: false, base_units: '0' } },
+      });
+      const res = mockRes();
+
+      await handler(mockReq({}, { to: TO, amount: '100000000' }), res);
+
+      expect(res.body).toMatchObject({ feeBaseUnits: '0', authoritative: true, source: 'core4-transfer-fee' });
+    });
+
     it.each([
       [{ amount: '1000' }],
       [{ to: 'not-an-address', amount: '1000' }],
@@ -1115,6 +1149,69 @@ describe('wallet-routes', () => {
         `/addresses/${OWNER}`,
         { headers: { authorization: `Bearer ${READER}` } },
       );
+    });
+
+    it('nonce: carries core4\'s burned transfer_fee when /network/info reports one', async () => {
+      mockFetchCore4Json
+        .mockResolvedValueOnce({ ok: true, status: 200, payload: { nonce: 9 } })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          payload: {
+            chain_id: '001',
+            transfer_fee: {
+              feature: 'transfer_fee_burn', active: true, scheduled: true, next_height: 3,
+              base_units: '5000', wrf: '0.00005', burned: true, sponsorable: true,
+            },
+          },
+        });
+      const res = mockRes();
+      const handler = getHandler(walletRoutes, 'GET', '/:address/nonce');
+
+      await handler(mockReq({ address: OWNER }, {}, {}, {}, { sub: OWNER }), res);
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toEqual({
+        address: OWNER,
+        nonce: '9',
+        transfer_fee: { active: true, scheduled: true, base_units: '5000', wrf: '0.00005', burned: true, sponsorable: true },
+      });
+      expect(mockFetchCore4Json).toHaveBeenNthCalledWith(2, '/network/info', {
+        headers: { authorization: `Bearer ${READER}` },
+      });
+    });
+
+    it.each([
+      ['active with a zero fee', { active: true, scheduled: true, base_units: '0' }],
+      ['inactive with a fee', { active: false, scheduled: true, base_units: '5000' }],
+      ['a number, not a decimal string', { active: true, scheduled: true, base_units: 5000 }],
+      ['above u64', { active: true, scheduled: true, base_units: '18446744073709551616' }],
+      ['a missing flag', { active: true, base_units: '5000' }],
+      ['not an object', 'none'],
+    ])('nonce: leaves transfer_fee out when core4\'s object is %s', async (_label, fee) => {
+      mockFetchCore4Json
+        .mockResolvedValueOnce({ ok: true, status: 200, payload: { nonce: 9 } })
+        .mockResolvedValueOnce({ ok: true, status: 200, payload: { transfer_fee: fee } });
+      const res = mockRes();
+      const handler = getHandler(walletRoutes, 'GET', '/:address/nonce');
+
+      await handler(mockReq({ address: OWNER }, {}, {}, {}, { sub: OWNER }), res);
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toEqual({ address: OWNER, nonce: '9' });
+    });
+
+    it('nonce: a failed /network/info read still returns the nonce, without transfer_fee', async () => {
+      mockFetchCore4Json
+        .mockResolvedValueOnce({ ok: true, status: 200, payload: { nonce: 9 } })
+        .mockRejectedValueOnce(new Error('node down'));
+      const res = mockRes();
+      const handler = getHandler(walletRoutes, 'GET', '/:address/nonce');
+
+      await handler(mockReq({ address: OWNER }, {}, {}, {}, { sub: OWNER }), res);
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toEqual({ address: OWNER, nonce: '9' });
     });
 
     it('nonce: another user\'s address → 403 and core4 is never called', async () => {
