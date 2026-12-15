@@ -3,7 +3,9 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
 import {
+  DAY_CUTOFF_MARGIN_SECONDS,
   INSERT_DAILY_RELEASE_SQL,
+  ONCHAIN_PUBLISH_DELAY_SECONDS,
   UPSERT_CURSOR_SQL,
   aggregateDailyReleases,
   createChainObservationsReader,
@@ -13,7 +15,12 @@ import {
   type ChainObservationItem,
   type ChainObservationsPage,
 } from '../server/services/weather-daily-release-materializer';
-import type { Queryable, TransactionRunner } from '../server/services/temperature-history';
+import {
+  PUBLISH_GRACE_SECONDS,
+  resolveDailyReleaseWriter,
+  type Queryable,
+  type TransactionRunner,
+} from '../server/services/temperature-history';
 
 function obs(overrides: Partial<ChainObservationItem> & { commitId: string; ownerAddress: string }): ChainObservationItem {
   return {
@@ -39,9 +46,15 @@ test('migration 0051_weather_daily_release_cursor is discovered by drizzle and s
   expect(ddlOnly).not.toMatch(/latitude|longitude|owner_address|station_id|temperature/i);
 });
 
-test('eligibleFinalizedDayBoundary enforces the 2h PUBLISH_GRACE_SECONDS cutoff on chain time', () => {
+test('eligibleFinalizedDayBoundary adds 1h safety margin over the 2h PUBLISH_GRACE_SECONDS cutoff on chain time', () => {
+  expect(DAY_CUTOFF_MARGIN_SECONDS).toBe(3600);
+  expect(ONCHAIN_PUBLISH_DELAY_SECONDS).toBe(PUBLISH_GRACE_SECONDS + 3600);
   expect(eligibleFinalizedDayBoundary(Date.parse('2026-10-02T01:59:59Z'))).toBe('2026-10-01');
-  expect(eligibleFinalizedDayBoundary(Date.parse('2026-10-02T02:00:00Z'))).toBe('2026-10-02');
+  // At 02:00:00Z and 02:59:59Z day 2026-10-01 is still inside the 1h attestation margin.
+  expect(eligibleFinalizedDayBoundary(Date.parse('2026-10-02T02:00:00Z'))).toBe('2026-10-01');
+  expect(eligibleFinalizedDayBoundary(Date.parse('2026-10-02T02:59:59Z'))).toBe('2026-10-01');
+  // Once settled chain time reaches D_end + 3h (03:00:00Z), day 2026-10-01 becomes eligible.
+  expect(eligibleFinalizedDayBoundary(Date.parse('2026-10-02T03:00:00Z'))).toBe('2026-10-02');
 });
 
 test('aggregateDailyReleases enforces 5 distinct owner_address (one operator with 5 stations stays suppressed)', () => {
@@ -167,8 +180,29 @@ test('materializeDailyReleasesOnce writes immutable releases, preserves midnight
     }),
   );
 
-  // Pass 1: settled at 2026-10-02T02:05Z (day 1 eligible, day 2 NOT eligible yet).
+  // Pass 0: settled at 2026-10-02T02:30Z (past 2h grace, still inside 1h safety margin):
+  // day 1 MUST NOT be materialized yet, and cursor must stay at 0 so nothing is skipped.
   const pass1Items = [...day1Items, day2EarlyItems[0], day1GraceItem];
+  const pass0 = await materializeDailyReleasesOnce({
+    run,
+    reader: async ({ after }): Promise<ChainObservationsPage> => ({
+      items: pass1Items.filter(item => item.height > after),
+      nextAfter: 25,
+      nextOffset: 0,
+      hasMore: false,
+      chainHeight: 30,
+      settledHeight: 25,
+      settledBlockTimestampMs: Date.parse('2026-10-02T02:30:00Z'),
+    }),
+  });
+  expect(pass0.daysMaterialized).toBe(0);
+  expect(pass0.cellsWritten).toBe(0);
+  // Cursor may advance past empty blocks 1..9, but must stop before day-1's
+  // earliest observation at height 10 so pass 1 re-reads all day-1 rows.
+  expect(pass0.cursorHeight).toBe(9);
+  expect(releaseTable.size).toBe(0);
+
+  // Pass 1: settled at 2026-10-02T03:05Z (past 2h grace + 1h margin: day 1 eligible, day 2 NOT eligible yet).
   const pass1 = await materializeDailyReleasesOnce({
     run,
     reader: async ({ after }): Promise<ChainObservationsPage> => ({
@@ -178,7 +212,7 @@ test('materializeDailyReleasesOnce writes immutable releases, preserves midnight
       hasMore: false,
       chainHeight: 30,
       settledHeight: 25,
-      settledBlockTimestampMs: Date.parse('2026-10-02T02:05:00Z'),
+      settledBlockTimestampMs: Date.parse('2026-10-02T03:05:00Z'),
     }),
   });
 
@@ -193,7 +227,7 @@ test('materializeDailyReleasesOnce writes immutable releases, preserves midnight
   expect(releaseTable.get('468:-921:2026-10-01')).toEqual([468, -921, '2026-10-01', 18, 25, 20, 0]);
   expect(executedSql.every(sql => !sql.includes('weather_submissions'))).toBe(true);
 
-  // Pass 2: settled at 2026-10-03T02:05Z (day 2 now eligible). Resumes from after=19!
+  // Pass 2: settled at 2026-10-03T03:05Z (day 2 now eligible). Resumes from after=19!
   let pass2After = -1;
   const pass2 = await materializeDailyReleasesOnce({
     run,
@@ -206,7 +240,7 @@ test('materializeDailyReleasesOnce writes immutable releases, preserves midnight
         hasMore: false,
         chainHeight: 45,
         settledHeight: 40,
-        settledBlockTimestampMs: Date.parse('2026-10-03T02:05:00Z'),
+        settledBlockTimestampMs: Date.parse('2026-10-03T03:05:00Z'),
       };
     },
   });
@@ -273,7 +307,26 @@ test('createChainObservationsReader sends Reader bearer token, finalized_only=tr
   await expect(failingReader({ after: 0, offset: 0, limit: 10 })).rejects.toThrow('Chain observations unavailable');
 });
 
-test('weather-daily-release-worker stays default-OFF when WRFCOIN_WEATHER_DAILY_RELEASE_ENABLED is unset', () => {
+test('weather-daily-release-worker stays default-OFF when unset and fails closed on conflicting writer config', () => {
+  expect(resolveDailyReleaseWriter({})).toBe('legacy');
+  expect(resolveDailyReleaseWriter({ WRFCOIN_WEATHER_DAILY_RELEASE_ENABLED: 'true' })).toBe('onchain');
+  expect(resolveDailyReleaseWriter({ WRFCOIN_WEATHER_DAILY_RELEASE_WRITER: 'onchain' })).toBe('onchain');
+  expect(resolveDailyReleaseWriter({
+    WRFCOIN_WEATHER_DAILY_RELEASE_WRITER: 'onchain',
+    WRFCOIN_WEATHER_DAILY_RELEASE_ENABLED: 'true',
+  })).toBe('onchain');
+  expect(() => resolveDailyReleaseWriter({
+    WRFCOIN_WEATHER_DAILY_RELEASE_WRITER: 'legacy',
+    WRFCOIN_WEATHER_DAILY_RELEASE_ENABLED: 'true',
+  })).toThrow(/Conflicting daily release writer/);
+  expect(() => resolveDailyReleaseWriter({
+    WRFCOIN_WEATHER_DAILY_RELEASE_WRITER: 'onchain',
+    WRFCOIN_WEATHER_DAILY_RELEASE_ENABLED: 'false',
+  })).toThrow(/Conflicting daily release writer/);
+  expect(() => resolveDailyReleaseWriter({
+    WRFCOIN_WEATHER_DAILY_RELEASE_WRITER: 'both',
+  })).toThrow(/Invalid WRFCOIN_WEATHER_DAILY_RELEASE_WRITER/);
+
   const res = spawnSync(
     process.execPath,
     ['--import', 'tsx', path.join(process.cwd(), 'server/weather-daily-release-worker.ts'), '--once'],
@@ -287,9 +340,30 @@ test('weather-daily-release-worker stays default-OFF when WRFCOIN_WEATHER_DAILY_
         DATABASE_URL: 'postgresql://127.0.0.1:1/x',
         REDIS_URL: 'redis://127.0.0.1:1',
         WRFCOIN_WEATHER_DAILY_RELEASE_ENABLED: '',
+        WRFCOIN_WEATHER_DAILY_RELEASE_WRITER: '',
       },
     },
   );
   expect(res.status).toBe(0);
   expect(res.stdout).toContain('"weatherDailyRelease":"disabled"');
+
+  const conflict = spawnSync(
+    process.execPath,
+    ['--import', 'tsx', path.join(process.cwd(), 'server/weather-daily-release-worker.ts'), '--once'],
+    {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      timeout: 30_000,
+      env: {
+        ...process.env,
+        NODE_ENV: 'test',
+        DATABASE_URL: 'postgresql://127.0.0.1:1/x',
+        REDIS_URL: 'redis://127.0.0.1:1',
+        WRFCOIN_WEATHER_DAILY_RELEASE_WRITER: 'legacy',
+        WRFCOIN_WEATHER_DAILY_RELEASE_ENABLED: 'true',
+      },
+    },
+  );
+  expect(conflict.status).toBe(1);
+  expect(conflict.stderr).toContain('"weatherDailyRelease":"unavailable"');
 });

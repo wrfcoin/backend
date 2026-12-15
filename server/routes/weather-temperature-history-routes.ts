@@ -5,6 +5,7 @@ import {
   DEFAULT_DAYS,
   MAX_DAYS,
   getTemperatureHistory,
+  resolveDailyReleaseWriter,
   type TransactionRunner,
 } from '../services/temperature-history.js';
 
@@ -42,6 +43,8 @@ function integerInRange(
 export function createWeatherTemperatureHistoryRouter(
   run?: TransactionRunner,
 ): express.Router {
+  // Fail fast on conflicting daily-release writer environment configuration.
+  resolveDailyReleaseWriter();
   const router = express.Router();
   router.use(authenticateJWT);
 

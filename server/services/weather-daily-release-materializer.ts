@@ -11,8 +11,10 @@
  *   - Zero raw observations or fine coordinates are persisted in Postgres.
  *   - Cell coordinates (`lat_e1`, `lon_e1`) arrive already quantized to 0.1 deg.
  *   - A UTC day D is materialized only once `settled_block_timestamp` has passed
- *     `D_end + PUBLISH_GRACE_SECONDS` (2 h), ensuring both block finality and
- *     completion of the oracle attestation window.
+ *     `D_end + PUBLISH_GRACE_SECONDS (2 h) + DAY_CUTOFF_MARGIN_SECONDS (1 h)`
+ *     (`ONCHAIN_PUBLISH_DELAY_SECONDS`, 3 h), ensuring both block finality and
+ *     ~1 h of chain time past the 2 h grace window for late reveals to attain
+ *     oracle attestation quorum before day D is sealed.
  *   - Only `provenance_class === 'real'` and `has_quorum === true` readings with
  *     finite temperature in `[MIN_TEMPERATURE_C, MAX_TEMPERATURE_C]`,
  *     `observed_at` inside UTC day D, and `block_timestamp <= D_end + grace` are
@@ -25,13 +27,17 @@
  */
 import { nodeHttpFetch } from '../../shared/core4-node-http.js';
 import {
+  DAY_CUTOFF_MARGIN_SECONDS,
   MAX_TEMPERATURE_C,
   MIN_DAY_CONTRIBUTORS,
   MIN_TEMPERATURE_C,
+  ONCHAIN_PUBLISH_DELAY_SECONDS,
   PUBLISH_GRACE_SECONDS,
   type Queryable,
   type TransactionRunner,
 } from './temperature-history.js';
+
+export { DAY_CUTOFF_MARGIN_SECONDS, ONCHAIN_PUBLISH_DELAY_SECONDS };
 
 export const MAX_PAGES_PER_PASS = 250;
 export const MAX_OBSERVATIONS_PER_PASS = 250_000;
@@ -108,10 +114,11 @@ function nextUtcDay(day: string): string {
 /**
  * Exclusive upper UTC day bound for final materialization: every UTC day D
  * strictly before the returned YYYY-MM-DD has satisfied
- * `D_end + PUBLISH_GRACE_SECONDS <= settledBlockTimestampMs`.
+ * `D_end + PUBLISH_GRACE_SECONDS (2 h) + DAY_CUTOFF_MARGIN_SECONDS (1 h) <= settledBlockTimestampMs`.
+ * Individual reading inclusion still checks `block_timestamp <= D_end + PUBLISH_GRACE_SECONDS`.
  */
 export function eligibleFinalizedDayBoundary(settledBlockTimestampMs: number): string {
-  return utcDayFromMs(settledBlockTimestampMs - PUBLISH_GRACE_SECONDS * 1000);
+  return utcDayFromMs(settledBlockTimestampMs - ONCHAIN_PUBLISH_DELAY_SECONDS * 1000);
 }
 
 export function roundHalfDegree(value: number): number {
@@ -459,9 +466,10 @@ export async function materializeDailyReleasesOnce(options: {
   }
 
   // If we did not finish scanning up to settled_height in this pass, only
-  // materialize days whose entire 2h grace window was covered by the blocks we
-  // actually scanned (strictly before the newest scanned observation's block
-  // timestamp). When we reached settled_height, use settled_block_timestamp.
+  // materialize days whose entire 2h grace + 1h cutoff margin was covered by
+  // the blocks we actually scanned (strictly before the newest scanned
+  // observation's block timestamp). When we reached settled_height, use
+  // settled_block_timestamp.
   let effectiveCutoffMs: number | null;
   if (reachedSettledTip) {
     effectiveCutoffMs = settledBlockTimestampMs;
@@ -474,7 +482,7 @@ export async function materializeDailyReleasesOnce(options: {
     effectiveCutoffMs = null;
   }
 
-  if (effectiveCutoffMs === null || effectiveCutoffMs <= PUBLISH_GRACE_SECONDS * 1000) {
+  if (effectiveCutoffMs === null || effectiveCutoffMs <= ONCHAIN_PUBLISH_DELAY_SECONDS * 1000) {
     return {
       pagesRead,
       observationsScanned: observations.length,
