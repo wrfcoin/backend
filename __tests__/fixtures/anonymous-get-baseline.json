@@ -93,6 +93,7 @@
     "/api/public/network-status/",
     "/api/public/station-history/:alias",
     "/api/public/supply/circulating",
+    "/api/public/supply/max",
     "/api/public/supply/total",
     "/api/pythia/bounties",
     "/api/pythia/events",

@@ -440,4 +440,22 @@ describe('GET /api/public/supply/{total,circulating}', () => {
     expect(seen).toHaveLength(0);
     jest.dontMock('../shared/middleware/rate-limit-redis.js');
   });
+
+  it('serves /max as bare JSON number 21000000 without calling the node, honoring flag, query lock and rate limit', async () => {
+    const app = makeApp();
+    const r = await request(app).get('/api/public/supply/max');
+    expect(r.status).toBe(200);
+    expect(r.headers['content-type']).toMatch(/^application\/json/);
+    expect(r.headers['cache-control']).toBe('public, max-age=3600');
+    expect(r.text).toBe('21000000');
+    expect(JSON.parse(r.text)).toBe(21_000_000);
+    expect(seen).toHaveLength(0);
+
+    const withQuery = await request(app).get('/api/public/supply/max?x=1');
+    expect(withQuery.status).toBe(400);
+
+    delete process.env.PUBLIC_SUPPLY_READ_ENABLED;
+    const off = await request(app).get('/api/public/supply/max');
+    expect(off.status).toBe(404);
+  });
 });
