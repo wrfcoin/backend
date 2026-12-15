@@ -3,9 +3,11 @@
  *   GET /api/public/supply/total        -> bare JSON number in whole WRF
  *   GET /api/public/supply/circulating  -> bare JSON number in whole WRF
  *
- * Computed from chain state (/transactions/stake/metrics, never the backend DB), default OFF,
- * 30/min per IP (shared Redis limiter), 30 s single-flight cache shared by both paths, no query
- * parameters, upstream failures are 502/503/504 (never a fabricated 0).
+ * Computed from chain state (/network/info supply_base_units.in_existence on mainnet/core4#292+,
+ * /transactions/stake/metrics spendable for circulating and as fallback on chain 888 when
+ * supply_base_units is omitted; never the backend DB). Default OFF, 30/min per IP (shared Redis
+ * limiter), 30 s single-flight cache shared by both paths, no query parameters, upstream failures
+ * are 502/503/504 (never a fabricated 0).
  */
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -52,6 +54,35 @@ const okMetrics = (over: Record<string, unknown> = {}): Reply => ({
   },
 });
 
+const okMainnetInfo = (over: Record<string, unknown> = {}): Reply => ({
+  status: 200,
+  json: {
+    network_id: 'mainnet',
+    chain_id: '001',
+    chain_height: 42,
+    supply_base_units: {
+      total_minted: '1600000000000',
+      total_burned: '15432200000',
+      // 15,845.678 WRF in existence = 12,345.678 spendable + 2,500 locked + 1,000 in proposal/paymaster/treasury/shielded
+      in_existence: '1584567800000',
+      reissuable_reserve: '15432200000',
+      never_issued: '2098400000000000',
+      node_reserves: '0',
+    },
+    ...over,
+  },
+});
+
+const okTestnet888Info = (over: Record<string, unknown> = {}): Reply => ({
+  status: 200,
+  json: {
+    network_id: 'testnet',
+    chain_id: '888',
+    chain_height: 55_000,
+    ...over,
+  },
+});
+
 describe('formatBaseUnitsAsWrf', () => {
   it.each([
     [0n, '0'],
@@ -76,14 +107,21 @@ describe('GET /api/public/supply/{total,circulating}', () => {
   const saved = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
   let seen: Seen[] = [];
   let metricsReply: Reply = okMetrics();
+  let infoReply: Reply = okMainnetInfo();
+  let metricsHandler: (() => Reply) | null = null;
+  let infoHandler: (() => Reply) | null = null;
   let upstream: http.Server;
   let clock = 1_000_000;
 
   beforeAll(async () => {
     upstream = http.createServer((req, res) => {
       seen.push({ path: req.url ?? '', headers: req.headers });
-      res.writeHead(metricsReply.status, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(metricsReply.json));
+      const reply =
+        req.url === '/network/info'
+          ? (infoHandler ? infoHandler() : infoReply)
+          : (metricsHandler ? metricsHandler() : metricsReply);
+      res.writeHead(reply.status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(reply.json));
     });
     await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', () => r()));
   });
@@ -106,6 +144,9 @@ describe('GET /api/public/supply/{total,circulating}', () => {
     });
     seen = [];
     metricsReply = okMetrics();
+    infoReply = okMainnetInfo();
+    metricsHandler = null;
+    infoHandler = null;
     clock = 1_000_000;
   });
   afterEach(() => { delete (global as any).__supplyRedis; });
@@ -117,7 +158,7 @@ describe('GET /api/public/supply/{total,circulating}', () => {
     return app;
   }
 
-  it('returns bare JSON numbers in whole WRF: total = spendable + locked, circulating = spendable only (excludes locked bonds/escrow/stake)', async () => {
+  it('on mainnet reads /total from supply_base_units.in_existence (capturing proposal/advisory/paymaster/treasury/shielded) and /circulating from total_spendable_balance', async () => {
     const app = makeApp();
     const total = await request(app)
       .get('/api/public/supply/total')
@@ -127,10 +168,11 @@ describe('GET /api/public/supply/{total,circulating}', () => {
     expect(total.status).toBe(200);
     expect(total.headers['content-type']).toMatch(/^application\/json/);
     expect(total.headers['cache-control']).toBe('public, max-age=30');
-    expect(total.text).toBe('14845.678');
-    expect(JSON.parse(total.text)).toBe(14845.678);
+    // 15,845.678 WRF includes the 1,000 WRF held in proposal/paymaster/treasury/shielded pools beyond spendable + locked.
+    expect(total.text).toBe('15845.678');
+    expect(JSON.parse(total.text)).toBe(15845.678);
 
-    // Circulating hits the same shared 30 s snapshot (no second upstream call) and excludes the 2,500 locked WRF.
+    // Circulating hits the same shared 30 s snapshot (no extra upstream calls) and excludes locked + pool deposits.
     const circ = await request(app).get('/api/public/supply/circulating');
     expect(circ.status).toBe(200);
     expect(circ.headers['content-type']).toMatch(/^application\/json/);
@@ -138,15 +180,41 @@ describe('GET /api/public/supply/{total,circulating}', () => {
     expect(circ.text).toBe('12345.678');
     expect(JSON.parse(circ.text)).toBe(12345.678);
 
-    expect(seen).toHaveLength(1);
-    expect(seen[0].path).toBe('/transactions/stake/metrics');
-    expect(seen[0].headers.authorization).toBe(`Bearer ${READER}`);
-    expect(seen[0].headers['x-request-id']).toBeUndefined();
+    expect(seen.map((s) => s.path).sort()).toEqual(['/network/info', '/transactions/stake/metrics']);
+    for (const s of seen) {
+      expect(s.headers.authorization).toBe(`Bearer ${READER}`);
+      expect(s.headers['x-request-id']).toBeUndefined();
+    }
     expect(total.text).not.toContain(READER);
   });
 
-  it('returns exact 0 at genesis (all accounts zero) without envelope', async () => {
+  it('on chain 888 (testnet without supply_base_units) falls back to total_spendable_balance + total_stake_locked for /total', async () => {
+    infoReply = okTestnet888Info();
+    const app = makeApp();
+    const total = await request(app).get('/api/public/supply/total');
+    const circ = await request(app).get('/api/public/supply/circulating');
+    expect(total.status).toBe(200);
+    expect(total.text).toBe('14845.678');
+    expect(circ.status).toBe(200);
+    expect(circ.text).toBe('12345.678');
+  });
+
+  it('on mainnet fails closed with 502 if supply_base_units is missing rather than under-reporting', async () => {
+    infoReply = { status: 200, json: { network_id: 'mainnet', chain_id: '001', chain_height: 5 } };
+    const r = await request(makeApp()).get('/api/public/supply/total');
+    expect(r.status).toBe(502);
+    expect(r.body.error.code).toBe('UPSTREAM_ERROR');
+    expect(r.headers['cache-control']).toBe('no-store');
+  });
+
+  it('returns exact 0 at genesis (all accounts and in_existence zero) without envelope', async () => {
     metricsReply = okMetrics({ total_spendable_balance: '0', total_stake_locked: '0' });
+    infoReply = okMainnetInfo({
+      supply_base_units: {
+        total_minted: '0', total_burned: '0', in_existence: '0',
+        reissuable_reserve: '0', never_issued: '2100000000000000', node_reserves: '0',
+      },
+    });
     const app = makeApp();
     const t = await request(app).get('/api/public/supply/total');
     const c = await request(app).get('/api/public/supply/circulating');
@@ -163,7 +231,20 @@ describe('GET /api/public/supply/{total,circulating}', () => {
         ok: true,
         data: {
           total_spendable_balance: '2099999999999999', // 20,999,999.99999999 WRF
-          total_stake_locked: '1',                     // 0.00000001 WRF
+          total_stake_locked: '0',
+        },
+      },
+    };
+    infoReply = {
+      status: 200,
+      json: {
+        ok: true,
+        data: {
+          network_id: 'mainnet',
+          chain_id: '001',
+          supply_base_units: {
+            in_existence: '2100000000000000', // 21,000,000 WRF (1 base unit in deposit pool)
+          },
         },
       },
     };
@@ -176,6 +257,33 @@ describe('GET /api/public/supply/{total,circulating}', () => {
     expect(circ.text).toBe('20999999.99999999');
   });
 
+  it('retries once if a block arrives between /network/info and /transactions/stake/metrics causing total < circulating', async () => {
+    let calls = 0;
+    infoHandler = () => {
+      calls += 1;
+      return okMainnetInfo({
+        supply_base_units: {
+          // First call sees older height (below spendable); second call sees consistent height.
+          in_existence: calls === 1 ? '1000000000000' : '1584567800000',
+        },
+      });
+    };
+    const app = makeApp();
+    const total = await request(app).get('/api/public/supply/total');
+    expect(total.status).toBe(200);
+    expect(total.text).toBe('15845.678');
+    expect(calls).toBe(2);
+  });
+
+  it('fails closed with 502 if total remains below circulating after retry', async () => {
+    infoReply = okMainnetInfo({
+      supply_base_units: { in_existence: '1000000000000' },
+    });
+    const r = await request(makeApp()).get('/api/public/supply/total');
+    expect(r.status).toBe(502);
+    expect(r.body.error.code).toBe('UPSTREAM_ERROR');
+  });
+
   it('shares a single-flight fetch across concurrent callers and refreshes after the 30 s TTL', async () => {
     const app = makeApp();
     const [a, b, c] = await Promise.all([
@@ -184,18 +292,19 @@ describe('GET /api/public/supply/{total,circulating}', () => {
       request(app).get('/api/public/supply/total'),
     ]);
     expect([a.status, b.status, c.status]).toEqual([200, 200, 200]);
-    expect(seen).toHaveLength(1);
+    expect(seen).toHaveLength(2); // 1 /transactions/stake/metrics + 1 /network/info
 
     clock += 29_999;
     expect((await request(app).get('/api/public/supply/total')).status).toBe(200);
-    expect(seen).toHaveLength(1);
+    expect(seen).toHaveLength(2);
 
     clock += 1;
     metricsReply = okMetrics({ total_spendable_balance: '2000000000000', total_stake_locked: '500000000000' });
+    infoReply = okMainnetInfo({ supply_base_units: { in_existence: '2600000000000' } });
     const refreshed = await request(app).get('/api/public/supply/total');
     expect(refreshed.status).toBe(200);
-    expect(refreshed.text).toBe('25000');
-    expect(seen).toHaveLength(2);
+    expect(refreshed.text).toBe('26000');
+    expect(seen).toHaveLength(4);
   });
 
   it('is 404 when PUBLIC_SUPPLY_READ_ENABLED is off (default), before limiter or node', async () => {
@@ -233,30 +342,36 @@ describe('GET /api/public/supply/{total,circulating}', () => {
   });
 
   it.each([
-    ['HTTP 500 from node', { status: 500, json: { ok: false } }],
-    ['missing total_spendable_balance', okMetrics({ total_spendable_balance: undefined })],
-    ['missing total_stake_locked', okMetrics({ total_stake_locked: undefined })],
-    ['numeric float instead of decimal string', okMetrics({ total_spendable_balance: 12345 })],
-    ['negative decimal string', okMetrics({ total_spendable_balance: '-100' })],
-    ['leading zero string', okMetrics({ total_stake_locked: '0100' })],
-    ['non-object payload', { status: 200, json: 'not-an-object' }],
-  ])('fails closed with 502 on bad upstream (%s) and never fabricates 0', async (_label, badReply) => {
-    metricsReply = badReply;
+    ['HTTP 500 from stake/metrics', () => { metricsReply = { status: 500, json: { ok: false } }; }],
+    ['HTTP 500 from /network/info', () => { infoReply = { status: 500, json: { ok: false } }; }],
+    ['missing total_spendable_balance', () => { metricsReply = okMetrics({ total_spendable_balance: undefined }); }],
+    ['missing total_stake_locked', () => { metricsReply = okMetrics({ total_stake_locked: undefined }); }],
+    ['numeric float instead of decimal string', () => { metricsReply = okMetrics({ total_spendable_balance: 12345 }); }],
+    ['negative decimal string', () => { metricsReply = okMetrics({ total_spendable_balance: '-100' }); }],
+    ['leading zero string', () => { metricsReply = okMetrics({ total_stake_locked: '0100' }); }],
+    ['non-object metrics payload', () => { metricsReply = { status: 200, json: 'not-an-object' }; }],
+    ['malformed supply_base_units (non-object)', () => { infoReply = okMainnetInfo({ supply_base_units: 'bad' }); }],
+    ['malformed supply_base_units.in_existence (number)', () => { infoReply = okMainnetInfo({ supply_base_units: { in_existence: 100 } }); }],
+    ['missing supply_base_units.in_existence', () => { infoReply = okMainnetInfo({ supply_base_units: { total_minted: '100' } }); }],
+  ])('fails closed with 502 on bad upstream (%s) and never fabricates 0', async (_label, arrange) => {
+    arrange();
     const app = makeApp();
     const r = await request(app).get('/api/public/supply/circulating');
     expect(r.status).toBe(502);
     expect(r.body.error.code).toBe('UPSTREAM_ERROR');
     expect(r.headers['cache-control']).toBe('no-store');
     // Failure is cached for 5 s so a broken node is not hammered.
+    const countAfterFirst = seen.length;
     const r2 = await request(app).get('/api/public/supply/total');
     expect(r2.status).toBe(502);
-    expect(seen).toHaveLength(1);
+    expect(seen).toHaveLength(countAfterFirst);
     clock += 5_000;
     metricsReply = okMetrics();
+    infoReply = okMainnetInfo();
     const r3 = await request(app).get('/api/public/supply/total');
     expect(r3.status).toBe(200);
-    expect(r3.text).toBe('14845.678');
-    expect(seen).toHaveLength(2);
+    expect(r3.text).toBe('15845.678');
+    expect(seen).toHaveLength(countAfterFirst + 2);
   });
 
   it('returns 504 on upstream timeout', async () => {
@@ -282,10 +397,9 @@ describe('GET /api/public/supply/{total,circulating}', () => {
     }
     const blocked = await request(app).get('/api/public/supply/total').set('X-Forwarded-For', '198.51.100.7');
     expect(blocked.status).toBe(429);
-    // A distinct IP still succeeds.
     const other = await request(app).get('/api/public/supply/circulating').set('X-Forwarded-For', '198.51.100.8');
     expect(other.status).toBe(200);
-    expect(seen).toHaveLength(1);
+    expect(seen).toHaveLength(2);
   });
 
   it('keeps an untrusted peer in its own bucket however it spoofs X-Forwarded-For', async () => {

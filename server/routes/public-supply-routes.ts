@@ -5,26 +5,34 @@
  *   GET /api/public/supply/circulating  -> bare JSON number in whole WRF (e.g. `12000.5` or `0`)
  *
  * Both values are computed directly from chain state (never from the backend database), using the
- * node's height-cached `GET /transactions/stake/metrics` endpoint with the backend's own Reader
- * credential (`WRFCOIN_READER_TOKEN`). The route carries no hardcoded chain or network id, so it
- * serves chain 888 (testnet) today and chain "001" (mainnet) unchanged once `CORE4_API_URL` points
- * to a mainnet node.
+ * configured `core4` node with the backend's own Reader credential (`WRFCOIN_READER_TOKEN`). The
+ * route reads both `GET /network/info` and `GET /transactions/stake/metrics` in a single cached
+ * snapshot and serves chain 888 (testnet) today and chain "001" (mainnet) once `CORE4_API_URL`
+ * points to a mainnet node.
  *
- * Exact definitions (matching core4 `State::supply_ledger()` / `INV-SUPPLY-1`):
- *   - `circulating_base_units = total_spendable_balance`
+ * Exact definitions (matching core4 `State::supply_ledger()` / `INV-SUPPLY-1` and `core4#292`):
+ *   - `circulating_base_units = total_spendable_balance` (from `GET /transactions/stake/metrics`)
  *       Sum of `account.spendable_balance` across all on-chain accounts. Strictly excludes:
  *         * locked node bonds / bond escrow accounts (`spendable_balance == 0`, `stake_locked == amount`),
  *         * locked protocol stake (`account.stake_locked`),
  *         * slashed / forfeiture sink balances (`spendable_balance == 0`, `stake_locked == balance`),
  *         * burned coins (transfer fee burns debit `balance` and `spendable_balance` directly),
- *         * any in-flight governance proposal deposits, paymaster deposits, treasury reserves, or
- *           shielded pool balances (all debited from `spendable_balance` while held).
- *   - `total_base_units = total_spendable_balance + total_stake_locked`
- *       Sum of all live on-chain account balances (spendable + locked bonds/escrow/stake), net of
- *       burned coins and excluding unissued/unclaimed future emission. On chain 888 and at mainnet
- *       launch, non-account pools (governance treasury, proposal deposits, paymaster deposits,
- *       shielded pool) are zero, so `total_spendable_balance + total_stake_locked` equals
- *       `SupplyLedger::held()`.
+ *         * active governance / advisory proposal deposits, paymaster deposits, governance treasury
+ *           reserves, and shielded pool balances (all debited from `spendable_balance` while held).
+ *       Team-run producer and attester accounts have no lock/vesting restriction and are included
+ *       in circulating supply (and disclosed separately in the published team-keys document).
+ *   - `total_base_units`:
+ *       * On mainnet (and any node exposing `supply_base_units.in_existence` on `GET /network/info`,
+ *         introduced by `core4#292`): uses `supply_base_units.in_existence` directly. This is the
+ *         state-root-committed count of all coins currently in existence (`minted - burned`, equal
+ *         to `SupplyLedger::held()`), so it includes account spendable balances, locked bonds/stake,
+ *         forfeiture sink, active governance/advisory/paymaster deposits, governance treasury, and
+ *         shielded pool, while excluding burned coins and unissued/unclaimed future emission. If a
+ *         mainnet node (`chain_id === "001"` or `network_id === "mainnet"`) omits `supply_base_units`,
+ *         this route fails closed with 502 rather than under-reporting.
+ *       * On chain 888 (testnet nodes predating the mainnet committed recycling journal, which omit
+ *         `supply_base_units` on `/network/info`): falls back to
+ *         `total_spendable_balance + total_stake_locked` from `GET /transactions/stake/metrics`.
  *
  * Conversion to whole WRF uses exact BigInt division by `10^8` (`1 WRF = 100,000,000` base units),
  * trimming trailing fractional zeros and never passing through IEEE-754 floating point.
@@ -46,6 +54,7 @@ export interface PublicSupplySnapshot {
   circulatingBaseUnits: bigint;
   totalWrf: string;
   circulatingWrf: string;
+  totalSource: 'in_existence' | 'accounts_fallback';
 }
 
 type ReadResult =
@@ -73,6 +82,7 @@ export const BASE_UNITS_PER_WRF = 100_000_000n;
 
 const CALL_TIMEOUT_MS = 4_000;
 const BASE_UNITS_RE = /^(0|[1-9][0-9]{0,38})$/;
+const MAX_CONSISTENCY_ATTEMPTS = 2;
 
 const enabled = () => process.env.PUBLIC_SUPPLY_READ_ENABLED === 'true';
 
@@ -137,6 +147,12 @@ function hasNonEmptyQuery(req: Request): boolean {
   return qIndex !== -1 && raw.slice(qIndex + 1).length > 0;
 }
 
+function isMainnetInfo(info: Record<string, unknown>): boolean {
+  const chainId = typeof info.chain_id === 'string' || typeof info.chain_id === 'number' ? String(info.chain_id).trim() : '';
+  const networkId = typeof info.network_id === 'string' ? info.network_id.trim().toLowerCase() : '';
+  return chainId === '001' || networkId === 'mainnet';
+}
+
 export function createPublicSupplyRouter(deps: PublicSupplyDeps = {}): express.Router {
   const router = express.Router();
   const now = deps.now ?? Date.now;
@@ -156,20 +172,26 @@ export function createPublicSupplyRouter(deps: PublicSupplyDeps = {}): express.R
 
   let snapshot: { expiresAt: number; value: Promise<ReadResult> } | null = null;
 
-  async function load(token: string): Promise<ReadResult> {
+  async function loadOnce(token: string): Promise<ReadResult | { kind: 'height_skew' }> {
     try {
       const fetchCore4Json = await getFetch();
       // Only the server credential: no caller header reaches a shared cached read.
-      const reply = await fetchCore4Json('/transactions/stake/metrics', {
+      const opts = {
         headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
         timeoutMs: CALL_TIMEOUT_MS,
-      });
-      if (!reply.ok) return { kind: 'upstream_error' };
-      const data = unwrap(reply.payload);
-      if (!data) return { kind: 'upstream_error' };
+      };
+      const [metricsReply, infoReply] = await Promise.all([
+        fetchCore4Json('/transactions/stake/metrics', opts),
+        fetchCore4Json('/network/info', opts),
+      ]);
+      if (!metricsReply.ok || !infoReply.ok) return { kind: 'upstream_error' };
 
-      const spendableRaw = data.total_spendable_balance;
-      const lockedRaw = data.total_stake_locked;
+      const metrics = unwrap(metricsReply.payload);
+      const info = unwrap(infoReply.payload);
+      if (!metrics || !info) return { kind: 'upstream_error' };
+
+      const spendableRaw = metrics.total_spendable_balance;
+      const lockedRaw = metrics.total_stake_locked;
       if (
         typeof spendableRaw !== 'string' ||
         !BASE_UNITS_RE.test(spendableRaw) ||
@@ -181,7 +203,37 @@ export function createPublicSupplyRouter(deps: PublicSupplyDeps = {}): express.R
 
       const circulatingBaseUnits = BigInt(spendableRaw);
       const lockedBaseUnits = BigInt(lockedRaw);
-      const totalBaseUnits = circulatingBaseUnits + lockedBaseUnits;
+
+      let totalBaseUnits: bigint;
+      let totalSource: PublicSupplySnapshot['totalSource'];
+      const supplyObj = info.supply_base_units;
+
+      if (supplyObj !== undefined && supplyObj !== null) {
+        if (typeof supplyObj !== 'object' || Array.isArray(supplyObj)) {
+          return { kind: 'upstream_error' };
+        }
+        const inExistenceRaw = (supplyObj as Record<string, unknown>).in_existence;
+        if (typeof inExistenceRaw !== 'string' || !BASE_UNITS_RE.test(inExistenceRaw)) {
+          return { kind: 'upstream_error' };
+        }
+        totalBaseUnits = BigInt(inExistenceRaw);
+        totalSource = 'in_existence';
+      } else {
+        // Mainnet nodes (core4#292+) MUST provide supply_base_units.in_existence so total supply
+        // includes active proposal/advisory/paymaster deposits, treasury, and shielded pool.
+        // Fail closed on mainnet rather than under-reporting with account balances alone.
+        if (isMainnetInfo(info)) {
+          return { kind: 'upstream_error' };
+        }
+        // Testnet chain 888 nodes omit supply_base_units because they predate the mainnet
+        // committed recycling journal; fall back to sum of account spendable + locked.
+        totalBaseUnits = circulatingBaseUnits + lockedBaseUnits;
+        totalSource = 'accounts_fallback';
+      }
+
+      if (totalBaseUnits < circulatingBaseUnits) {
+        return { kind: 'height_skew' };
+      }
 
       return {
         kind: 'ok',
@@ -190,11 +242,20 @@ export function createPublicSupplyRouter(deps: PublicSupplyDeps = {}): express.R
           circulatingBaseUnits,
           totalWrf: formatBaseUnitsAsWrf(totalBaseUnits),
           circulatingWrf: formatBaseUnitsAsWrf(circulatingBaseUnits),
+          totalSource,
         },
       };
     } catch (error) {
       return { kind: isTimeout(error) ? 'upstream_timeout' : 'upstream_error' };
     }
+  }
+
+  async function load(token: string): Promise<ReadResult> {
+    for (let attempt = 0; attempt < MAX_CONSISTENCY_ATTEMPTS; attempt += 1) {
+      const result = await loadOnce(token);
+      if (result.kind !== 'height_skew') return result;
+    }
+    return { kind: 'upstream_error' };
   }
 
   function read(token: string): Promise<ReadResult> {
