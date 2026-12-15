@@ -65,10 +65,60 @@ export const DEFAULT_DAYS = 14;
 export const STATEMENT_TIMEOUT_MS = 5000;
 /** A completed UTC day is published this long after it ends; later-received rows never count toward it. */
 export const PUBLISH_GRACE_SECONDS = 7200;
+/**
+ * Extra safety margin (1 h) above PUBLISH_GRACE_SECONDS (2 h) for the on-chain
+ * materializer's day cutoff so reveals arriving right at D_end + 2 h still have
+ * ~1 h of chain time to reach oracle attestation quorum and finality before day
+ * D is sealed.
+ */
+export const DAY_CUTOFF_MARGIN_SECONDS = 3600;
+export const ONCHAIN_PUBLISH_DELAY_SECONDS = PUBLISH_GRACE_SECONDS + DAY_CUTOFF_MARGIN_SECONDS;
 export const MIN_DAY_CONTRIBUTORS = 5;
 export const MIN_TEMPERATURE_C = -90;
 export const MAX_TEMPERATURE_C = 60;
 export const MIN_QUALITY_SCORE = 50;
+
+export type DailyReleaseWriter = 'legacy' | 'onchain';
+
+/**
+ * Single-writer guard for `weather_temperature_daily_release`.
+ *
+ * Only one writer may be enabled at a time:
+ * - `'legacy'` (default): `getTemperatureHistory` runs `RELEASE_SQL` from
+ *   `weather_submissions` before serving; the on-chain worker stays disabled.
+ * - `'onchain'` (`WRFCOIN_WEATHER_DAILY_RELEASE_ENABLED=true` or
+ *   `WRFCOIN_WEATHER_DAILY_RELEASE_WRITER=onchain`): the on-chain materializer
+ *   worker is the sole writer, and `getTemperatureHistory` serves read-only
+ *   from `weather_temperature_daily_release` without executing `RELEASE_SQL`.
+ *
+ * Conflicting or unknown values throw so two writers can never be enabled together.
+ */
+export function resolveDailyReleaseWriter(
+  env: NodeJS.ProcessEnv = process.env,
+): DailyReleaseWriter {
+  const rawWriter = (env.WRFCOIN_WEATHER_DAILY_RELEASE_WRITER || '').trim().toLowerCase();
+  const rawEnabled = (env.WRFCOIN_WEATHER_DAILY_RELEASE_ENABLED || '').trim().toLowerCase();
+  if (rawWriter !== '' && rawWriter !== 'legacy' && rawWriter !== 'onchain') {
+    throw new Error('Invalid WRFCOIN_WEATHER_DAILY_RELEASE_WRITER');
+  }
+  if (rawEnabled !== '' && rawEnabled !== 'true' && rawEnabled !== 'false') {
+    throw new Error('Invalid WRFCOIN_WEATHER_DAILY_RELEASE_ENABLED');
+  }
+  const enabledOnchain = rawEnabled === 'true';
+  const explicitDisabled = rawEnabled === 'false';
+  if (rawWriter === 'legacy' && enabledOnchain) {
+    throw new Error(
+      'Conflicting daily release writer configuration: legacy writer cannot be enabled with WRFCOIN_WEATHER_DAILY_RELEASE_ENABLED=true',
+    );
+  }
+  if (rawWriter === 'onchain' && explicitDisabled) {
+    throw new Error(
+      'Conflicting daily release writer configuration: onchain writer cannot be combined with WRFCOIN_WEATHER_DAILY_RELEASE_ENABLED=false',
+    );
+  }
+  if (rawWriter === 'onchain' || enabledOnchain) return 'onchain';
+  return 'legacy';
+}
 
 export interface DailyTemperature {
   date: string;
@@ -157,15 +207,17 @@ export async function getTemperatureHistory(
   run: TransactionRunner,
   input: { latE1: number; lonE1: number; days: number },
   now: Date = new Date(),
+  options?: { writer?: DailyReleaseWriter },
 ): Promise<TemperatureHistory> {
+  const writer = options?.writer ?? resolveDailyReleaseWriter();
   const { latE1, lonE1, days } = input;
   const lat = cellBounds(latE1);
   const lon = cellBounds(lonE1);
-  // Published UTC days only: day D is published once D_end + grace has passed, so
-  // the window is [today' - days, today') where today' is the UTC day of
-  // (now - grace). The current day, and the days still inside the grace period,
-  // are never included.
-  const visibleUntil = new Date(now.getTime() - PUBLISH_GRACE_SECONDS * 1000);
+  // Published UTC days only: legacy writer publishes after PUBLISH_GRACE_SECONDS (2 h);
+  // on-chain writer seals after ONCHAIN_PUBLISH_DELAY_SECONDS (2 h grace + 1 h margin).
+  // The current day, and days still inside the delay window, are never included.
+  const delaySeconds = writer === 'onchain' ? ONCHAIN_PUBLISH_DELAY_SECONDS : PUBLISH_GRACE_SECONDS;
+  const visibleUntil = new Date(now.getTime() - delaySeconds * 1000);
   const today = new Date(
     Date.UTC(visibleUntil.getUTCFullYear(), visibleUntil.getUTCMonth(), visibleUntil.getUTCDate()),
   );
@@ -183,7 +235,12 @@ export async function getTemperatureHistory(
     // SET LOCAL: the database cancels each statement at the deadline; a cancelled
     // statement aborts the transaction, so nothing later is started.
     await tx.execute('SELECT set_config(\'statement_timeout\', $1, true)', [String(STATEMENT_TIMEOUT_MS)]);
-    await tx.execute(RELEASE_SQL, releaseParams);
+    // Single-writer guard: only run the legacy weather_submissions release INSERT
+    // when 'legacy' is the active writer; in 'onchain' mode this endpoint is
+    // strictly read-only on weather_temperature_daily_release.
+    if (writer === 'legacy') {
+      await tx.execute(RELEASE_SQL, releaseParams);
+    }
     return tx.execute(SERVE_SQL, [latE1, lonE1, utcDay(from), utcDay(today)]);
   });
 

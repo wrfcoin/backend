@@ -23,6 +23,7 @@ import {
   SERVE_SQL,
   cellBounds,
   getTemperatureHistory,
+  resolveDailyReleaseWriter,
   type TransactionRunner,
 } from '../../server/services/temperature-history.js';
 
@@ -164,6 +165,41 @@ describe('getTemperatureHistory', () => {
   it('the serve SQL reads only the release table and selects no identifiers or coordinates', () => {
     expect(SERVE_SQL).toMatch(/FROM weather_temperature_daily_release/);
     expect(SERVE_SQL).not.toMatch(/weather_submissions|latitude|longitude|station_id|wallet_address|device_id|contributor/);
+  });
+
+  it('single-writer guard: when onchain writer is active, getTemperatureHistory never runs RELEASE_SQL and uses the 3h cutoff', async () => {
+    const prevEnabled = process.env.WRFCOIN_WEATHER_DAILY_RELEASE_ENABLED;
+    const prevWriter = process.env.WRFCOIN_WEATHER_DAILY_RELEASE_WRITER;
+    try {
+      process.env.WRFCOIN_WEATHER_DAILY_RELEASE_ENABLED = 'true';
+      delete process.env.WRFCOIN_WEATHER_DAILY_RELEASE_WRITER;
+      expect(resolveDailyReleaseWriter()).toBe('onchain');
+
+      const { run, calls } = makeRunner([{ day: '2026-09-30', min_c: 10, max_c: 12, mean_c: 11, count_bucket: 10 }]);
+      // At 02:30Z (inside +1h margin over 2h grace), 2026-09-30 is not yet visible in onchain mode.
+      const beforeMargin = await getTemperatureHistory(run, { latE1: 400, lonE1: -1050, days: 2 }, new Date('2026-10-01T02:30:00Z'));
+      expect(beforeMargin.window).toEqual({ from: '2026-09-28', to: '2026-09-29' });
+      expect(calls).toHaveLength(2);
+      expect(calls.some((c) => c.sql === RELEASE_SQL)).toBe(false);
+      expect(calls[1].sql).toBe(SERVE_SQL);
+
+      // At 03:00Z (past 2h grace + 1h margin), 2026-09-30 is visible and still strictly read-only.
+      const after = makeRunner([{ day: '2026-09-30', min_c: 10, max_c: 12, mean_c: 11, count_bucket: 10 }]);
+      const afterMargin = await getTemperatureHistory(after.run, { latE1: 400, lonE1: -1050, days: 2 }, new Date('2026-10-01T03:00:00Z'));
+      expect(afterMargin.window).toEqual({ from: '2026-09-29', to: '2026-09-30' });
+      expect(afterMargin.sampleCount).toBe(10);
+      expect(after.calls).toHaveLength(2);
+      expect(after.calls.some((c) => c.sql === RELEASE_SQL)).toBe(false);
+
+      // Conflicting writer config fails fast at router creation too.
+      process.env.WRFCOIN_WEATHER_DAILY_RELEASE_WRITER = 'legacy';
+      expect(() => createWeatherTemperatureHistoryRouter(run)).toThrow(/Conflicting daily release writer/);
+    } finally {
+      if (prevEnabled === undefined) delete process.env.WRFCOIN_WEATHER_DAILY_RELEASE_ENABLED;
+      else process.env.WRFCOIN_WEATHER_DAILY_RELEASE_ENABLED = prevEnabled;
+      if (prevWriter === undefined) delete process.env.WRFCOIN_WEATHER_DAILY_RELEASE_WRITER;
+      else process.env.WRFCOIN_WEATHER_DAILY_RELEASE_WRITER = prevWriter;
+    }
   });
 });
 

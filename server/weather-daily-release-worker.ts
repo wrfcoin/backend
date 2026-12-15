@@ -3,13 +3,20 @@
  * The main API never starts this worker, and weather-ipfs-archive stays
  * strictly read-only on PostgreSQL.
  */
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   createChainObservationsReader,
   materializeDailyReleasesOnce,
 } from './services/weather-daily-release-materializer.js';
-import type { TransactionRunner } from './services/temperature-history.js';
+import {
+  resolveDailyReleaseWriter,
+  type TransactionRunner,
+} from './services/temperature-history.js';
+
+// Dedicated Postgres advisory lock key for weather-daily-release-worker so two
+// concurrent worker instances can never overlap scan/write passes.
+const DAILY_RELEASE_WORKER_LOCK_ID = 77410051;
 
 function poolTransactionRunner(pool: Pool): TransactionRunner {
   return async (callback) => {
@@ -38,7 +45,8 @@ function poolTransactionRunner(pool: Pool): TransactionRunner {
 }
 
 async function run(): Promise<void> {
-  if (process.env.WRFCOIN_WEATHER_DAILY_RELEASE_ENABLED !== 'true') {
+  const writer = resolveDailyReleaseWriter(process.env);
+  if (writer !== 'onchain') {
     console.log(JSON.stringify({ weatherDailyRelease: 'disabled' }));
     return;
   }
@@ -51,7 +59,7 @@ async function run(): Promise<void> {
   const reader = createChainObservationsReader(nodeUrl, readerToken);
   const pool = new Pool({
     connectionString: databaseUrl,
-    max: 2,
+    max: 3,
     connectionTimeoutMillis: 5_000,
     statement_timeout: 10_000,
   });
@@ -63,14 +71,37 @@ async function run(): Promise<void> {
   try {
     const once = process.argv.includes('--once');
     while (!stop.signal.aborted) {
+      let lockClient: PoolClient | null = null;
+      let acquired = false;
       try {
-        const summary = await materializeDailyReleasesOnce({ run: runner, reader });
-        console.log(JSON.stringify({ weatherDailyRelease: summary }));
+        lockClient = await pool.connect();
+        const lockRes = await lockClient.query(
+          'SELECT pg_try_advisory_lock($1::bigint) AS acquired',
+          [DAILY_RELEASE_WORKER_LOCK_ID],
+        );
+        acquired = lockRes.rows[0]?.acquired === true;
+        if (!acquired) {
+          console.log(JSON.stringify({ weatherDailyRelease: 'busy' }));
+        } else {
+          const summary = await materializeDailyReleasesOnce({ run: runner, reader });
+          console.log(JSON.stringify({ weatherDailyRelease: summary }));
+        }
       } catch {
         console.error(JSON.stringify({ weatherDailyRelease: 'unavailable' }));
         if (once) {
           process.exitCode = 1;
           return;
+        }
+      } finally {
+        if (lockClient) {
+          if (acquired) {
+            try {
+              await lockClient.query('SELECT pg_advisory_unlock($1::bigint)', [DAILY_RELEASE_WORKER_LOCK_ID]);
+            } catch {
+              // Connection teardown releases session advisory locks automatically.
+            }
+          }
+          lockClient.release();
         }
       }
       if (once) return;
