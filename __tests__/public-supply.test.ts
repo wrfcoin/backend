@@ -58,7 +58,7 @@ const okMainnetInfo = (over: Record<string, unknown> = {}): Reply => ({
   status: 200,
   json: {
     network_id: 'mainnet',
-    chain_id: '001',
+    chain_id: '111',
     chain_height: 42,
     supply_base_units: {
       total_minted: '1600000000000',
@@ -200,11 +200,19 @@ describe('GET /api/public/supply/{total,circulating}', () => {
   });
 
   it('on mainnet fails closed with 502 if supply_base_units is missing rather than under-reporting', async () => {
-    infoReply = { status: 200, json: { network_id: 'mainnet', chain_id: '001', chain_height: 5 } };
+    infoReply = { status: 200, json: { network_id: 'mainnet', chain_id: '111', chain_height: 5 } };
     const r = await request(makeApp()).get('/api/public/supply/total');
     expect(r.status).toBe(502);
     expect(r.body.error.code).toBe('UPSTREAM_ERROR');
     expect(r.headers['cache-control']).toBe('no-store');
+  });
+
+  it('treats chain_id as an opaque string (leading-zero string-safety check)', async () => {
+    infoReply = okTestnet888Info({ chain_id: '007', network_id: 'testnet' });
+    const app = makeApp();
+    const total = await request(app).get('/api/public/supply/total');
+    expect(total.status).toBe(200);
+    expect(total.text).toBe('14845.678');
   });
 
   it('returns exact 0 at genesis (all accounts and in_existence zero) without envelope', async () => {
@@ -241,7 +249,7 @@ describe('GET /api/public/supply/{total,circulating}', () => {
         ok: true,
         data: {
           network_id: 'mainnet',
-          chain_id: '001',
+          chain_id: '111',
           supply_base_units: {
             in_existence: '2100000000000000', // 21,000,000 WRF (1 base unit in deposit pool)
           },

@@ -7,7 +7,7 @@
  * Both values are computed directly from chain state (never from the backend database), using the
  * configured `core4` node with the backend's own Reader credential (`WRFCOIN_READER_TOKEN`). The
  * route reads both `GET /network/info` and `GET /transactions/stake/metrics` in a single cached
- * snapshot and serves chain 888 (testnet) today and chain "001" (mainnet) once `CORE4_API_URL`
+ * snapshot and serves chain 888 (testnet) today and chain "111" (mainnet) once `CORE4_API_URL`
  * points to a mainnet node.
  *
  * Exact definitions (matching core4 `State::supply_ledger()` / `INV-SUPPLY-1` and `core4#292`):
@@ -28,7 +28,7 @@
  *         to `SupplyLedger::held()`), so it includes account spendable balances, locked bonds/stake,
  *         forfeiture sink, active governance/advisory/paymaster deposits, governance treasury, and
  *         shielded pool, while excluding burned coins and unissued/unclaimed future emission. If a
- *         mainnet node (`chain_id === "001"` or `network_id === "mainnet"`) omits `supply_base_units`,
+ *         mainnet node (`chain_id === "111"` or `network_id === "mainnet"`) omits `supply_base_units`,
  *         this route fails closed with 502 rather than under-reporting.
  *       * On chain 888 (testnet nodes predating the mainnet committed recycling journal, which omit
  *         `supply_base_units` on `/network/info`): falls back to
@@ -150,7 +150,7 @@ function hasNonEmptyQuery(req: Request): boolean {
 function isMainnetInfo(info: Record<string, unknown>): boolean {
   const chainId = typeof info.chain_id === 'string' || typeof info.chain_id === 'number' ? String(info.chain_id).trim() : '';
   const networkId = typeof info.network_id === 'string' ? info.network_id.trim().toLowerCase() : '';
-  return chainId === '001' || networkId === 'mainnet';
+  return chainId === '111' || networkId === 'mainnet';
 }
 
 export function createPublicSupplyRouter(deps: PublicSupplyDeps = {}): express.Router {
