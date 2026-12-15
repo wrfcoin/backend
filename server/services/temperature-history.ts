@@ -120,6 +120,28 @@ export function resolveDailyReleaseWriter(
   return 'legacy';
 }
 
+/**
+ * Route-safe variant of `resolveDailyReleaseWriter` for the public HTTP path
+ * (`GET /api/weather/temperature-history`). On a typo or conflicting env value
+ * it logs a warning and falls back to `'onchain'` (read-only on the route,
+ * never running `RELEASE_SQL`) instead of throwing and breaking the route or
+ * risking dual writes against an active on-chain worker.
+ */
+export function resolveDailyReleaseWriterForRoute(
+  env: NodeJS.ProcessEnv = process.env,
+  warn: (message: string) => void = console.warn,
+): DailyReleaseWriter {
+  try {
+    return resolveDailyReleaseWriter(env);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : 'invalid daily release writer env';
+    warn(
+      `[temperature-history] ${reason}; falling back to read-only (onchain) on the HTTP route`,
+    );
+    return 'onchain';
+  }
+}
+
 export interface DailyTemperature {
   date: string;
   minC: number | null;
@@ -209,7 +231,7 @@ export async function getTemperatureHistory(
   now: Date = new Date(),
   options?: { writer?: DailyReleaseWriter },
 ): Promise<TemperatureHistory> {
-  const writer = options?.writer ?? resolveDailyReleaseWriter();
+  const writer = options?.writer ?? resolveDailyReleaseWriterForRoute();
   const { latE1, lonE1, days } = input;
   const lat = cellBounds(latE1);
   const lon = cellBounds(lonE1);
