@@ -16,6 +16,8 @@ const PAYOUT = '0x19147ee4e2057669db0d9ff98559266ebbff8cf9';
 const KEY = '1e5180e7add06bbe07cf2698ec9d4882ae1cfb54b13de67bae92a4e625ceec1a';
 const NOW = Date.parse('2026-11-14T12:00:00Z');
 const STEP_S = 77;
+const UNVERIFIED = { status: 'unverified', chainId: null, networkId: null, syncStatus: null, peerCount: null };
+const WITHHELD = Object.fromEntries(['blocks', 'producers', 'nodePay', 'upgrades'].map((k) => [k, { status: 'unavailable' }]));
 
 describe('GET /api/public/network-status', () => {
   const envKeys = ['WRFCOIN_CHAIN_ID', 'WRFCOIN_NETWORK_ID', 'CORE4_API_URL', 'WRFCOIN_READER_TOKEN', 'NETWORK_STATUS_READ_ENABLED', 'NETWORK_STATUS_TARGET_BLOCK_SECONDS', 'DISABLE_FILE_LOG_TRANSPORTS'];
@@ -242,13 +244,63 @@ describe('GET /api/public/network-status', () => {
     ]) {
       infoIds = ids;
       const r = await request(makeApp()).get('/api/public/network-status');
-      expect(r.body.network).toMatchObject({ status: 'ok', chainId: null, networkId: null });
+      expect(r.body.network).toEqual(UNVERIFIED);
       const text = JSON.stringify(r.body);
       for (const v of ['tony', '10.0.0.5', '192.0.2.17', 'internal', '1337']) expect(text).not.toContain(v);
     }
     infoIds = { chain_id: 888, network_id: 'testnet' };
     const ok = await request(makeApp()).get('/api/public/network-status');
     expect(ok.body.network).toMatchObject({ chainId: '888', networkId: 'testnet' });
+  });
+
+  it.each([
+    ['another chain', { chain_id: '888', network_id: 'testnet' }],
+    ['the right chain id on another network', { chain_id: '111', network_id: 'testnet' }],
+    ['a numeric chain id', { chain_id: 111, network_id: 'mainnet' }],
+    ['a padded chain id', { chain_id: '0111', network_id: 'mainnet' }],
+    ['no identity', { chain_id: null, network_id: null }],
+  ])('publishes none of the numbers of a node that reports %s', async (_what, ids) => {
+    process.env.WRFCOIN_CHAIN_ID = '111';
+    process.env.WRFCOIN_NETWORK_ID = 'mainnet';
+    infoIds = ids;
+    const r = await request(makeApp()).get('/api/public/network-status');
+    expect(r.status).toBe(200);
+    expect(r.body).toEqual({ network: UNVERIFIED, ...WITHHELD, checkedAt: new Date(NOW).toISOString() });
+  });
+
+  it('is unverified when the configured pair is not a public network, even if the node agrees', async () => {
+    process.env.WRFCOIN_CHAIN_ID = '888';
+    process.env.WRFCOIN_NETWORK_ID = 'mainnet';
+    infoIds = { chain_id: '888', network_id: 'mainnet' };
+    const r = await request(makeApp()).get('/api/public/network-status');
+    expect(r.body).toEqual({ network: UNVERIFIED, ...WITHHELD, checkedAt: new Date(NOW).toISOString() });
+  });
+
+  it('withholds every section when the identity cannot be read, though the other reads answer', async () => {
+    failing = new Set(['/network/info']);
+    const r = await request(makeApp()).get('/api/public/network-status');
+    expect(r.status).toBe(200);
+    expect(r.body).toEqual({ network: { status: 'unavailable' }, ...WITHHELD, checkedAt: new Date(NOW).toISOString() });
+  });
+
+  it('retries an unverified node after 10 s and remembers nothing from it', async () => {
+    const app = makeApp();
+    const get = () => request(app).get('/api/public/network-status');
+    const healthy = (await request(makeApp()).get('/api/public/network-status')).body;
+
+    infoIds = { chain_id: '111', network_id: 'mainnet' };
+    timeOf = (h) => NOW - 40_000 - (25_000 - h) * 5_000; // the other chain makes blocks every 5 s
+    expect((await get()).body.network).toEqual(UNVERIFIED);
+    const reads = seen.length;
+    await get();
+    expect(seen.length).toBe(reads);
+
+    clock += 11_000;
+    infoIds = { chain_id: '888', network_id: 'testnet' };
+    timeOf = (h) => NOW - 40_000 - (25_000 - h) * STEP_S * 1000;
+    const back = (await get()).body;
+    expect(back.network).toEqual(healthy.network);
+    expect(back.blocks).toEqual({ ...healthy.blocks, lastBlockAgeSeconds: healthy.blocks.lastBlockAgeSeconds + 11 });
   });
 
   it('node pay is partial, not "none recently", when a newer epoch read fails', async () => {
