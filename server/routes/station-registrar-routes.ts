@@ -20,6 +20,7 @@
 import express, { Router, type Request, type Response, type NextFunction } from 'express';
 import { isIP } from 'node:net';
 import { peekWalletAccessSubject } from '../middleware/authMiddleware.js';
+import { theNetwork } from '../utils/public-network.js';
 
 /** A cell index in tenths of a degree as degrees on the 0.1 grid (as the mobile export writes it). */
 function tenthsToDegrees(tenths: number): number {
@@ -83,7 +84,7 @@ const MESSAGES: Record<string, string> = {
   REGISTRATION_REFUSED: 'This row is not a new phone station the registrar can register',
   STATION_ALREADY_REGISTERED: 'This station is already on chain',
   STATION_NOT_NEW: 'This station has owner history; the registrar registers new stations only',
-  REGISTRAR_CEILING: 'The testnet phone station ceiling is reached for now',
+  get REGISTRAR_CEILING() { return theNetwork('phone station ceiling is reached for now'); },
   NOT_REQUESTED: 'No request for this station',
   ALREADY_REQUESTED: 'This station was already requested',
   DAILY_TOTAL: 'Today\'s registrations are used up; try later',

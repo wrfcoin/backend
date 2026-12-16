@@ -11,6 +11,7 @@
 //
 // Off unless BOND_ADMISSION_PROXY_ENABLED=true AND BOND_ADMISSION_URL is set.
 import express, { Router, type Request, type Response, type NextFunction } from 'express';
+import { theNetwork } from '../utils/public-network.js';
 
 const router = Router();
 const MAX_REQUEST_BYTES = 48 * 1024;
@@ -37,7 +38,7 @@ const MESSAGES: Record<string, string> = {
   NODE_NOT_VISIBLE: 'The node is not a visible sync peer of the network',
   NODE_TOO_NEW: 'The node must stay connected for 24 hours first',
   NODE_NOT_SYNCED: 'The node is not advertising a recent height',
-  ADMISSION_CEILING: 'The testnet bond ceiling is reached for now',
+  get ADMISSION_CEILING() { return theNetwork('bond ceiling is reached for now'); },
   NODE_NOT_REACHABLE: 'The node could not be reached at its announced address; check the port forward',
   NODE_WRONG_CHAIN: 'The node at that address is on another chain',
   SERVER_KEY_ALREADY_ADMITTED: 'This node key was already admitted',
