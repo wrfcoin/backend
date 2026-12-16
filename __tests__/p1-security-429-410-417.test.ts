@@ -5,6 +5,8 @@
  *  #417 — Float arithmetic on WRF currency amounts
  */
 
+import { getTableColumns } from 'drizzle-orm';
+import { computationalNodes, computationalWorkProofs } from '../shared/schema.js';
 import { wrfToBaseUnits, baseUnitsToWrf, WRF_UNITS_PER_COIN } from '../shared/currency.js';
 
 // ---------------------------------------------------------------------------
@@ -88,13 +90,20 @@ describe('#429 — Station ownership validation logic', () => {
 
 describe('#410 — Computational work proof user scoping', () => {
   it('computationalWorkProofs table has no userId column (nodeId link required)', () => {
-    // This documents the schema constraint: the fix MUST use a join through
-    // computationalNodes to associate work proofs with a user.
-    // The Drizzle schema for computationalWorkProofs has: nodeId (not userId).
-    // The fix joins: computationalWorkProofs.nodeId → computationalNodes.nodeId
+    // The schema constraint: a query MUST join through computationalNodes to
+    // associate work proofs with a user, because a proof has no user of its own.
+    // The join is: computationalWorkProofs.nodeId → computationalNodes.nodeId
     //   → computationalNodes.operatorAddress = users.walletAddress
     //   → users.id = :userId
-    expect(true).toBe(true); // schema documentation test
+    const proofs = getTableColumns(computationalWorkProofs);
+    expect(Object.keys(proofs)).not.toContain('userId');
+    expect(Object.values(proofs).map((column) => column.name)).not.toContain('user_id');
+
+    // The columns the join path above relies on.
+    const nodes = getTableColumns(computationalNodes);
+    expect(proofs.nodeId.name).toBe('node_id');
+    expect(nodes.nodeId.name).toBe('node_id');
+    expect(nodes.operatorAddress.name).toBe('operator_address');
   });
 
   it('inner join ensures no data leaks for users with no nodes', () => {

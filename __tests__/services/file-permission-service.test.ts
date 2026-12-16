@@ -453,20 +453,9 @@ describe('FilePermissionService', () => {
   });
 });
 
+// Not covered yet. Each needs the service against a real or stateful store, not per-call mocks.
 describe('FilePermissionService Integration', () => {
-  it('should work with the coordination framework', () => {
-    // Integration tests would go here
-    // These would test the interaction between the services
-    expect(true).toBe(true); // Placeholder
-  });
-
-  it('should properly handle concurrent permission checks', () => {
-    // Concurrency tests would go here
-    expect(true).toBe(true); // Placeholder
-  });
-
-  it('should maintain data consistency across operations', () => {
-    // Consistency tests would go here
-    expect(true).toBe(true); // Placeholder
-  });
+  it.todo('works with the coordination framework: a permission decision is shared between the cooperating services');
+  it.todo('handles concurrent permission checks: parallel grants, revokes and reads of one file give a correct decision');
+  it.todo('keeps data consistent across operations: the stored permission, the cache and the audit log agree after each change');
 });

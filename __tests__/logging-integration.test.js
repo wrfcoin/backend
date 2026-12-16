@@ -9,6 +9,8 @@ const request = require('supertest');
 const express = require('express');
 const path = require('path');
 const fs = require('fs');
+const { Writable } = require('stream');
+const winston = require('winston');
 
 // Import logging components
 const {
@@ -16,6 +18,7 @@ const {
   performanceLogger,
   securityLogger,
   graphqlLogger,
+  asyncLocalStorage,
   generateCorrelationId,
   getCorrelationId,
 } = require('../server/utils/logger');
@@ -364,15 +367,52 @@ describe('Logging Infrastructure Integration Tests', () => {
 
   describe('Integration with External Systems', () => {
     test('should format logs for external consumption', async () => {
-      appLogger.info('External system test', {
-        operation: 'test:external-integration',
-        correlationId: generateCorrelationId(),
-        externalSystemId: 'test-system',
-        timestamp: new Date().toISOString(),
+      // Copy what the logger writes to combined.log, using that transport's own format.
+      const combined = appLogger.transports.find(
+        transport => transport.filename === 'combined.log',
+      );
+      expect(combined).toBeDefined();
+      const lines = [];
+      const capture = new winston.transports.Stream({
+        format: combined.format,
+        stream: new Writable({
+          write(chunk, _encoding, done) {
+            lines.push(chunk.toString());
+            done();
+          },
+        }),
       });
+      const correlationId = generateCorrelationId();
 
-      // Should not throw and should be parseable
-      expect(true).toBe(true);
+      appLogger.add(capture);
+      try {
+        asyncLocalStorage.run(new Map([['correlationId', correlationId]]), () =>
+          appLogger.info('External system test', {
+            operation: 'test:external-integration',
+            externalSystemId: 'test-system',
+          }),
+        );
+        await new Promise(resolve => setImmediate(resolve));
+      } finally {
+        appLogger.remove(capture);
+      }
+
+      // One event is one line of JSON carrying the fields a log collector needs.
+      const written = lines.filter(line => line.includes('External system test'));
+      expect(written).toHaveLength(1);
+      expect(written[0].trimEnd()).not.toContain('\n');
+      const entry = JSON.parse(written[0]);
+      expect(entry).toMatchObject({
+        level: 'info',
+        message: 'External system test',
+        service: 'app',
+        correlationId,
+        operation: 'test:external-integration',
+        externalSystemId: 'test-system',
+      });
+      expect(entry.timestamp).toMatch(
+        /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$/,
+      );
     });
 
     test('should maintain performance under load', async () => {
