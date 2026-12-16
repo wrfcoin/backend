@@ -63,7 +63,7 @@ describe('payout notification', () => {
 
 describe('ceiling refusals', () => {
   const refuseWith = (code: string) => {
-    global.fetch = jest.fn(async () => new Response(JSON.stringify({ error: { code } }), { status: 429 })) as unknown as typeof fetch;
+    global.fetch = jest.fn(async () => new globalThis.Response(JSON.stringify({ error: { code } }), { status: 429 })) as unknown as typeof fetch;
   };
   const bond = async () => {
     process.env.BOND_ADMISSION_PROXY_ENABLED = 'true';
