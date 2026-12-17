@@ -59,6 +59,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { isIP } from 'node:net';
 import { isReservedMobileStationId } from '../../shared/mobile-station-messages.js';
+import { theNetwork } from '../utils/public-network.js';
 import {
   CLAIMED_DEVICE_ELSEWHERE_SQL, deviceClaimHashes, deviceHash, legacyOnChainMacMatchSql, macHexSql, storedMacHex,
   validDeviceHashSalt,
@@ -314,7 +315,7 @@ export const MESSAGES: Record<string, string> = {
   REGISTRATION_REFUSED: 'This station cannot be registered automatically',
   STATION_ALREADY_REGISTERED: 'This station is already on chain',
   STATION_NOT_NEW: 'This station has owner history; it cannot be registered automatically',
-  REGISTRAR_CEILING: 'The testnet website station ceiling is reached for now',
+  get REGISTRAR_CEILING() { return theNetwork('website station ceiling is reached for now'); },
   REGISTRAR_OWNER_LIMIT: 'This wallet already has the most website stations allowed',
   ALREADY_REQUESTED: 'This station was already requested',
   DAILY_TOTAL: 'Today\'s registrations are used up; try later',
