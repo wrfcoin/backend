@@ -175,15 +175,16 @@ describe('GET /api/weather/leaderboard — ?near=lat,lng', () => {
     const app = makeApp(db);
     const res = await request(app).get('/api/weather/leaderboard?metric=submissions&near=41.88,-87.63&radius_km=50');
     expect(res.status).toBe(200);
-    expect(res.body.near).toEqual({ lat: 41.88, lng: -87.63, radius_km: 50 });
-    expect(db.calls[0].sql).toMatch(/latitude BETWEEN \$3 AND \$4/);
-    expect(db.calls[0].sql).toMatch(/longitude BETWEEN \$5 AND \$6/);
+    // The centre is used and echoed on the 0.1 degree grid.
+    expect(res.body.near).toEqual({ lat: 41.9, lng: -87.6, radius_km: 50 });
+    expect(db.calls[0].sql).toMatch(/latitude::numeric \* 10 \+ 0\.5\) \/ 10\)::double precision BETWEEN \$3 AND \$4/);
+    expect(db.calls[0].sql).toMatch(/longitude::numeric \* 10 \+ 0\.5\) \/ 10\)::double precision BETWEEN \$5 AND \$6/);
     expect(db.calls[0].sql).toMatch(/6371 \* acos/);
     const params = db.calls[0].params;
     // [limit, interval, latMin, latMax, lngMin, lngMax, lat, lng, radiusKm]
     expect(params.length).toBe(9);
-    expect(params[6]).toBeCloseTo(41.88, 4);
-    expect(params[7]).toBeCloseTo(-87.63, 4);
+    expect(params[6]).toBe(41.9);
+    expect(params[7]).toBe(-87.6);
     expect(params[8]).toBe(50);
   });
 
@@ -247,7 +248,7 @@ describe('GET /api/weather/leaderboard — combined filters', () => {
     );
     expect(res.status).toBe(200);
     expect(db.calls[0].sql).toMatch(/UPPER\(ws\.country\) = ANY/);
-    expect(db.calls[0].sql).toMatch(/latitude BETWEEN/);
+    expect(db.calls[0].sql).toMatch(/latitude::numeric \* 10 \+ 0\.5\) \/ 10\)::double precision BETWEEN/);
     expect(db.calls[0].sql).toMatch(/6371 \* acos/);
   });
 });

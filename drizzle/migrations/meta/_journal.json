@@ -358,6 +358,13 @@
       "when": 1793500000000,
       "tag": "0050_station_hourly_presence",
       "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "5",
+      "when": 1793600000000,
+      "tag": "0051_weather_daily_release_cursor",
+      "breakpoints": true
     }
   ]
 }

@@ -64,7 +64,8 @@ export interface WalletLoginChallenge {
 
 interface StoredWalletLoginChallenge extends WalletLoginChallenge {
   origin: string;
-  chainId: number;
+  // A string since the mainnet launch ("001"); challenges stored before it hold a number.
+  chainId: string | number;
   // Absent on challenges stored before ed25519 login existed: those are EVM.
   scheme?: WalletLoginScheme;
   network?: string;
@@ -74,7 +75,7 @@ interface StoredWalletLoginChallenge extends WalletLoginChallenge {
 interface WalletLoginMessageInput {
   address: string;
   origin: string;
-  chainId: number;
+  chainId: string;
   nonce: string;
   issuedAt: string;
   expirationTime: string;
@@ -321,24 +322,35 @@ function resolveWalletAuthOrigin(explicitOrigin?: string): string {
   return parsed.origin;
 }
 
-function resolveWalletAuthChainId(explicitChainId?: number | string): number {
+/**
+ * The chain id the login challenge names: an opaque string, exactly as core4 uses it ("888" testnet,
+ * "001" mainnet). Never parsed as a number: Number("001") is 1, which would put the wrong chain in
+ * every mainnet challenge and make every wallet refuse to sign it.
+ */
+export function resolveWalletAuthChainId(explicitChainId?: number | string): string {
   const rawChainId =
     explicitChainId ??
     process.env.WRFCOIN_WALLET_AUTH_CHAIN_ID ??
     process.env.WRFCOIN_CHAIN_ID ??
     process.env.PAYMASTER_CHAIN_ID ??
-    777;
-  const chainId = Number(rawChainId);
-  if (!Number.isSafeInteger(chainId) || chainId <= 0) {
-    throw new Error('wallet auth chain ID must be a positive integer');
+    '777';
+  const chainId = String(rawChainId).trim();
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(chainId)) {
+    throw new Error('wallet auth chain ID must be 1-64 characters of [A-Za-z0-9._-]');
   }
   return chainId;
 }
 
-export function buildWalletLoginMessage(input: WalletLoginMessageInput): string {
+/** The challenge's purpose line, naming the network the backend serves. Testnet's line is unchanged. */
+export function walletLoginPurpose(network: string): string {
+  return network === 'mainnet' ? 'Sign in to WRFCoin Mainnet.' : 'Sign in to WRFCoin Testnet.';
+}
+
+/** `network` names the network in the purpose line; omitted, the line is testnet's (unchanged bytes). */
+export function buildWalletLoginMessage(input: WalletLoginMessageInput & { network?: string }): string {
   const { getAddress } = require('ethers');
   const domain = new URL(input.origin).host;
-  return `${domain} wants you to sign in with your Ethereum account:\n${getAddress(input.address)}\n\nSign in to WRFCoin Testnet.\n\nURI: ${input.origin}\nVersion: 1\nChain ID: ${input.chainId}\nNonce: ${input.nonce}\nIssued At: ${input.issuedAt}\nExpiration Time: ${input.expirationTime}`;
+  return `${domain} wants you to sign in with your Ethereum account:\n${getAddress(input.address)}\n\n${walletLoginPurpose(input.network ?? 'testnet')}\n\nURI: ${input.origin}\nVersion: 1\nChain ID: ${input.chainId}\nNonce: ${input.nonce}\nIssued At: ${input.issuedAt}\nExpiration Time: ${input.expirationTime}`;
 }
 
 /**
@@ -351,7 +363,7 @@ export function buildWalletLoginMessage(input: WalletLoginMessageInput): string 
  */
 export function buildEd25519WalletLoginMessage(input: Ed25519WalletLoginMessageInput): string {
   const domain = new URL(input.origin).host;
-  return `${ED25519_WALLET_LOGIN_DOMAIN}\n${domain} wants you to sign in with your WRFCoin ed25519 account:\n${input.address.toLowerCase()}\n\nSign in to WRFCoin Testnet.\n\nURI: ${input.origin}\nVersion: 1\nScheme: ed25519\nChain ID: ${input.chainId}\nNetwork: ${input.network}\nNonce: ${input.nonce}\nIssued At: ${input.issuedAt}\nExpiration Time: ${input.expirationTime}`;
+  return `${ED25519_WALLET_LOGIN_DOMAIN}\n${domain} wants you to sign in with your WRFCoin ed25519 account:\n${input.address.toLowerCase()}\n\n${walletLoginPurpose(input.network)}\n\nURI: ${input.origin}\nVersion: 1\nScheme: ed25519\nChain ID: ${input.chainId}\nNetwork: ${input.network}\nNonce: ${input.nonce}\nIssued At: ${input.issuedAt}\nExpiration Time: ${input.expirationTime}`;
 }
 
 /**
@@ -426,7 +438,7 @@ function resolvePasskeyAllowedOrigins(explicit: string[] | undefined, authOrigin
  */
 export function buildSessionKeyWalletLoginMessage(input: SessionKeyWalletLoginMessageInput): string {
   const domain = new URL(input.origin).host;
-  return `${SESSION_KEY_WALLET_LOGIN_DOMAIN}\n${domain} wants you to sign in with your WRFCoin account using a device key:\n${input.address.toLowerCase()}\n\nSign in to WRFCoin Testnet.\n\nURI: ${input.origin}\nVersion: 1\nScheme: session_key\nChain ID: ${input.chainId}\nNetwork: ${input.network}\nSession Key: ${input.sessionPublicKey.toLowerCase()}\nNonce: ${input.nonce}\nIssued At: ${input.issuedAt}\nExpiration Time: ${input.expirationTime}`;
+  return `${SESSION_KEY_WALLET_LOGIN_DOMAIN}\n${domain} wants you to sign in with your WRFCoin account using a device key:\n${input.address.toLowerCase()}\n\n${walletLoginPurpose(input.network)}\n\nURI: ${input.origin}\nVersion: 1\nScheme: session_key\nChain ID: ${input.chainId}\nNetwork: ${input.network}\nSession Key: ${input.sessionPublicKey.toLowerCase()}\nNonce: ${input.nonce}\nIssued At: ${input.issuedAt}\nExpiration Time: ${input.expirationTime}`;
 }
 
 /**
@@ -596,7 +608,7 @@ export function createWalletAuthService(options: CreateWalletAuthServiceOptions 
     }
     return scheme === 'ed25519'
       ? buildEd25519WalletLoginMessage({ ...input, network: walletAuthNetwork })
-      : buildWalletLoginMessage(input);
+      : buildWalletLoginMessage({ ...input, network: walletAuthNetwork });
   }
 
   function parseSessionPublicKey(raw: unknown): string {
@@ -632,7 +644,7 @@ export function createWalletAuthService(options: CreateWalletAuthServiceOptions 
     clientKey?: string,
   ): Promise<WalletLoginChallenge & {
     scheme?: WalletLoginScheme; network?: string; sessionPublicKey?: string;
-    chainId?: number; origin?: string; challenge?: string;
+    chainId?: string; origin?: string; challenge?: string;
   }> {
     const scheme = parseWalletLoginScheme(rawScheme);
     if (scheme === 'passkey') assertPasskeyLoginEnabled();
@@ -869,7 +881,7 @@ export function createWalletAuthService(options: CreateWalletAuthServiceOptions 
       (scheme !== 'evm' && challenge.network !== walletAuthNetwork) ||
       (scheme === 'session_key' && challenge.sessionPublicKey !== sessionPublicKey) ||
       challenge.origin !== walletAuthOrigin ||
-      challenge.chainId !== walletAuthChainId ||
+      String(challenge.chainId) !== walletAuthChainId ||
       !Number.isFinite(issuedAtMs) ||
       !Number.isFinite(expirationTimeMs) ||
       expirationTimeMs <= issuedAtMs ||

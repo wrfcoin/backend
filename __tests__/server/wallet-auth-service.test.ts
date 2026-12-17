@@ -83,7 +83,7 @@ describe('wallet-auth-service', () => {
       const result = buildWalletLoginMessage({
         address: '0x1234567890abcdef1234567890abcdef12345678',
         origin: 'https://wrfcoin-testnet.taila1c049.ts.net',
-        chainId: 777,
+        chainId: '777',
         nonce: 'deadbeef1234567890abcdef',
         issuedAt: '2026-08-17T00:00:00.000Z',
         expirationTime: '2026-08-17T00:05:00.000Z',
@@ -212,7 +212,8 @@ describe('wallet-auth-service', () => {
         nonce: challenge.nonce,
         message: challenge.message,
         origin: 'https://wrfcoin.com',
-        chainId: 777,
+        // An opaque string since the mainnet launch (mainnet is "001", never 1).
+        chainId: '777',
       });
     });
   });
@@ -237,7 +238,8 @@ describe('wallet-auth-service', () => {
       challenge.message = overrides.message ?? buildWalletLoginMessage({
         address: validAddress,
         origin: challenge.origin,
-        chainId: challenge.chainId,
+        // Challenges stored before the mainnet launch hold a number (777 here); they still verify.
+        chainId: String(challenge.chainId),
         nonce: challenge.nonce,
         issuedAt: challenge.issuedAt,
         expirationTime: challenge.expirationTime,

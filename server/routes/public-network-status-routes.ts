@@ -12,7 +12,7 @@
  *              count, a binary search of /chain/block/<h> timestamps (heights are immutable, so each one
  *              is read once and remembered).
  *   network    sync status and the node's peer count (/network/info). The chain and network ids are never
- *              copied from the node: only the fixed public values (chain 888, "testnet") are published, and
+ *              copied from the node: only the configured public pair (888/testnet or 111/mainnet) is published, and
  *              only when the node reports exactly those; anything else is null. Never the peer id, the
  *              genesis hash or any address.
  *   producers  how many producers of the set in force signed a block in the newest 64 blocks
@@ -71,9 +71,18 @@ const CALL_TIMEOUT_MS = 4_000;
 const MAX_REMEMBERED_TIMES = 512;
 const ZERO_ID = '0'.repeat(64);
 const MAX_PRODUCERS = 26; // Public labels are Producer A through Z; larger sets are unavailable.
-/** The only chain/network identity this endpoint ever publishes (chain 888 public testnet). */
-export const PUBLIC_CHAIN_ID = '888';
-export const PUBLIC_NETWORK_ID = 'testnet';
+// Keep the historical testnet default. Never reflect arbitrary deployment or node strings.
+function publicIdentity(info: Row) {
+  const chainId = (process.env.WRFCOIN_CHAIN_ID ?? '888').trim();
+  const networkId = (process.env.WRFCOIN_NETWORK_ID ?? 'testnet').trim();
+  const known = (chainId === '888' && networkId === 'testnet') ||
+    (chainId === '111' && networkId === 'mainnet');
+  const matchesChain = info.chain_id === chainId || (chainId === '888' && info.chain_id === 888);
+  return known && matchesChain && info.network_id === networkId
+    ? { chainId, networkId }
+    : { chainId: null, networkId: null };
+}
+
 /**
  * Approved public producer aliases, keyed by core4 producer_id. Explicit allowlist: adding an entry is an
  * owner decision (docs/plans/DECISIONS.md). A producer_id not listed here is published only as
@@ -136,7 +145,7 @@ function timeMs(value: unknown): number | null {
 const unavailable = { status: 'unavailable' as const };
 
 export type NetworkStatusSnapshot = {
-  network: { status: 'ok'; chainId: typeof PUBLIC_CHAIN_ID | null; networkId: typeof PUBLIC_NETWORK_ID | null; syncStatus: string | null; peerCount: number | null } | typeof unavailable;
+  network: { status: 'ok'; chainId: string | null; networkId: string | null; syncStatus: string | null; peerCount: number | null } | typeof unavailable;
   blocks:
     | {
         status: 'ok';
@@ -219,8 +228,7 @@ export function createNetworkStatusRouter(deps: NetworkStatusDeps = {}): express
     const network: NetworkStatusSnapshot['network'] = info
       ? {
           status: 'ok',
-          chainId: (typeof info.chain_id === 'string' || typeof info.chain_id === 'number') && String(info.chain_id) === PUBLIC_CHAIN_ID ? PUBLIC_CHAIN_ID : null,
-          networkId: info.network_id === PUBLIC_NETWORK_ID ? PUBLIC_NETWORK_ID : null,
+          ...publicIdentity(info),
           syncStatus: typeof info.sync_status === 'string' && /^[a-z_]{1,32}$/.test(info.sync_status) ? info.sync_status : null,
           peerCount: safeInt(info.peer_count),
         }
