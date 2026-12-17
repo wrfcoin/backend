@@ -51,7 +51,7 @@ let initializationState:
   | 'skipped_missing_dependencies'
   | 'failed' = 'idle';
 let dependencyLoader: () => Promise<OpenTelemetryDependencies> = loadOtelDependencies;
-let registeredShutdownHandler: (() => Promise<void>) | null = null;
+let registeredShutdownHandler: ((signal: NodeJS.Signals) => Promise<void>) | null = null;
 
 async function loadOtelDependencies(): Promise<OpenTelemetryDependencies> {
   const [
@@ -159,12 +159,27 @@ function registerShutdownHandler(): void {
     return;
   }
 
-  registeredShutdownHandler = async () => {
-    await shutdownOTel();
+  registeredShutdownHandler = async signal => {
+    // A once listener is removed before it runs. Run first so that even an
+    // application once listener registered before ours is still visible.
+    const ownsExit = process.listenerCount(signal) === 0;
+    const terminate = () => {
+      if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+    };
+    const deadline = ownsExit ? setTimeout(terminate, 5000).unref() : undefined;
+    try {
+      await shutdownOTel();
+    } catch {
+      // shutdownOTel already logged the failure. Signal listeners must not
+      // leave an unhandled rejection or cancel application cleanup.
+    } finally {
+      clearTimeout(deadline);
+      if (ownsExit) terminate();
+    }
   };
 
-  process.once('SIGTERM', registeredShutdownHandler);
-  process.once('SIGINT', registeredShutdownHandler);
+  process.prependOnceListener('SIGTERM', registeredShutdownHandler);
+  process.prependOnceListener('SIGINT', registeredShutdownHandler);
 }
 
 /**
