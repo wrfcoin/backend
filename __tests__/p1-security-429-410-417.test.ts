@@ -124,13 +124,12 @@ describe('#429 — Station ownership validation', () => {
     expect(mockPersist).toHaveBeenCalledTimes(1);
   });
 
-  it('does not store a reading without a stationId', async () => {
+  it('returns 400 before querying or storing a reading without a stationId', async () => {
     const res = await post(reading);
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(res.status).toBe(400);
+    expect(mockPoolQuery).not.toHaveBeenCalled();
     expect(mockPersist).not.toHaveBeenCalled();
   });
-
-  it.todo('answers 400, not 500, when stationId is missing from the request body');
 
   it.each([
     ['missing', { id: 1 }],
