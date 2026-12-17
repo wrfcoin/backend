@@ -74,6 +74,18 @@ describe('POST /api/weather/data — case-insensitive station ownership', () => 
     queries.length = 0;
   });
 
+  it.each([undefined, null, '', '  ', 42])('returns a client error for missing or invalid stationId (%p)', async stationId => {
+    currentUser = { id: 'u1', address: LOWER };
+    const ingest = require('../../server/services/weather-ingestion-service.js').ingestWeatherPayload;
+    ingest.mockClear();
+    const response = await request(buildApp()).post('/api/weather/data').send({ ...BODY, stationId });
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe('INVALID_REQUEST');
+    expect(response.body.error.message).toContain('stationId');
+    expect(queries).toHaveLength(0);
+    expect(ingest).not.toHaveBeenCalled();
+  });
+
   it('accepts the owner presenting a LOWERCASE subject for a MIXED-case row', async () => {
     currentUser = { id: 'u1', address: LOWER };
     const res = await request(buildApp()).post('/api/weather/data').send(BODY);

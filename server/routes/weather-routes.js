@@ -252,29 +252,31 @@ router.post('/data', weatherPostLimiter, authenticateWeatherRequest, async (req,
       return res.status(400).json(createApiError('INVALID_REQUEST', 'Missing required parameters: location, data'));
     }
 
+    if (typeof stationId !== 'string' || !stationId.trim()) {
+      return res.status(400).json(createApiError('INVALID_REQUEST', 'A stationId is required'));
+    }
+
     // Station ownership verification (#264) — fail-closed
-    if (stationId) {
-      const userAddress = req.user?.address;
-      if (!userAddress || userAddress === 'unknown') {
-        return res.status(401).json(createApiError('UNAUTHORIZED', 'Wallet address required for station verification'));
+    const userAddress = req.user?.address;
+    if (!userAddress || userAddress === 'unknown') {
+      return res.status(401).json(createApiError('UNAUTHORIZED', 'Wallet address required for station verification'));
+    }
+    try {
+      const pool = await getPool();
+      const result = await pool.query(
+        'SELECT 1 FROM weather_stations WHERE station_id = $1 AND lower(owner_address) = lower($2) LIMIT 1',
+        [stationId, userAddress]
+      );
+      if (result.rows.length === 0) {
+        return res.status(403).json(createApiError('FORBIDDEN', 'You do not own this weather station'));
       }
-      try {
-        const pool = await getPool();
-        const result = await pool.query(
-          'SELECT 1 FROM weather_stations WHERE station_id = $1 AND lower(owner_address) = lower($2) LIMIT 1',
-          [stationId, userAddress]
-        );
-        if (result.rows.length === 0) {
-          return res.status(403).json(createApiError('FORBIDDEN', 'You do not own this weather station'));
-        }
-      } catch (dbErr) {
-        logger.warn('Station ownership check failed, rejecting', {
-          error: dbErr.message,
-        });
-        return res
-          .status(503)
-          .json(createApiError('SERVICE_UNAVAILABLE', 'Station verification temporarily unavailable'));
-      }
+    } catch (dbErr) {
+      logger.warn('Station ownership check failed, rejecting', {
+        error: dbErr.message,
+      });
+      return res
+        .status(503)
+        .json(createApiError('SERVICE_UNAVAILABLE', 'Station verification temporarily unavailable'));
     }
 
     const result = await ingestLegacyWeatherRouteRequest(req, source);
