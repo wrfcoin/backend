@@ -5,7 +5,50 @@
  *  #417 — Float arithmetic on WRF currency amounts
  */
 
+import express from 'express';
+import request from 'supertest';
+import { getTableColumns } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/pg-proxy';
+import { computationalNodes, computationalWorkProofs } from '../shared/schema.js';
 import { wrfToBaseUnits, baseUnitsToWrf, WRF_UNITS_PER_COIN } from '../shared/currency.js';
+
+// The real routers run below. Only the session, the database connections and the storage step are stand-ins.
+let mockUser: Record<string, unknown> | undefined;
+const mockAuth = (req: any, _res: any, next: any) => {
+  req.user = mockUser;
+  next();
+};
+const mockPoolQuery = jest.fn();
+const mockPersist = jest.fn();
+const mockSql: Array<{ sql: string; params: unknown[] }> = [];
+// Drizzle builds the real SQL and hands it here instead of to a server.
+const mockDrizzle = drizzle(async (sql, params) => {
+  mockSql.push({ sql, params });
+  return { rows: [] };
+});
+
+jest.mock('../server/middleware/auth-middleware.js', () => ({
+  authenticateToken: (...a: [any, any, any]) => mockAuth(...a),
+}));
+jest.mock('../server/middleware/auth.js', () => ({
+  authenticateJWT: (...a: [any, any, any]) => mockAuth(...a),
+}));
+jest.mock('../server/db.js', () => ({ pool: { query: (...a: unknown[]) => mockPoolQuery(...a) } }));
+jest.mock('../database/index.js', () => ({
+  get db() {
+    return mockDrizzle;
+  },
+}));
+jest.mock('../server/services/weather-submission-persistence.js', () => ({
+  persistWeatherSubmission: (...a: unknown[]) => mockPersist(...a),
+}));
+jest.mock('../server/services/reward-payout-client.js', () => ({
+  submitPayout: jest.fn(),
+  isValidPayoutAddress: jest.fn(),
+}));
+jest.mock('../server/controllers/enhanced-weather-controller', () => jest.fn().mockImplementation(() => ({})));
+
+const appWith = (path: string, router: any) => express().use(express.json()).use(path, router);
 
 // ---------------------------------------------------------------------------
 // #417 — Integer currency arithmetic
@@ -57,51 +100,86 @@ describe('#417 — WRF currency integer arithmetic', () => {
 });
 
 // ---------------------------------------------------------------------------
-// #429 — Station ownership check (unit-level: verify the validation logic)
+// #429 — Station ownership check on POST /api/weather/data
 // ---------------------------------------------------------------------------
 
-describe('#429 — Station ownership validation logic', () => {
-  it('rejects when stationId is missing from request body', () => {
-    // The fix requires stationId; absence should be a 400.
-    // This is a logic-level test — the actual Express route test is below.
-    const body = { observation: { temperature: 20 } };
-    expect(body.stationId).toBeUndefined();
+describe('#429 — Station ownership validation', () => {
+  const OWNER = '0x' + 'a'.repeat(40);
+  const reading = { location: '46.8,-92.0', data: { temperature: 20 } };
+  const post = (body: object) =>
+    request(appWith('/api/weather', require('../server/routes/weather-routes.js')))
+      .post('/api/weather/data')
+      .send(body);
+
+  beforeEach(() => {
+    mockUser = { id: 1, address: OWNER };
+    mockPoolQuery.mockReset().mockResolvedValue({ rows: [{ '?column?': 1 }] });
+    mockPersist.mockReset().mockResolvedValue({});
   });
 
-  it('rejects when walletAddress is missing', () => {
-    const user = { id: 1 }; // no address field
-    expect((user as any).address).toBeUndefined();
+  it('stores a reading from the owner (the refusals below are not vacuous)', async () => {
+    const res = await post({ ...reading, stationId: 'pws-1' });
+    expect(res.status).toBe(201);
+    expect(mockPoolQuery.mock.calls[0][1]).toEqual(['pws-1', OWNER]);
+    expect(mockPersist).toHaveBeenCalledTimes(1);
   });
 
-  it('rejects when walletAddress is "unknown"', () => {
-    const user = { id: 1, address: 'unknown' };
-    expect(user.address).toBe('unknown');
-    // The ownership check should reject this
-    const isInvalid = !user.address || user.address === 'unknown';
-    expect(isInvalid).toBe(true);
+  it('returns 400 before querying or storing a reading without a stationId', async () => {
+    const res = await post(reading);
+    expect(res.status).toBe(400);
+    expect(mockPoolQuery).not.toHaveBeenCalled();
+    expect(mockPersist).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['missing', { id: 1 }],
+    ['"unknown"', { id: 1, address: 'unknown' }],
+  ])('rejects when the session wallet address is %s', async (_what, user) => {
+    mockUser = user;
+    const res = await post({ ...reading, stationId: 'pws-1' });
+    expect(res.status).toBe(401);
+    expect(mockPoolQuery).not.toHaveBeenCalled();
+    expect(mockPersist).not.toHaveBeenCalled();
   });
 });
 
 // ---------------------------------------------------------------------------
-// #410 — Computational endpoint scope (verify the join logic concept)
+// #410 — Computational endpoint scope (schema and the query the route sends)
 // ---------------------------------------------------------------------------
 
 describe('#410 — Computational work proof user scoping', () => {
   it('computationalWorkProofs table has no userId column (nodeId link required)', () => {
-    // This documents the schema constraint: the fix MUST use a join through
-    // computationalNodes to associate work proofs with a user.
-    // The Drizzle schema for computationalWorkProofs has: nodeId (not userId).
-    // The fix joins: computationalWorkProofs.nodeId → computationalNodes.nodeId
+    // The schema constraint: a query MUST join through computationalNodes to
+    // associate work proofs with a user, because a proof has no user of its own.
+    // The join is: computationalWorkProofs.nodeId → computationalNodes.nodeId
     //   → computationalNodes.operatorAddress = users.walletAddress
     //   → users.id = :userId
-    expect(true).toBe(true); // schema documentation test
+    const proofs = getTableColumns(computationalWorkProofs);
+    expect(Object.keys(proofs)).not.toContain('userId');
+    expect(Object.values(proofs).map((column) => column.name)).not.toContain('user_id');
+
+    // The columns the join path above relies on.
+    const nodes = getTableColumns(computationalNodes);
+    expect(proofs.nodeId.name).toBe('node_id');
+    expect(nodes.nodeId.name).toBe('node_id');
+    expect(nodes.operatorAddress.name).toBe('operator_address');
   });
 
-  it('inner join ensures no data leaks for users with no nodes', () => {
-    // An inner join returns zero rows when the user has no compute nodes,
-    // which is the correct behavior — no data leak for unrelated users.
-    // If a LEFT join were used, unfiltered rows could leak.
-    const joinType = 'innerJoin';
-    expect(joinType).not.toBe('leftJoin');
+  it('reads only proofs joined to the requested user, so a user with no nodes gets none', async () => {
+    mockUser = { id: 7 };
+    mockSql.length = 0;
+    const { default: rewards } = await import('../server/routes/rewards.js');
+    const res = await request(appWith('/rewards', rewards)).get('/rewards/user/7/computational');
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ computationalWork: [] });
+    expect(mockSql).toHaveLength(1);
+    const { sql, params } = mockSql[0];
+    // An outer join would keep proofs that belong to nobody.
+    expect(sql.match(/\b(\w+) join "\w+"/g)).toEqual(['inner join "computational_nodes"', 'inner join "users"']);
+    expect(sql).toContain('"computational_work_proofs"."node_id" = "computational_nodes"."node_id"');
+    expect(sql).toContain('"computational_nodes"."operator_address" = "users"."wallet_address"');
+    expect(sql).toContain('where "users"."id" = $1');
+    expect(params).toEqual([7]);
   });
 });
