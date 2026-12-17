@@ -30,7 +30,7 @@ interface OpenTelemetryDependencies {
   OTLPMetricExporter: any;
   PrometheusExporter: any;
   PeriodicExportingMetricReader: any;
-  Resource: any;
+  resourceFromAttributes: (attributes: Record<string, string>) => unknown;
   semanticAttributes: {
     SEMRESATTRS_SERVICE_NAME: string;
     SEMRESATTRS_SERVICE_VERSION: string;
@@ -62,12 +62,12 @@ async function loadOtelDependencies(): Promise<OpenTelemetryDependencies> {
     { OTLPMetricExporter },
     { PrometheusExporter },
     { PeriodicExportingMetricReader },
-    resourceModule,
+    { resourceFromAttributes },
     semanticConventions,
     { diag, DiagConsoleLogger, DiagLogLevel },
   ] = await Promise.all([
     import('@opentelemetry/sdk-node'),
-    import('@opentelemetry/sdk-trace-node'),
+    import('@opentelemetry/sdk-trace'),
     import('@opentelemetry/auto-instrumentations-node'),
     import('@opentelemetry/exporter-trace-otlp-http'),
     import('@opentelemetry/exporter-metrics-otlp-http'),
@@ -78,8 +78,6 @@ async function loadOtelDependencies(): Promise<OpenTelemetryDependencies> {
     import('@opentelemetry/api'),
   ]);
 
-  const Resource =
-    (resourceModule as any).Resource || (resourceModule as any).default?.Resource || resourceModule;
   const {
     SEMRESATTRS_SERVICE_NAME,
     SEMRESATTRS_SERVICE_VERSION,
@@ -94,7 +92,7 @@ async function loadOtelDependencies(): Promise<OpenTelemetryDependencies> {
     OTLPMetricExporter,
     PrometheusExporter,
     PeriodicExportingMetricReader,
-    Resource,
+    resourceFromAttributes,
     semanticAttributes: {
       SEMRESATTRS_SERVICE_NAME,
       SEMRESATTRS_SERVICE_VERSION,
@@ -209,7 +207,7 @@ export async function initializeOTel(): Promise<any> {
         deps.diag.setLogger(new deps.DiagConsoleLogger(), deps.DiagLogLevel.DEBUG);
       }
 
-      const resource = new deps.Resource({
+      const resource = deps.resourceFromAttributes({
         [deps.semanticAttributes.SEMRESATTRS_SERVICE_NAME]: OTEL_CONFIG.serviceName,
         [deps.semanticAttributes.SEMRESATTRS_SERVICE_VERSION]: OTEL_CONFIG.serviceVersion,
         [deps.semanticAttributes.SEMRESATTRS_DEPLOYMENT_ENVIRONMENT]: OTEL_CONFIG.environment,
@@ -224,7 +222,6 @@ export async function initializeOTel(): Promise<any> {
         port: OTEL_CONFIG.prometheusPort,
         preventServerStart: false,
       });
-      void prometheusExporter;
 
       const otlpMetricExporter = new deps.OTLPMetricExporter({
         url: OTEL_CONFIG.metricsExporterUrl,
@@ -238,8 +235,8 @@ export async function initializeOTel(): Promise<any> {
 
       sdk = new deps.NodeSDK({
         resource,
-        spanProcessor: new deps.BatchSpanProcessor(traceExporter),
-        metricReader,
+        spanProcessors: [new deps.BatchSpanProcessor({ exporter: traceExporter })],
+        metricReaders: [metricReader, prometheusExporter],
         instrumentations: [
           deps.getNodeAutoInstrumentations({
             '@opentelemetry/instrumentation-http': {
