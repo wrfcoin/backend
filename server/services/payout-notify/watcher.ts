@@ -23,6 +23,7 @@
  */
 import type { Client, Pool } from '../chain-rewards/store.js';
 import { createDeliverer, type Deliverer, type NotificationMessage, type StoredSubscription } from './channels.js';
+import { configuredPublicNetwork } from '../../utils/public-network.js';
 
 export const payoutNotifyEnabled = () => process.env.PAYOUT_NOTIFY_ENABLED === 'true';
 export const DEFAULT_INTERVAL_MS = 5 * 60 * 1000;
@@ -45,10 +46,13 @@ export function wrf(baseUnits: string): string {
   const frac = (n % 100000000n).toString().padStart(8, '0').replace(/0+$/, '');
   return `${(n / 100000000n).toLocaleString('en-US')}${frac ? `.${frac}` : ''}`;
 }
+/** Where the payment was made, as it reads in the message; names no network when the configuration is not a public one. */
+const ON_NETWORK = { testnet: ' on the testnet', mainnet: ' on Mainnet' } as const;
 const short = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
 
 export function payoutMessage(address: string, before: string, after: string, height: number, attribution: Attribution[],
   siteUrl = process.env.PAYOUT_NOTIFY_SITE_URL?.trim() || 'https://wrfcoin.com'): NotificationMessage {
+  const network = configuredPublicNetwork();
   const delta = (BigInt(after) - BigInt(before)).toString();
   const named = attribution.filter(a => BASE_UNITS_RE.test(a.amount) && BigInt(a.amount) > 0n);
   const namedTotal = named.reduce((n, a) => n + BigInt(a.amount), 0n);
@@ -57,7 +61,7 @@ export function payoutMessage(address: string, before: string, after: string, he
   if (rest > 0n) parts.push(`${named.length ? 'plus ' : ''}${wrf(rest.toString())} WRF of node, station or forecast pay`);
   return {
     title: 'WRFCoin payout',
-    body: `${short(address)} was paid ${wrf(delta)} WRF on the testnet (seen at block ${height.toLocaleString('en-US')}). ` +
+    body: `${short(address)} was paid ${wrf(delta)} WRF${network ? ON_NETWORK[network] : ''} (seen at block ${height.toLocaleString('en-US')}). ` +
       `${parts.length > 1 || named.length ? `${parts.join('; ')}. ` : ''}Earned in total: ${wrf(after)} WRF.`,
     url: `${siteUrl.replace(/\/+$/, '')}/explore?address=${address}`,
     tag: `payout-${address.slice(2, 14)}`,

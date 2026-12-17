@@ -1,6 +1,7 @@
 /** Archive existing public daily releases only; never query raw observations. */
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, link, unlink } from 'node:fs/promises';
+import http from 'node:http';
 import path from 'node:path';
 import { PUBLISH_GRACE_SECONDS, MIN_TEMPERATURE_C, MAX_TEMPERATURE_C } from './temperature-history.js';
 
@@ -149,4 +150,168 @@ export async function archiveReleasedDays(
     } catch { results.push({ day, status: 'unavailable' }); }
   }
   return results;
+}
+
+export interface ArchiveMetricsSnapshot {
+  latestReleaseTimestampSeconds: number;
+  latestDayTimestampSeconds: number;
+  lastSweepTimestampSeconds: number;
+  lastSweepOk: number;
+  lastSweepArchivedDays: number;
+  lastSweepUnavailableDays: number;
+}
+
+export function initialArchiveMetricsSnapshot(): ArchiveMetricsSnapshot {
+  return {
+    latestReleaseTimestampSeconds: 0,
+    latestDayTimestampSeconds: 0,
+    lastSweepTimestampSeconds: 0,
+    lastSweepOk: 0,
+    lastSweepArchivedDays: 0,
+    lastSweepUnavailableDays: 0,
+  };
+}
+
+/** Read-only freshness check over non-suppressed daily releases only. */
+export const LATEST_RELEASE_SQL = `
+  SELECT
+    COALESCE(FLOOR(EXTRACT(EPOCH FROM MAX(released_at))), 0)::bigint AS latest_release_ts,
+    COALESCE(FLOOR(EXTRACT(EPOCH FROM (MAX(day)::timestamp AT TIME ZONE 'UTC'))), 0)::bigint AS latest_day_ts
+  FROM weather_temperature_daily_release
+  WHERE min_c IS NOT NULL`;
+
+function parseEpochSeconds(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return Math.floor(value);
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    const parsed = Number(value.trim());
+    if (Number.isSafeInteger(parsed) && parsed >= 0) return parsed;
+  }
+  return 0;
+}
+
+export async function queryDailyReleaseFreshness(
+  source: ReleaseSource,
+): Promise<{ latestReleaseTimestampSeconds: number; latestDayTimestampSeconds: number }> {
+  const { rows } = await source.query(LATEST_RELEASE_SQL, []);
+  const row = rows[0] ?? {};
+  return {
+    latestReleaseTimestampSeconds: parseEpochSeconds(row.latest_release_ts),
+    latestDayTimestampSeconds: parseEpochSeconds(row.latest_day_ts),
+  };
+}
+
+export async function runArchiveSweep(
+  source: ReleaseSource,
+  storage: IpfsSink,
+  directory: string,
+  previous: ArchiveMetricsSnapshot,
+  now: Date = new Date(),
+): Promise<{
+  results?: { day: string; status: 'archived' | 'unavailable' }[];
+  snapshot: ArchiveMetricsSnapshot;
+}> {
+  const sweepTs = Math.floor(now.getTime() / 1000);
+  try {
+    const freshness = await queryDailyReleaseFreshness(source);
+    const results = await archiveReleasedDays(source, storage, directory, now);
+    const archived = results.filter(entry => entry.status === 'archived').length;
+    const unavailable = results.filter(entry => entry.status === 'unavailable').length;
+    return {
+      results,
+      snapshot: {
+        ...freshness,
+        lastSweepTimestampSeconds: sweepTs,
+        lastSweepOk: unavailable === 0 ? 1 : 0,
+        lastSweepArchivedDays: archived,
+        lastSweepUnavailableDays: unavailable,
+      },
+    };
+  } catch {
+    return {
+      snapshot: {
+        ...previous,
+        lastSweepTimestampSeconds: sweepTs,
+        lastSweepOk: 0,
+        lastSweepArchivedDays: 0,
+        lastSweepUnavailableDays: 0,
+      },
+    };
+  }
+}
+
+export function formatArchiveMetrics(snapshot: ArchiveMetricsSnapshot): string {
+  const safe = (value: number): number => (Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0);
+  const ok = snapshot.lastSweepOk === 1 ? 1 : 0;
+  return [
+    '# HELP wrfcoin_weather_daily_release_latest_timestamp_seconds Unix timestamp of the newest non-null weather_temperature_daily_release row (0 if none).',
+    '# TYPE wrfcoin_weather_daily_release_latest_timestamp_seconds gauge',
+    `wrfcoin_weather_daily_release_latest_timestamp_seconds ${safe(snapshot.latestReleaseTimestampSeconds)}`,
+    '# HELP wrfcoin_weather_daily_release_latest_day_timestamp_seconds UTC midnight Unix timestamp of the newest non-null released weather day (0 if none).',
+    '# TYPE wrfcoin_weather_daily_release_latest_day_timestamp_seconds gauge',
+    `wrfcoin_weather_daily_release_latest_day_timestamp_seconds ${safe(snapshot.latestDayTimestampSeconds)}`,
+    '# HELP wrfcoin_weather_archive_last_sweep_timestamp_seconds Unix timestamp of the most recent completed weather-ipfs-archive sweep (0 before first sweep).',
+    '# TYPE wrfcoin_weather_archive_last_sweep_timestamp_seconds gauge',
+    `wrfcoin_weather_archive_last_sweep_timestamp_seconds ${safe(snapshot.lastSweepTimestampSeconds)}`,
+    '# HELP wrfcoin_weather_archive_last_sweep_ok Whether the most recent weather-ipfs-archive sweep succeeded without database or storage errors (1=ok, 0=error).',
+    '# TYPE wrfcoin_weather_archive_last_sweep_ok gauge',
+    `wrfcoin_weather_archive_last_sweep_ok ${ok}`,
+    '# HELP wrfcoin_weather_archive_last_sweep_archived_days Number of eligible days reported archived during the most recent sweep.',
+    '# TYPE wrfcoin_weather_archive_last_sweep_archived_days gauge',
+    `wrfcoin_weather_archive_last_sweep_archived_days ${safe(snapshot.lastSweepArchivedDays)}`,
+    '# HELP wrfcoin_weather_archive_last_sweep_unavailable_days Number of eligible days that failed to archive during the most recent sweep.',
+    '# TYPE wrfcoin_weather_archive_last_sweep_unavailable_days gauge',
+    `wrfcoin_weather_archive_last_sweep_unavailable_days ${safe(snapshot.lastSweepUnavailableDays)}`,
+    '',
+  ].join('\n');
+}
+
+export function parseArchiveMetricsPort(raw: string | undefined): number | null {
+  if (raw === undefined || raw.trim() === '') return null;
+  const trimmed = raw.trim();
+  if (!/^\d{1,5}$/.test(trimmed)) throw new Error('Archive configuration unavailable');
+  const port = Number(trimmed);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('Archive configuration unavailable');
+  }
+  return port;
+}
+
+export async function startArchiveMetricsServer(
+  port: number,
+  getSnapshot: () => ArchiveMetricsSnapshot,
+  host = '0.0.0.0',
+): Promise<http.Server> {
+  const server = http.createServer((req, res) => {
+    if (req.url !== '/metrics') {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end('Not found\n');
+      return;
+    }
+    if (req.method !== 'GET') {
+      res.writeHead(405, {
+        Allow: 'GET',
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end('Method not allowed\n');
+      return;
+    }
+    const body = formatArchiveMetrics(getSnapshot());
+    res.writeHead(200, {
+      'Content-Type': 'text/plain; version=0.0.4; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    res.end(body);
+  });
+  server.headersTimeout = 5_000;
+  server.requestTimeout = 5_000;
+  server.keepAliveTimeout = 5_000;
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => {
+      server.removeListener('error', reject);
+      resolve();
+    });
+  });
+  return server;
 }

@@ -1658,6 +1658,9 @@ async function startEnhancedUnifiedApiServer(): Promise<void> {
   // Owner decision 2026-11-01 (public status page): default-OFF public network status read, aggregate
   // numbers only (block pace, producers online by label, peers, node-pay epoch, scheduled upgrades).
   safeMount('/api/public/network-status',   './routes/public-network-status-routes');
+  // Listing-site supply endpoints (CoinMarketCap / CoinGecko Annex C): default-OFF bare JSON numbers
+  // in whole WRF computed directly from chain state (/transactions/stake/metrics, never the DB).
+  safeMount('/api/public/supply',           './routes/public-supply-routes');
   // backend#229 (owner demo queue 2026-11-01): default-OFF public proof card for one station reading,
   // read from the node (reward evidence + reveal scan + block), never from a backend table.
   safeMount('/api/proofs',                  './routes/proof-card-routes');
@@ -1668,6 +1671,8 @@ async function startEnhancedUnifiedApiServer(): Promise<void> {
   // forecasts scored against the chain's own station readings, next to NOAA's forecast for the same hour.
   safeMount('/api/forecast-verification',   './routes/forecast-verification-routes');
   safeMount('/api/forecasts',               './routes/website-forecast-routes');
+  // Epic 14 bucket forecasts (Tony 2026-12-10): default-OFF, points only, settled from station chain readings.
+  safeMount('/api/bucket-forecasts',        './routes/bucket-forecast-routes');
   // backend#249 (owner demo queue 2026-11-01 item 8): default-OFF friend challenges for the phone screen
   // (mobile#260) and the web board. Points only, wallet JWT for writes, counts from chain readings.
   safeMount('/api/challenges',              './routes/challenge-routes');
@@ -1866,6 +1871,16 @@ async function startEnhancedUnifiedApiServer(): Promise<void> {
       });
     } catch {
       appLogger.warn('Website forecast practice score job not started');
+    }
+    // Bucket forecasts (epic 14). OFF unless BUCKET_FORECASTS_ENABLED=true; needs migration 0049_bucket_forecasts
+    // and WRFCOIN_READER_TOKEN. Settles questions from station chain readings and opens tomorrow's.
+    try {
+      const { startBucketForecastJob } = require('./services/bucket-forecast/bucket-settle-job');
+      startBucketForecastJob({ logger: appLogger }).catch(() => {
+        appLogger.warn('Bucket forecast job not started');
+      });
+    } catch {
+      appLogger.warn('Bucket forecast job not started');
     }
     // Station compare history sampler (Epic 8). OFF unless STATION_COMPARE_HISTORY_ENABLED=true; needs
     // migration 0046_station_compare_samples and WRFCOIN_READER_TOKEN.

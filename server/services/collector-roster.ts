@@ -45,8 +45,11 @@ export interface CollectorRosterPool {
   query: (text: string, params?: unknown[]) => Promise<{ rows: any[] }>;
 }
 
+/** Providers a roster can be read for. `ecowitt` only behind ECOWITT_INGESTION_ENABLED (the route checks). */
+export type CollectorRosterProvider = 'ambient' | 'ecowitt';
+
 export interface CollectorRosterEntry {
-  provider: 'ambient';
+  provider: CollectorRosterProvider;
   stationId: string;
   ownerAddress: string;
   /** The device this station is bound to: AA:BB:CC:DD:EE:FF. */
@@ -66,6 +69,8 @@ export interface CollectorRosterEntry {
 
 export interface CollectorRoster {
   version: typeof COLLECTOR_ROSTER_VERSION;
+  /** Present only on a non-Ambient roster, so the Ambient answer is byte-for-byte what it was. */
+  provider?: CollectorRosterProvider;
   stations: CollectorRosterEntry[];
   /** Stations that are on chain but could not be put on the roster. A count only. */
   skipped: number;
@@ -85,6 +90,26 @@ export const COLLECTOR_ROSTER_SQL = `SELECT r.station_id, r.owner_address,
       WHERE r.status = 'on_chain'
         AND w.is_active = true
         AND w.metadata->>'ingestionStatus' = 'active'
+        AND lower(w.owner_address) = r.owner_address
+      ORDER BY r.station_id
+      LIMIT $1`;
+
+/**
+ * The Ecowitt roster: the same rules, with Ecowitt keys, and the station's own
+ * provider tag must say `ecowitt` (a station's stored keys for another provider
+ * never put it on this roster). apiKey = the owner's Ecowitt API Key, appKey =
+ * their Application Key.
+ */
+export const ECOWITT_COLLECTOR_ROSTER_SQL = `SELECT r.station_id, r.owner_address,
+            w.latitude, w.longitude, w.metadata,
+            c.encrypted_api_key, c.key_iv, c.key_tag, c.encrypted_app_key, c.app_iv, c.app_tag
+       FROM website_station_chain_registrations r
+       JOIN weather_stations w ON w.station_id = r.station_id
+       JOIN station_provider_credentials c ON c.station_id = w.station_id AND c.provider = 'ecowitt'
+      WHERE r.status = 'on_chain'
+        AND w.is_active = true
+        AND w.metadata->>'ingestionStatus' = 'active'
+        AND lower(btrim(w.metadata->>'provider')) = 'ecowitt'
         AND lower(w.owner_address) = r.owner_address
       ORDER BY r.station_id
       LIMIT $1`;
@@ -142,8 +167,13 @@ function decryptOrNull(encrypted: unknown, iv: unknown, tag: unknown, encryption
  * out and counted; it never fails the read and never shows up half-filled.
  * Throws only if the database read itself fails.
  */
-export async function listCollectorRoster(pool: CollectorRosterPool, encryptionKey: string): Promise<CollectorRoster> {
-  const result = await pool.query(COLLECTOR_ROSTER_SQL, [MAX_COLLECTOR_ROSTER_ENTRIES + 1]);
+export async function listCollectorRoster(
+  pool: CollectorRosterPool,
+  encryptionKey: string,
+  provider: CollectorRosterProvider = 'ambient',
+): Promise<CollectorRoster> {
+  const sql = provider === 'ecowitt' ? ECOWITT_COLLECTOR_ROSTER_SQL : COLLECTOR_ROSTER_SQL;
+  const result = await pool.query(sql, [MAX_COLLECTOR_ROSTER_ENTRIES + 1]);
   const rows = (result.rows || []).slice(0, MAX_COLLECTOR_ROSTER_ENTRIES);
   let skipped = (result.rows || []).length - rows.length;
   const stations: CollectorRosterEntry[] = [];
@@ -170,7 +200,7 @@ export async function listCollectorRoster(pool: CollectorRosterPool, encryptionK
     // Rounded to 10 m: the roster carries no detail finer than the collector needs.
     const elevation = meta.elevation_m;
     stations.push({
-      provider: 'ambient',
+      provider,
       stationId,
       ownerAddress,
       mac,
@@ -185,5 +215,7 @@ export async function listCollectorRoster(pool: CollectorRosterPool, encryptionK
       ...(typeof elevation === 'number' && Number.isFinite(elevation) ? { elevation_m: Math.round(elevation / 10) * 10 + 0 } : {}),
     });
   }
-  return { version: COLLECTOR_ROSTER_VERSION, stations, skipped };
+  return provider === 'ambient'
+    ? { version: COLLECTOR_ROSTER_VERSION, stations, skipped }
+    : { version: COLLECTOR_ROSTER_VERSION, provider, stations, skipped };
 }

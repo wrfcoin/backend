@@ -910,6 +910,13 @@ describe('runWebsiteExportCli', () => {
       expect(await checker([device(24 * 60)]).check(row())).toEqual({ kind: 'fresh', ageMinutes: 1440 });
     });
 
+    it('a provider entry that is not a MAC never matches the stored device, even one hex-only equal', async () => {
+      for (const bad of ['AA:BB:CC:DD:EE:01g', 'AA:BB:CC:DD:EE:01:0', 'AA.BB.CC.DD.EE.01', 'xAA:BB:CC:DD:EE:01']) {
+        expect(await checker([device(1, bad)]).check(row())).toEqual({ kind: 'no_device' });
+      }
+      expect(await checker([device(1, 'aa-bb-cc-dd-ee-01')]).check(row())).toEqual({ kind: 'fresh', ageMinutes: 1 });
+    });
+
     it('the wrong device: another device on the account being fresh does not count', async () => {
       expect(await checker([device(1, '11:22:33:44:55:66')]).check(row())).toEqual({ kind: 'no_device' });
       expect(await checker([]).check(row())).toEqual({ kind: 'no_device' });

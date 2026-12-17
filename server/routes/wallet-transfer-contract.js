@@ -1,6 +1,7 @@
 const { createHash } = require('crypto');
 const { parseSessionKeyAuth } = require('./session-key-contract');
 const { parseSecurityKeyAssertion } = require('./chain-protections-contract');
+const { parseTaggedKeySpendProof } = require('./tagged-key-contract');
 
 const U64_MAX = 18446744073709551615n;
 const TRANSPARENT_TRANSFER_AUTH_DOMAIN = Buffer.from('wrfcoin_transparent_transfer_auth_v2');
@@ -102,11 +103,26 @@ function parseSessionKeySignedTransfer(body, rawSessionKeyAuth) {
   };
 }
 
+function parseTaggedKeySignedTransfer(body, rawTaggedKeyAuth) {
+  if (body.nonce === undefined) {
+    return { ok: false, code: 'VALIDATION_ERROR', message: 'nonce must be a decimal u64 string' };
+  }
+  const common = parseTransferFields(body);
+  if (!common.ok) return common;
+  const taggedKeyAuth = parseTaggedKeySpendProof(rawTaggedKeyAuth);
+  if (!taggedKeyAuth.ok) return { ok: false, code: 'VALIDATION_ERROR', message: taggedKeyAuth.message };
+  return {
+    ok: true,
+    value: { from: body.from, to: body.to, amount: common.amount, nonce: common.nonce, taggedKeyAuth: taggedKeyAuth.value },
+  };
+}
+
 /**
- * A signed transfer is authorized EITHER by the owner's ed25519 key
- * (auth_pubkey/auth_signature, unchanged) OR by a registered session key
- * (session_key_auth: { session_public_key, signature }, core4 feature
- * session_keys; see session-key-contract.js). Never both.
+ * A signed transfer is authorized by EITHER:
+ * - the owner's ed25519 key (`auth_pubkey`/`auth_signature`, plus optional `security_key_auth`),
+ * - a registered session key (`session_key_auth`), OR
+ * - a hybrid post-quantum key (`tagged_key_auth`, Stage 2D `pq_hybrid_sig_v1`).
+ * Never combine mutually exclusive authorization modes.
  */
 function parseSignedTransfer(body = {}) {
   const from = body.from;
@@ -114,9 +130,22 @@ function parseSignedTransfer(body = {}) {
   const authPubkey = body.authPubkey ?? body.auth_pubkey;
   const authSignature = body.authSignature ?? body.auth_signature;
   const rawSessionKeyAuth = body.sessionKeyAuth ?? body.session_key_auth;
+  const rawTaggedKeyAuth = body.taggedKeyAuth ?? body.tagged_key_auth;
   // security_key_spend: an optional WebAuthn assertion that goes WITH the owner's
   // ed25519 signature (core4 ignores it for an account without the rule).
   const rawSecurityKeyAuth = body.security_key_auth;
+  if (rawTaggedKeyAuth !== undefined && rawTaggedKeyAuth !== null) {
+    if (authPubkey || authSignature) {
+      return { ok: false, code: 'VALIDATION_ERROR', message: 'send either auth_pubkey/auth_signature or tagged_key_auth, not both' };
+    }
+    if (rawSessionKeyAuth !== undefined && rawSessionKeyAuth !== null) {
+      return { ok: false, code: 'VALIDATION_ERROR', message: 'send either session_key_auth or tagged_key_auth, not both' };
+    }
+    if (rawSecurityKeyAuth !== undefined && rawSecurityKeyAuth !== null) {
+      return { ok: false, code: 'VALIDATION_ERROR', message: 'security_key_auth goes with auth_pubkey/auth_signature, not tagged_key_auth' };
+    }
+    return parseTaggedKeySignedTransfer(body, rawTaggedKeyAuth);
+  }
   if (rawSessionKeyAuth !== undefined && rawSessionKeyAuth !== null) {
     if (rawSecurityKeyAuth !== undefined && rawSecurityKeyAuth !== null) {
       return { ok: false, code: 'VALIDATION_ERROR', message: 'security_key_auth goes with auth_pubkey/auth_signature, not session_key_auth' };

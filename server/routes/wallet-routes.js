@@ -32,6 +32,10 @@ const {
   parseSignedSendAllowlistAction,
   sendAllowlistTransactionBody,
 } = require('./chain-protections-contract');
+const {
+  parseTaggedKeyUpgradePayload,
+  taggedKeyBodyTooLarge,
+} = require('./tagged-key-contract');
 
 // All wallet operations require authentication (#230)
 router.use(requireAuth);
@@ -517,6 +521,42 @@ router.get('/:address/transactions', async (req, res) => {
   }
 });
 
+const U64_MAX_FEE = 18446744073709551615n;
+
+/**
+ * core4's `/network/info` `transfer_fee` (`transfer_fee_burn`), checked against
+ * its contract: `active`/`scheduled` booleans (active implies scheduled),
+ * `base_units` a decimal u64 string, non-zero exactly when active. Returns
+ * `{ active, scheduled, base_units, burned, sponsorable? }`, or null when the
+ * read fails, the node does not report the field (every core4 since 2026-10-31
+ * does), or the object breaks the contract. Null means "unavailable", never
+ * zero: callers must stop a send, not assume no fee. Never throws.
+ */
+async function readCore4TransferFee(fetchCore4Json, extractCore4Data, requestHeaders) {
+  try {
+    const response = await fetchCore4Json('/network/info', { headers: core4PublicReadHeaders(requestHeaders) });
+    if (!response || !response.ok) return null;
+    const info = extractCore4Data(response.payload) || {};
+    const fee = info.transfer_fee;
+    if (!fee || typeof fee !== 'object' || Array.isArray(fee)) return null;
+    const { active, scheduled, base_units: baseUnits } = fee;
+    if (typeof active !== 'boolean' || typeof scheduled !== 'boolean') return null;
+    if (active && !scheduled) return null;
+    if (typeof baseUnits !== 'string' || !/^(0|[1-9][0-9]{0,19})$/.test(baseUnits)) return null;
+    if (BigInt(baseUnits) > U64_MAX_FEE) return null;
+    if (active !== (BigInt(baseUnits) > 0n)) return null;
+    return {
+      active,
+      scheduled,
+      base_units: baseUnits,
+      burned: true,
+      ...(typeof fee.sponsorable === 'boolean' ? { sponsorable: fee.sponsorable } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
 router.get('/:address/nonce', async (req, res) => {
   try {
     if (!requireOwnAddress(req, res)) return undefined;
@@ -539,7 +579,12 @@ router.get('/:address/nonce', async (req, res) => {
         }),
       );
     }
-    return res.json({ address, nonce: String(account.nonce) });
+    // Burned transfer fee: core4's own `transfer_fee` object when it is well
+    // formed, so the phone and web can show and keep back the real fee. `null`
+    // when it could not be read or broke the contract: the client must stop
+    // the send and retry, never assume there is no fee.
+    const transferFee = await readCore4TransferFee(fetchCore4Json, extractCore4Data, req.headers);
+    return res.json({ address, nonce: String(account.nonce), transfer_fee: transferFee });
   } catch (error) {
     const { sendCore4Unavailable } = await getCore4Client();
     return sendCore4Unavailable(res, error, 'Failed to retrieve wallet nonce');
@@ -570,6 +615,14 @@ function transferAuthorization(transfer) {
       session_key_auth: {
         session_public_key: transfer.sessionKeyAuth.sessionPublicKey,
         signature: transfer.sessionKeyAuth.signature,
+      },
+    };
+  }
+  if (transfer.taggedKeyAuth) {
+    return {
+      tagged_key_auth: {
+        public_key: transfer.taggedKeyAuth.public_key,
+        signature: transfer.taggedKeyAuth.signature,
       },
     };
   }
@@ -800,6 +853,78 @@ function contributorHeadersOrSend(req, res) {
   }
 }
 
+// Post-quantum hybrid account status (`pq_hybrid_sig_v1`, Stage 2D).
+// Public on the node; the backend still binds it to the authenticated caller.
+router.get('/:address/tagged-key', async (req, res) => {
+  try {
+    if (rejectInvalidAddressParam(req, res)) return undefined;
+    if (!requireOwnAddress(req, res)) return undefined;
+    return await relayProtectionRead(
+      req,
+      res,
+      `/accounts/${encodeURIComponent(req.params.address.toLowerCase())}/tagged-key`,
+      core4PublicReadHeaders(req.headers),
+      (d) => typeof d.feature_active_at_next_height === 'boolean' && typeof d.upgraded === 'boolean',
+      'tagged-key',
+    );
+  } catch (error) {
+    const { sendCore4Unavailable } = await getCore4Client();
+    return sendCore4Unavailable(res, error, 'Failed to read the post-quantum key status');
+  }
+});
+
+// Post-quantum hybrid account upgrade (`TransactionType::TaggedKeyUpgrade`, Stage 2D).
+router.post('/tagged-key/upgrade', transferLimiter, async (req, res) => {
+  try {
+    if (taggedKeyBodyTooLarge(req.body)) {
+      return res.status(413).json({
+        success: false,
+        error: { code: 'PAYLOAD_TOO_LARGE', message: 'tagged-key upgrade body is too large' },
+      });
+    }
+    const parsed = parseTaggedKeyUpgradePayload(req.body);
+    if (!parsed.ok) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: parsed.message },
+      });
+    }
+    const caller = req.user && req.user.sub;
+    if (!caller || typeof caller !== 'string') {
+      return res.status(401).json({ error: 'Authenticated wallet address could not be determined' });
+    }
+    if (parsed.account !== caller.toLowerCase()) {
+      return res.status(403).json({
+        success: false,
+        error: { code: 'FORBIDDEN', message: 'the upgrade account must match the authenticated wallet' },
+      });
+    }
+    const headers = contributorHeadersOrSend(req, res);
+    if (!headers) return undefined;
+    const { fetchCore4Json, extractCore4Data } = await getCore4Client();
+    const response = await fetchCore4Json('/accounts/tagged-key/upgrade', {
+      method: 'POST',
+      headers,
+      body: parsed.value,
+    });
+    if (!response.ok) return res.status(response.status || 502).json(response.payload);
+    const result = extractCore4Data(response.payload) || {};
+    return res.status(response.status || 202).json({
+      hash: result.tx_id ?? null,
+      account: parsed.value.account,
+      nonce: parsed.value.nonce,
+      suite_tag: result.suite_tag ?? parsed.suiteTag,
+      suite_name: result.suite_name ?? null,
+      status: 'submitted',
+      settled: false,
+    });
+  } catch (error) {
+    const { sendCore4Unavailable } = await getCore4Client();
+    logger.error('Tagged-key upgrade error:', error);
+    return sendCore4Unavailable(res, error, 'Post-quantum key upgrade failed');
+  }
+});
+
 // Public on the node; the backend still binds it to the caller.
 router.get('/:address/security-key', async (req, res) => {
   try {
@@ -898,16 +1023,7 @@ router.post('/send-allowlist/actions', transferLimiter, async (req, res) => {
   }
 });
 
-// This is the backend's existing display rule, not a fee charged by core4.
-// If core4 introduces an authoritative transfer fee, replace this rule with
-// that source and return authoritative: true.
-// Amounts are integer base units end to end (same rule as POST /send, #1197):
-// no display-WRF parsing and no floating point; integer division floors.
-function computeDisplayFeeBaseUnits(transferAmountBaseUnits) {
-  return transferAmountBaseUnits / 1000n;
-}
-
-router.post('/estimate-gas', transferLimiter, (req, res) => {
+router.post('/estimate-gas', transferLimiter, async (req, res) => {
   const { to, amount } = req.body ?? {};
   const transferAmountBaseUnits = parseBaseUnits(amount);
   if (!isLaunchAddress(to) || transferAmountBaseUnits === null) {
@@ -921,17 +1037,31 @@ router.post('/estimate-gas', transferLimiter, (req, res) => {
     });
   }
 
-  const feeBaseUnits = computeDisplayFeeBaseUnits(BigInt(transferAmountBaseUnits));
+  // The fee is core4's burned transfer fee: the chain debits exactly it,
+  // whatever the amount. When it cannot be read, say so; never estimate.
+  const { fetchCore4Json, extractCore4Data } = await getCore4Client();
+  const chainFee = await readCore4TransferFee(fetchCore4Json, extractCore4Data, req.headers);
+  if (!chainFee) {
+    return res.status(503).json({
+      success: false,
+      error: {
+        code: 'TRANSFER_FEE_UNAVAILABLE',
+        message: 'The network fee could not be read from the node. Try again before sending.',
+      },
+    });
+  }
   return res.json({
     success: true,
     amountBaseUnits: String(transferAmountBaseUnits),
-    feeBaseUnits: feeBaseUnits.toString(),
+    feeBaseUnits: chainFee.base_units,
     unit: 'integer base units',
     currency: 'WRF',
-    authoritative: false,
-    source: 'backend-display-rule',
-    rule: 'floor(amountBaseUnits/1000)',
-    note: 'core4 charges no transfer fee; this figure is not debited on chain',
+    authoritative: true,
+    source: 'core4-transfer-fee',
+    burned: true,
+    note: chainFee.active
+      ? 'core4 charges this fee on every transfer and burns it'
+      : 'core4 charges no transfer fee at the next block',
   });
 });
 

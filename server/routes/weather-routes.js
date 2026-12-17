@@ -252,29 +252,31 @@ router.post('/data', weatherPostLimiter, authenticateWeatherRequest, async (req,
       return res.status(400).json(createApiError('INVALID_REQUEST', 'Missing required parameters: location, data'));
     }
 
+    if (typeof stationId !== 'string' || !stationId.trim()) {
+      return res.status(400).json(createApiError('INVALID_REQUEST', 'A stationId is required'));
+    }
+
     // Station ownership verification (#264) — fail-closed
-    if (stationId) {
-      const userAddress = req.user?.address;
-      if (!userAddress || userAddress === 'unknown') {
-        return res.status(401).json(createApiError('UNAUTHORIZED', 'Wallet address required for station verification'));
+    const userAddress = req.user?.address;
+    if (!userAddress || userAddress === 'unknown') {
+      return res.status(401).json(createApiError('UNAUTHORIZED', 'Wallet address required for station verification'));
+    }
+    try {
+      const pool = await getPool();
+      const result = await pool.query(
+        'SELECT 1 FROM weather_stations WHERE station_id = $1 AND lower(owner_address) = lower($2) LIMIT 1',
+        [stationId, userAddress]
+      );
+      if (result.rows.length === 0) {
+        return res.status(403).json(createApiError('FORBIDDEN', 'You do not own this weather station'));
       }
-      try {
-        const pool = await getPool();
-        const result = await pool.query(
-          'SELECT 1 FROM weather_stations WHERE station_id = $1 AND lower(owner_address) = lower($2) LIMIT 1',
-          [stationId, userAddress]
-        );
-        if (result.rows.length === 0) {
-          return res.status(403).json(createApiError('FORBIDDEN', 'You do not own this weather station'));
-        }
-      } catch (dbErr) {
-        logger.warn('Station ownership check failed, rejecting', {
-          error: dbErr.message,
-        });
-        return res
-          .status(503)
-          .json(createApiError('SERVICE_UNAVAILABLE', 'Station verification temporarily unavailable'));
-      }
+    } catch (dbErr) {
+      logger.warn('Station ownership check failed, rejecting', {
+        error: dbErr.message,
+      });
+      return res
+        .status(503)
+        .json(createApiError('SERVICE_UNAVAILABLE', 'Station verification temporarily unavailable'));
     }
 
     const result = await ingestLegacyWeatherRouteRequest(req, source);
@@ -330,6 +332,19 @@ router.post('/stations', weatherPostLimiter, authenticateWeatherRequest, async (
       neutralStationId = chainRegistration.newNeutralStationId;
     }
     const pool = await getPool();
+    // An update of an existing station with automatic website registration on:
+    // first release the station's device claim if it has expired and the
+    // registrar holds nothing for it, so a device change can be checked again.
+    // Done here, outside the transaction below, because it asks the registrar.
+    // The same id the registration will use (it trims it the same way).
+    const requestedStationId = typeof req.body?.stationId === 'string' ? req.body.stationId.trim() : '';
+    if (
+      !isAdminOverride &&
+      requestedStationId &&
+      process.env.WEBSITE_STATION_AUTO_REGISTRATION_ENABLED === 'true'
+    ) {
+      await tryReleaseStaleClaim(pool, ownerAddress, requestedStationId);
+    }
     // Single connection + explicit transaction: the service takes a per-owner
     // pg_advisory_xact_lock over its count-then-insert section, which only
     // serializes anything if the whole call shares one transaction. On a bare
@@ -344,7 +359,18 @@ router.post('/stations', weatherPostLimiter, authenticateWeatherRequest, async (
         ownerAddress,
         { pool: client, fetchFn: defaultFetch, encryptionKey },
         (bytes) => crypto.randomBytes(bytes).toString('hex'),
-        { isAdminOverride, maxStationsPerOwner: process.env.MAX_STATIONS_PER_OWNER, neutralStationId }
+        {
+          isAdminOverride,
+          maxStationsPerOwner: process.env.MAX_STATIONS_PER_OWNER,
+          neutralStationId,
+          // Ecowitt as a live provider (owner's own keys checked and stored). Default OFF.
+          ecowittEnabled: process.env.ECOWITT_INGESTION_ENABLED === 'true',
+          // With automatic website registration on, a claimed or on-chain device stays held.
+          websiteAutoRegistration: process.env.WEBSITE_STATION_AUTO_REGISTRATION_ENABLED === 'true'
+            && (await getAutoRegistrationService()).websiteStationAutoRegistrationEnabled(),
+          // Lets a claimed station re-enter the device its claim names.
+          websiteDeviceHashSalt: process.env.WEBSITE_STATION_DEVICE_HASH_SALT || '',
+        }
       );
       if (result.status < 400) {
         await client.query('COMMIT');
@@ -450,10 +476,11 @@ router.post('/stations/verify-key', weatherPostLimiter, authenticateWeatherReque
   try {
     const { provider = 'ambient', apiKey, appKey } = req.body || {};
     // Key pre-validation is only possible for providers with a live ingestion
-    // path (currently only 'ambient'). Other supported providers (#847) can be
-    // registered directly via POST /stations in a 'pending' ingestion state;
-    // there is simply no live key check to run for them.
-    if (provider !== 'ambient') {
+    // path: 'ambient', and 'ecowitt' when ECOWITT_INGESTION_ENABLED=true. Other
+    // supported providers (#847) can be registered directly via POST /stations
+    // in a 'pending' ingestion state; there is no live key check for them.
+    const ecowittLive = provider === 'ecowitt' && process.env.ECOWITT_INGESTION_ENABLED === 'true';
+    if (provider !== 'ambient' && !ecowittLive) {
       return res
         .status(400)
         .json(
@@ -466,8 +493,8 @@ router.post('/stations/verify-key', weatherPostLimiter, authenticateWeatherReque
     if (!apiKey || !appKey) {
       return res.status(400).json(createApiError('INVALID_REQUEST', 'apiKey and appKey are required'));
     }
-    const { verifyAmbientKey } = await getStationService();
-    const result = await verifyAmbientKey(defaultFetch, String(apiKey), String(appKey));
+    const { verifyProviderKey } = await getStationService();
+    const result = await verifyProviderKey(String(provider), defaultFetch, String(apiKey), String(appKey));
     return res.json({ valid: result.valid, devices: result.devices });
   } catch (error) {
     const failure = stationServiceFailureResponse('verify provider key', error, logger);
@@ -611,6 +638,12 @@ router.post(
       }
       const result = await service.submitOwnershipProof(pool, ownerAddress, stationId, req.body, chain);
       const body = result.status < 400 ? { success: true, ...result.body } : result.body;
+      // Automatic registration (off by default): with the proof stored, ask the
+      // registrar once. Its answer rides along; the proof answer never depends on it.
+      if (result.status < 400 && body.chainRegistration?.state === 'waiting') {
+        const auto = await tryAutoRegistration(pool, chain, ownerAddress, body.chainRegistration.stationId, req.ip);
+        if (auto) body.autoRegistration = auto.body.autoRegistration ?? { error: auto.body.error };
+      }
       return res.status(result.status).json(body);
     } catch (error) {
       logger.error('Error storing station ownership proof');
@@ -619,6 +652,130 @@ router.post(
         .json(createApiError('SERVICE_UNAVAILABLE', 'Station registration temporarily unavailable'));
     }
   }
+);
+
+// Automatic website station registration (off unless
+// WEBSITE_STATION_AUTO_REGISTRATION_ENABLED=true; needs migration 0048 and the
+// station registrar service). The owner's brand account proves the device is
+// theirs; the registrar holds, limits and signs. The manual batch is unchanged.
+let _autoRegistrationService = null;
+let _ownershipVerifiers = null;
+async function getAutoRegistrationService() {
+  if (!_autoRegistrationService) {
+    _autoRegistrationService = await import('../services/website-station-auto-registration.js');
+  }
+  return _autoRegistrationService;
+}
+
+async function autoRegistrationDeps(pool, chain) {
+  const service = await getAutoRegistrationService();
+  const config = service.resolveAutoRegistrationConfig(chain);
+  if (!config) return null;
+  let encryptionKey;
+  try {
+    encryptionKey = getEncryptionKey();
+  } catch {
+    return null;
+  }
+  // One verifier set per process, so each brand's request pacing holds across requests.
+  if (!_ownershipVerifiers) {
+    const { defaultOwnershipVerifiers } = await import('../services/station-ownership-verifiers.js');
+    _ownershipVerifiers = defaultOwnershipVerifiers({
+      encryptionKey,
+      minIntervalMs: process.env.WEBSITE_STATION_PROVIDER_MIN_INTERVAL_MS,
+    });
+  }
+  return {
+    service,
+    deps: { pool, config, verifiers: _ownershipVerifiers, transport: service.fetchRegistrarTransport() },
+  };
+}
+
+/** Best effort; never throws. The registration itself still decides (fail closed). */
+async function tryReleaseStaleClaim(pool, ownerAddress, stationId) {
+  try {
+    const chainService = await getChainRegistrationService();
+    const ready = await autoRegistrationDeps(pool, chainService.resolveWebsiteStationChain());
+    if (!ready) return null;
+    return await ready.service.releaseStaleStationClaim(ready.deps, ownerAddress, stationId);
+  } catch {
+    logger.warn('Stale station claim check unavailable');
+    return null;
+  }
+}
+
+/** null when the automatic path is off; otherwise the service result. Never throws. */
+async function tryAutoRegistration(pool, chain, ownerAddress, stationId, ip) {
+  try {
+    const ready = await autoRegistrationDeps(pool, chain);
+    if (!ready) return null;
+    return await ready.service.requestAutoRegistration(ready.deps, ownerAddress, stationId, ip);
+  } catch {
+    logger.warn('Automatic station registration unavailable');
+    return { status: 503, body: { error: { code: 'REGISTRAR_UNAVAILABLE' } } };
+  }
+}
+
+async function requireAutoRegistration(req, res, next) {
+  try {
+    const service = await getAutoRegistrationService();
+    if (!service.websiteStationAutoRegistrationEnabled()) {
+      return res.status(404).json(createApiError('NOT_FOUND', 'Not found'));
+    }
+    return next();
+  } catch {
+    return res.status(404).json(createApiError('NOT_FOUND', 'Not found'));
+  }
+}
+
+async function autoRegistrationRoute(req, res, run) {
+  try {
+    const chainService = await getChainRegistrationService();
+    const chain = chainService.resolveWebsiteStationChain();
+    const ownerAddress = req.user?.address;
+    if (!ownerAddress || ownerAddress === 'unknown') {
+      return res.status(401).json(createApiError('UNAUTHORIZED', 'Wallet address required'));
+    }
+    const stationId = String(req.params.stationId || '');
+    if (!/^pws-[0-9a-f]{16}$/.test(stationId)) {
+      return res.status(404).json(createApiError('NOT_FOUND', 'Station not found'));
+    }
+    const pool = await getPool();
+    const ready = await autoRegistrationDeps(pool, chain);
+    if (!ready) {
+      return res
+        .status(503)
+        .json(createApiError('AUTO_REGISTRATION_OFF', 'Automatic registration is not configured on this server'));
+    }
+    const result = await run(ready, ownerAddress, stationId, pool);
+    return res.status(result.status).json(result.body);
+  } catch {
+    logger.error('Error in automatic station registration');
+    return res
+      .status(503)
+      .json(createApiError('SERVICE_UNAVAILABLE', 'Automatic registration temporarily unavailable'));
+  }
+}
+
+router.post(
+  '/stations/:stationId/chain-registration/auto',
+  weatherPostLimiter,
+  requireAutoRegistration,
+  authenticateWeatherRequest,
+  (req, res) =>
+    autoRegistrationRoute(req, res, (ready, ownerAddress, stationId) =>
+      ready.service.requestAutoRegistration(ready.deps, ownerAddress, stationId, req.ip)
+    )
+);
+
+router.get(
+  '/stations/:stationId/chain-registration/auto',
+  requireAutoRegistration,
+  authenticateWeatherRequest,
+  (req, res) =>
+    autoRegistrationRoute(req, res, (ready, ownerAddress, stationId) =>
+      ready.service.readAutoRegistrationStatus(ready.deps, ownerAddress, stationId)
+    )
 );
 
 // "My stations" (owner decision 2026-11-10): the stations the signed-in wallet
@@ -729,6 +886,15 @@ router.get('/stations/collector-roster', collectorRosterLimiter, async (req, res
   if (process.env.COLLECTOR_ROSTER_ENABLED !== 'true') {
     return res.status(404).json(createApiError('NOT_FOUND', 'Not found'));
   }
+  // ?provider=ecowitt reads the Ecowitt roster, only with ECOWITT_INGESTION_ENABLED=true
+  // (404 otherwise, as if the route had no such roster). No parameter = Ambient, as before.
+  const rosterProvider = req.query?.provider === undefined ? 'ambient' : String(req.query.provider);
+  if (rosterProvider !== 'ambient' && rosterProvider !== 'ecowitt') {
+    return res.status(400).json(createApiError('INVALID_REQUEST', 'Unknown roster provider'));
+  }
+  if (rosterProvider === 'ecowitt' && process.env.ECOWITT_INGESTION_ENABLED !== 'true') {
+    return res.status(404).json(createApiError('NOT_FOUND', 'Not found'));
+  }
   try {
     let encryptionKey;
     try {
@@ -739,7 +905,7 @@ router.get('/stations/collector-roster', collectorRosterLimiter, async (req, res
     }
     const { listCollectorRoster } = await import('../services/collector-roster.js');
     const pool = await getPool();
-    const roster = await listCollectorRoster(pool, encryptionKey);
+    const roster = await listCollectorRoster(pool, encryptionKey, rosterProvider);
     if (roster.skipped > 0) {
       logger.warn('Collector roster left stations out', { skipped: roster.skipped, served: roster.stations.length });
     }

@@ -68,6 +68,8 @@ import { resolveWebsiteStationChain } from '../server/services/website-station-c
 import {
   ambientProviderChecker,
   cappedProviderFetch,
+  ecowittProviderChecker,
+  providerCheckerByProvider,
   resolveProviderMinIntervalMs,
   runWebsiteExportCli,
   type ProviderChecker,
@@ -95,15 +97,20 @@ async function main(): Promise<number> {
   // them under; without it no station can be shown to be reporting and none is exported.
   // Requests are paced: WEBSITE_STATION_PROVIDER_MIN_INTERVAL_MS, default and minimum 1000.
   const encryptionKey = process.env.API_KEY_ENCRYPTION_KEY ?? '';
+  // Ecowitt stations (ECOWITT_INGESTION_ENABLED=true, default off) are checked with Ecowitt.
+  const ecowittEnabled = process.env.ECOWITT_INGESTION_ENABLED === 'true';
   let providerCheck: ProviderChecker | undefined;
   if (/^[0-9a-fA-F]{64}$/.test(encryptionKey)) {
-    providerCheck = ambientProviderChecker({
+    const checkerDeps = {
       // Redirects are refused and at most 1 MB of the answer is read (see cappedProviderFetch).
       fetchFn: cappedProviderFetch((url, init) => globalThis.fetch(url, init) as any),
-      decrypt: (value) => decryptData(value, encryptionKey),
-      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      decrypt: (value: { encrypted: string; iv: string; tag: string }) => decryptData(value, encryptionKey),
+      sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
       minIntervalMs: resolveProviderMinIntervalMs(process.env.WEBSITE_STATION_PROVIDER_MIN_INTERVAL_MS),
-    });
+    };
+    providerCheck = ecowittEnabled
+      ? providerCheckerByProvider({ ambient: ambientProviderChecker(checkerDeps), ecowitt: ecowittProviderChecker(checkerDeps) })
+      : ambientProviderChecker(checkerDeps);
   } else {
     console.error('API_KEY_ENCRYPTION_KEY is not set or not 64 hex characters: no station can be checked with its provider');
   }
@@ -112,6 +119,7 @@ async function main(): Promise<number> {
       pool,
       chain,
       providerCheck,
+      ecowittEnabled,
       // Whole file or no file, and never over an existing one: write a private temporary name
       // beside the target, link it into place (link fails if the target exists), drop the name.
       writeFile: (path, data) => {

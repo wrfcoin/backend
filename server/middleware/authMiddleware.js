@@ -200,7 +200,33 @@ const peekWalletSubject = req => {
   }
 };
 
+/**
+ * Like peekWalletSubject, but only for a wallet-login access token: the token
+ * must say type 'access' and role 'wallet' (as wallet-auth issues them). A
+ * correctly signed token of any other kind (a social-login session, a partner
+ * or operator token) gives null even when its subject is a wallet address.
+ * For routes that act for the wallet owner, not only widen a read.
+ */
+const peekWalletAccessSubject = req => {
+  try {
+    const authHeader = req.headers && req.headers.authorization;
+    if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) return null;
+    const decoded = jwt.verify(authHeader.split(' ')[1], getJwtSecret(), {
+      algorithms: [JWT_ALGORITHM],
+      maxAge: JWT_MAX_AGE,
+      issuer: JWT_ISSUER,
+      audience: JWT_AUDIENCE,
+    });
+    if (!decoded || typeof decoded !== 'object') return null;
+    if (decoded.type !== 'access' || decoded.role !== 'wallet') return null;
+    return typeof decoded.sub === 'string' && decoded.sub.length > 0 ? decoded.sub.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+};
+
 module.exports = {
+  peekWalletAccessSubject,
   peekWalletSubject,
   requireAuth,
   requireAdmin,

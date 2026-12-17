@@ -462,34 +462,55 @@ describe('wallet-routes', () => {
     const TO = '0x0000000000000000000000000000000000000b22';
 
     it.each([
-      ['100000000', '100000'],
-      ['25000000000', '25000000'],
-      [100000000, '100000'],
-      ['1999', '1'],
-      ['999', '0'],
-    ])('labels the base-unit display figure for amount %p as non-authoritative', async (
-      amount,
-      feeBaseUnits,
-    ) => {
+      ['the node read fails', () => mockFetchCore4Json.mockRejectedValueOnce(new Error('node down'))],
+      ['the node does not report a fee', () => mockFetchCore4Json.mockResolvedValueOnce({ ok: true, status: 200, payload: {} })],
+      ['the fee breaks the contract', () => mockFetchCore4Json.mockResolvedValueOnce({ ok: true, status: 200, payload: { transfer_fee: { active: true, scheduled: false, base_units: '5000' } } })],
+    ])('says the fee is unavailable when %s; never an estimate or "no fee" (Codex repro, amount 999)', async (_label, arrange) => {
+      arrange();
       const res = mockRes();
 
-      await handler(mockReq({}, { from: OWNER, to: TO, amount }), res);
+      await handler(mockReq({}, { from: OWNER, to: TO, amount: '999' }), res);
+
+      expect(res.statusCode).toBe(503);
+      expect(res.body).toEqual({
+        success: false,
+        error: { code: 'TRANSFER_FEE_UNAVAILABLE', message: expect.stringContaining('could not be read') },
+      });
+      expect(JSON.stringify(res.body)).not.toContain('charges no transfer fee');
+    });
+
+    it('returns core4\'s burned transfer fee as authoritative when the node reports one', async () => {
+      mockFetchCore4Json.mockImplementationOnce(async (path: string) => {
+        expect(path).toBe('/network/info');
+        return { ok: true, status: 200, payload: { transfer_fee: { active: true, scheduled: true, base_units: '5000' } } };
+      });
+      const res = mockRes();
+
+      await handler(mockReq({}, { to: TO, amount: '100000000' }), res);
 
       expect(res.statusCode).toBe(200);
       expect(res.body).toEqual({
         success: true,
-        amountBaseUnits: String(amount),
-        feeBaseUnits,
+        amountBaseUnits: '100000000',
+        feeBaseUnits: '5000',
         unit: 'integer base units',
         currency: 'WRF',
-        authoritative: false,
-        source: 'backend-display-rule',
-        rule: 'floor(amountBaseUnits/1000)',
-        note: expect.stringContaining('not debited on chain'),
+        authoritative: true,
+        source: 'core4-transfer-fee',
+        burned: true,
+        note: expect.stringContaining('burns it'),
       });
-      expect(typeof res.body.feeBaseUnits).toBe('string');
-      expect(res.body).not.toHaveProperty('fee');
-      expect(res.body).not.toHaveProperty('from');
+    });
+
+    it('returns an authoritative zero when core4 reports no fee in force', async () => {
+      mockFetchCore4Json.mockResolvedValueOnce({
+        ok: true, status: 200, payload: { transfer_fee: { active: false, scheduled: false, base_units: '0' } },
+      });
+      const res = mockRes();
+
+      await handler(mockReq({}, { to: TO, amount: '100000000' }), res);
+
+      expect(res.body).toMatchObject({ feeBaseUnits: '0', authoritative: true, source: 'core4-transfer-fee' });
     });
 
     it.each([
@@ -1110,11 +1131,86 @@ describe('wallet-routes', () => {
       await handler(mockReq({ address: OWNER }, {}, {}, { authorization: 'Bearer backend-user-jwt' }, { sub: OWNER }), res);
 
       expect(res.statusCode).toBe(200);
-      expect(res.body).toEqual({ address: OWNER, nonce: '9' });
+      // The default mock has no /network/info answer: the fee is unavailable, said explicitly.
+      expect(res.body).toEqual({ address: OWNER, nonce: '9', transfer_fee: null });
       expect(mockFetchCore4Json).toHaveBeenCalledWith(
         `/addresses/${OWNER}`,
         { headers: { authorization: `Bearer ${READER}` } },
       );
+    });
+
+    it('nonce: carries core4\'s burned transfer_fee when /network/info reports one', async () => {
+      mockFetchCore4Json
+        .mockResolvedValueOnce({ ok: true, status: 200, payload: { nonce: 9 } })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          payload: {
+            chain_id: '001',
+            transfer_fee: {
+              feature: 'transfer_fee_burn', active: true, scheduled: true, next_height: 3,
+              base_units: '5000', wrf: '0.00005', burned: true, sponsorable: true,
+            },
+          },
+        });
+      const res = mockRes();
+      const handler = getHandler(walletRoutes, 'GET', '/:address/nonce');
+
+      await handler(mockReq({ address: OWNER }, {}, {}, {}, { sub: OWNER }), res);
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toEqual({
+        address: OWNER,
+        nonce: '9',
+        transfer_fee: { active: true, scheduled: true, base_units: '5000', burned: true, sponsorable: true },
+      });
+      expect(mockFetchCore4Json).toHaveBeenNthCalledWith(2, '/network/info', {
+        headers: { authorization: `Bearer ${READER}` },
+      });
+    });
+
+    it.each([
+      ['active with a zero fee', { active: true, scheduled: true, base_units: '0' }],
+      ['inactive with a fee', { active: false, scheduled: true, base_units: '5000' }],
+      ['a number, not a decimal string', { active: true, scheduled: true, base_units: 5000 }],
+      ['above u64', { active: true, scheduled: true, base_units: '18446744073709551616' }],
+      ['a missing flag', { active: true, base_units: '5000' }],
+      ['active but not scheduled', { active: true, scheduled: false, base_units: '5000' }],
+      ['not an object', 'none'],
+      ['absent', undefined],
+    ])('nonce: transfer_fee is null (unavailable, never zero) when core4\'s object is %s', async (_label, fee) => {
+      mockFetchCore4Json
+        .mockResolvedValueOnce({ ok: true, status: 200, payload: { nonce: 9 } })
+        .mockResolvedValueOnce({ ok: true, status: 200, payload: { transfer_fee: fee } });
+      const res = mockRes();
+      const handler = getHandler(walletRoutes, 'GET', '/:address/nonce');
+
+      await handler(mockReq({ address: OWNER }, {}, {}, {}, { sub: OWNER }), res);
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toEqual({ address: OWNER, nonce: '9', transfer_fee: null });
+    });
+
+    it('nonce: accepts a 20-digit u64 fee (the u64 maximum)', async () => {
+      mockFetchCore4Json
+        .mockResolvedValueOnce({ ok: true, status: 200, payload: { nonce: 9 } })
+        .mockResolvedValueOnce({ ok: true, status: 200, payload: { transfer_fee: { active: true, scheduled: true, base_units: '18446744073709551615' } } });
+      const res = mockRes();
+      await getHandler(walletRoutes, 'GET', '/:address/nonce')(mockReq({ address: OWNER }, {}, {}, {}, { sub: OWNER }), res);
+      expect(res.body.transfer_fee).toEqual({ active: true, scheduled: true, base_units: '18446744073709551615', burned: true });
+    });
+
+    it('nonce: a failed /network/info read still returns the nonce, with transfer_fee null', async () => {
+      mockFetchCore4Json
+        .mockResolvedValueOnce({ ok: true, status: 200, payload: { nonce: 9 } })
+        .mockRejectedValueOnce(new Error('node down'));
+      const res = mockRes();
+      const handler = getHandler(walletRoutes, 'GET', '/:address/nonce');
+
+      await handler(mockReq({ address: OWNER }, {}, {}, {}, { sub: OWNER }), res);
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toEqual({ address: OWNER, nonce: '9', transfer_fee: null });
     });
 
     it('nonce: another user\'s address → 403 and core4 is never called', async () => {

@@ -337,6 +337,34 @@
       "when": 1793200000000,
       "tag": "0047_bond_payout_history",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "5",
+      "when": 1793300000000,
+      "tag": "0048_website_station_device_claims",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "5",
+      "when": 1793400000000,
+      "tag": "0049_bucket_forecasts",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "5",
+      "when": 1793500000000,
+      "tag": "0050_station_hourly_presence",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "5",
+      "when": 1793600000000,
+      "tag": "0051_weather_daily_release_cursor",
+      "breakpoints": true
     }
   ]
 }
