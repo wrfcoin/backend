@@ -19,6 +19,9 @@ describe('otel setup', () => {
       ...originalEnv,
       OTEL_ENABLED: 'true',
       OTEL_DEBUG: 'false',
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: 'http://127.0.0.1:1/v1/traces',
+      OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: 'http://127.0.0.1:1/v1/metrics',
+      PROMETHEUS_METRICS_PORT: '9464',
     };
   });
 
@@ -68,7 +71,7 @@ describe('otel setup', () => {
         shutdown = shutdown;
       },
       BatchSpanProcessor: class FakeBatchSpanProcessor {
-        constructor(public exporter: unknown) {}
+        constructor(public options: { exporter: unknown }) {}
       },
       getNodeAutoInstrumentations: jest.fn().mockReturnValue(['instrumentations']),
       OTLPTraceExporter: class FakeTraceExporter {
@@ -83,9 +86,7 @@ describe('otel setup', () => {
       PeriodicExportingMetricReader: class FakeMetricReader {
         constructor(public config: Record<string, unknown>) {}
       },
-      Resource: class FakeResource {
-        constructor(public attributes: Record<string, unknown>) {}
-      },
+      resourceFromAttributes: (attributes: Record<string, unknown>) => ({ attributes }),
       semanticAttributes: {
         SEMRESATTRS_SERVICE_NAME: 'service.name',
         SEMRESATTRS_SERVICE_VERSION: 'service.version',
@@ -109,6 +110,12 @@ describe('otel setup', () => {
     ]);
 
     expect(first).toBe(second);
+    expect(first.config.resource.attributes['service.name']).toBeTruthy();
+    expect(first.config.spanProcessors).toHaveLength(1);
+    expect(first.config.spanProcessors[0].options.exporter.config.url).toMatch(/traces/);
+    expect(first.config.metricReaders).toHaveLength(2);
+    expect(first.config.metricReaders[0].config.exporter.config.url).toMatch(/metrics/);
+    expect(first.config.metricReaders[1].config.port).toBe(9464);
     expect(dependencyLoader).toHaveBeenCalledTimes(1);
     expect(start).toHaveBeenCalledTimes(1);
     expect(otelSetup.getOTelInitializationState()).toBe('initialized');
