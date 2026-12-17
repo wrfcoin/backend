@@ -13,8 +13,7 @@
  *              is read once and remembered).
  *   network    sync status and the node's peer count (/network/info). The chain and network ids are never
  *              copied from the node: only the configured public pair (888/testnet or 111/mainnet) is published, and
- *              only when the node reports exactly those; anything else is null. Never the peer id, the
- *              genesis hash or any address.
+ *              only when the node reports exactly those. Never the peer id, the genesis hash or any address.
  *   producers  how many producers of the set in force signed a block in the newest 64 blocks
  *              (/network/producers?window=64). A producer_id is operator configuration, so it is never
  *              published: each producer is shown by its approved public alias (PUBLIC_PRODUCER_ALIASES,
@@ -27,6 +26,11 @@
  *              epochsUnread listed), never "none recently".
  *   upgrades   features scheduled but not yet active, with their activation heights (/network/upgrade),
  *              and a governance-signed upgrade notice when one is installed.
+ *
+ * Identity rule: every number here speaks for the configured network, so nothing is published unless the
+ * node proved to be on it. If it reports another chain or network (or the configured pair is not a public
+ * one), network is `{ status: "unverified" }` with null values and every other section is unavailable. If the
+ * identity read fails, every section is unavailable.
  *
  * Honesty rules: a section whose reads fail is `{ status: "unavailable" }`; a value the node did not give
  * is null, never 0.
@@ -80,7 +84,7 @@ function publicIdentity(info: Row) {
   const matchesChain = info.chain_id === chainId || (chainId === '888' && info.chain_id === 888);
   return known && matchesChain && info.network_id === networkId
     ? { chainId, networkId }
-    : { chainId: null, networkId: null };
+    : null;
 }
 
 /**
@@ -143,9 +147,10 @@ function timeMs(value: unknown): number | null {
 }
 
 const unavailable = { status: 'unavailable' as const };
+const unverified = { status: 'unverified' as const, chainId: null, networkId: null, syncStatus: null, peerCount: null };
 
 export type NetworkStatusSnapshot = {
-  network: { status: 'ok'; chainId: string | null; networkId: string | null; syncStatus: string | null; peerCount: number | null } | typeof unavailable;
+  network: { status: 'ok'; chainId: string; networkId: string; syncStatus: string | null; peerCount: number | null } | typeof unverified | typeof unavailable;
   blocks:
     | {
         status: 'ok';
@@ -199,9 +204,10 @@ export function createNetworkStatusRouter(deps: NetworkStatusDeps = {}): express
   const times = new Map<number, number>();
   /** Newest height found to be older than a day on the last build: the next search starts there. */
   let dayFloor: number | null = null;
-  let snapshot: { expiresAt: number; value: Promise<NetworkStatusSnapshot> } | null = null;
+  let snapshot: { expiresAt: number; value: Promise<NetworkStatusSnapshot | null> } | null = null;
 
-  async function build(token: string): Promise<NetworkStatusSnapshot> {
+  /** Null when the node answered nothing. */
+  async function build(token: string): Promise<NetworkStatusSnapshot | null> {
     const fetchCore4Json = await getFetch();
     const get = async (path: string, query?: Record<string, unknown>): Promise<Row | null> => {
       try {
@@ -224,15 +230,23 @@ export function createNetworkStatusRouter(deps: NetworkStatusDeps = {}): express
       get('/network/upgrade'),
     ]);
 
-    // Network.
-    const network: NetworkStatusSnapshot['network'] = info
-      ? {
-          status: 'ok',
-          ...publicIdentity(info),
-          syncStatus: typeof info.sync_status === 'string' && /^[a-z_]{1,32}$/.test(info.sync_status) ? info.sync_status : null,
-          peerCount: safeInt(info.peer_count),
-        }
-      : unavailable;
+    // Network. Without a matching identity stop here: the other reads may describe another chain, and
+    // must not reach the remembered block times either.
+    if (!info && !recent && !producersView && !probe && !upgrade) return null;
+    const identity = info ? publicIdentity(info) : null;
+    if (!info || !identity) {
+      return {
+        network: info ? unverified : unavailable,
+        blocks: unavailable, producers: unavailable, nodePay: unavailable, upgrades: unavailable,
+        checkedAt: new Date(at).toISOString(),
+      };
+    }
+    const network: NetworkStatusSnapshot['network'] = {
+      status: 'ok',
+      ...identity,
+      syncStatus: typeof info.sync_status === 'string' && /^[a-z_]{1,32}$/.test(info.sync_status) ? info.sync_status : null,
+      peerCount: safeInt(info.peer_count),
+    };
 
     // Blocks.
     let blocks: NetworkStatusSnapshot['blocks'] = unavailable;
@@ -245,7 +259,7 @@ export function createNetworkStatusRouter(deps: NetworkStatusDeps = {}): express
       }
       list.sort((a, b) => a.height - b.height);
     }
-    const tip = safeInt(recent?.chain_height) ?? (list.length ? list[list.length - 1].height : null) ?? safeInt(info?.chain_height);
+    const tip = safeInt(recent?.chain_height) ?? (list.length ? list[list.length - 1].height : null) ?? safeInt(info.chain_height);
     if (tip !== null && list.length > 0) {
       const newest = list[list.length - 1];
       const tipTime = newest.height === tip ? newest.t : null;
@@ -399,12 +413,12 @@ export function createNetworkStatusRouter(deps: NetworkStatusDeps = {}): express
     return { count: tip - lo, atLeast: false };
   }
 
-  function read(token: string): Promise<NetworkStatusSnapshot> {
+  function read(token: string): Promise<NetworkStatusSnapshot | null> {
     const at = now();
     if (snapshot && snapshot.expiresAt > at) return snapshot.value;
-    const entry = { expiresAt: at + NETWORK_STATUS_SNAPSHOT_TTL_MS, value: Promise.resolve(null as unknown as NetworkStatusSnapshot) };
+    const entry = { expiresAt: at + NETWORK_STATUS_SNAPSHOT_TTL_MS, value: Promise.resolve(null) as Promise<NetworkStatusSnapshot | null> };
     entry.value = build(token).then((value) => {
-      entry.expiresAt = now() + (value.blocks.status !== 'ok' ? NETWORK_STATUS_FAILURE_TTL_MS : NETWORK_STATUS_SNAPSHOT_TTL_MS);
+      entry.expiresAt = now() + (value?.blocks.status !== 'ok' ? NETWORK_STATUS_FAILURE_TTL_MS : NETWORK_STATUS_SNAPSHOT_TTL_MS);
       return value;
     }, (error) => { entry.expiresAt = 0; throw error; });
     snapshot = entry;
@@ -425,8 +439,7 @@ export function createNetworkStatusRouter(deps: NetworkStatusDeps = {}): express
     if (!token) return fail(res, 503, 'CORE4_READER_CREDENTIAL_UNCONFIGURED', 'Chain reads are unavailable on this server.');
     try {
       const value = await read(token);
-      const sections = [value.network, value.blocks, value.producers, value.nodePay, value.upgrades];
-      if (sections.every((s) => s.status !== 'ok')) {
+      if (!value) {
         res.set('Cache-Control', 'no-store');
         return fail(res, 502, 'UPSTREAM_ERROR', 'The chain node could not answer.');
       }
