@@ -221,6 +221,35 @@ describe('GET /api/public/network-status', () => {
     expect(mismatch.body.network).toMatchObject({ chainId: null, networkId: null });
   });
 
+  it('on mainnet, does not keep an earlier healthy identity once the node disagrees or stops answering', async () => {
+    process.env.WRFCOIN_CHAIN_ID = '111';
+    process.env.WRFCOIN_NETWORK_ID = 'mainnet';
+    const app = makeApp(); // One router throughout: it holds a snapshot between requests.
+    const read = () => request(app).get('/api/public/network-status');
+    const healthy = async () => {
+      failing = new Set();
+      infoIds = { chain_id: '111', network_id: 'mainnet' };
+      clock += 61_000;
+      expect((await read()).body.network).toMatchObject({ status: 'ok', chainId: '111', networkId: 'mainnet' });
+      clock += 61_000; // Past the 60 s snapshot.
+    };
+
+    await healthy();
+    infoIds = { chain_id: '888', network_id: 'testnet' };
+    expect((await read()).body.network).toMatchObject({ chainId: null, networkId: null });
+
+    await healthy();
+    failing = new Set(['/network/info']);
+    expect((await read()).body.network).toEqual({ status: 'unavailable' });
+
+    await healthy();
+    failing = new Set(['/']);
+    const down = await read();
+    expect(down.status).toBe(502);
+    expect(down.headers['cache-control']).toBe('no-store');
+    expect(down.body).toEqual({ success: false, error: { code: 'UPSTREAM_ERROR', message: expect.any(String) } });
+  });
+
   it('withholds both ids on a partial match or a contradictory deployment', async () => {
     infoIds = { chain_id: '888', network_id: 'mainnet' };
     const mismatch = await request(makeApp()).get('/api/public/network-status');
