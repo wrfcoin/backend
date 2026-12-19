@@ -28,6 +28,14 @@ import { configuredPublicNetwork } from '../../utils/public-network.js';
 export const payoutNotifyEnabled = () => process.env.PAYOUT_NOTIFY_ENABLED === 'true';
 export const DEFAULT_INTERVAL_MS = 5 * 60 * 1000;
 export const DEFAULT_MAX_ADDRESSES = 200;
+/** At most one notification per address per interval; payouts in between are added to the next one. */
+export const DEFAULT_MIN_NOTIFY_INTERVAL_MS = 60 * 60 * 1000;
+export function minNotifyIntervalMs(env: Record<string, string | undefined> = process.env): number {
+  const raw = env.PAYOUT_NOTIFY_MIN_INTERVAL_MS?.trim();
+  if (raw === undefined || raw === '') return DEFAULT_MIN_NOTIFY_INTERVAL_MS;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n >= 0 ? n : DEFAULT_MIN_NOTIFY_INTERVAL_MS;
+}
 export const PACE_MS = 250;
 export const MAX_CONSECUTIVE_FAILURES = 10;
 export const EVENT_RETENTION_DAYS = 30;
@@ -83,6 +91,8 @@ export async function deliverAll(pool: Pool, deliverer: Deliverer, subs: StoredS
   let delivered = 0;
   for (const sub of subs) {
     const outcome = await deliverer.deliver(sub, message);
+    // A temporary refusal (rate limit, server error, no answer) leaves the failure count alone.
+    if (outcome === 'deferred') continue;
     await withClient(pool, c => (outcome === 'gone'
       ? c.query('DELETE FROM payout_notification_subscriptions WHERE id=$1', [sub.id])
       : outcome === 'delivered'
@@ -98,11 +108,14 @@ export async function runPayoutNotifyOnce(options: {
   maxAddresses?: number; sleep?: (ms: number) => Promise<void>;
   /** Carried between passes so a capped pass does not always read the same first addresses. */
   cursor?: RotationCursor;
+  /** Defaults to PAYOUT_NOTIFY_MIN_INTERVAL_MS (one hour). 0 notifies every increase. */
+  minIntervalMs?: number;
 }): Promise<{ addresses: number; reads: number; baselines: number; payouts: number; delivered: number; readFailures: number }> {
   const { pool, readAccount, deliverer } = options;
   const sleep = options.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
   const summary = { addresses: 0, reads: 0, baselines: 0, payouts: 0, delivered: 0, readFailures: 0 };
   const cap = options.maxAddresses ?? DEFAULT_MAX_ADDRESSES;
+  const minInterval = options.minIntervalMs ?? minNotifyIntervalMs();
   const after = options.cursor?.after ?? null;
   const addresses = await withClient(pool, async c => {
     const select = async (where: string, params: unknown[], limit: number) => (await c.query(`SELECT DISTINCT address
@@ -137,6 +150,16 @@ export async function runPayoutNotifyOnce(options: {
       await withClient(pool, c => c.query('UPDATE payout_notification_watch SET earned_total=$2::numeric, height=$3, checked_at=now() WHERE address=$1',
         [address, earned, height]));
       continue;
+    }
+    if (minInterval > 0) {
+      // Within the interval, keep the old baseline: the next notification reports the whole increase.
+      const recent = await withClient(pool, async c => (await c.query(
+        `SELECT 1 FROM payout_notification_events WHERE address=$1 AND detected_at > now() - make_interval(secs => $2) LIMIT 1`,
+        [address, minInterval / 1000])).rows.length > 0);
+      if (recent) {
+        await withClient(pool, c => c.query('UPDATE payout_notification_watch SET checked_at=now() WHERE address=$1', [address]));
+        continue;
+      }
     }
     let attribution: Attribution[] = [];
     if (options.attribute) {
