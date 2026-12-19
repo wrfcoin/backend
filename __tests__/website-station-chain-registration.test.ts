@@ -494,6 +494,40 @@ describe('runWebsiteExportCli', () => {
   }
   const waitingDb = () => dbWith([{ station_id: ID, owner_address: w.address }]);
 
+  it('requires a verified fresh owner ledger before preparing Mainnet governance input', async () => {
+    const domain = { chainId: '111', networkId: 'mainnet' };
+    const db = fakeDb([{ station_id: ID, owner_address: w.address, latitude: 0, longitude: 0 }]);
+    await submitOwnershipProof(db.pool, w.address, ID, proofFor(w, ID, domain), domain);
+    const pins = 'ab'.repeat(32);
+    const run = async (ledger: any, pin = pins) => {
+      const h = harness(db, domain);
+      const nodeRead = jest.fn(async (url:string) => {
+        if (url === '/network/info') return {status:200, payload:{chain_id:'111', network_id:'mainnet',
+          genesis_hash:'0x'+pin,chain_height:123}};
+        if (url !== '/transactions/station/registrations/'+ID+'/owner-ledger') throw new Error('unexpected request');
+        return ledger;
+      });
+      const rc = await runWebsiteExportCli(
+        ['--out','/x/artifact','--batch-id','batch-v2','--cli-batch-out','/x/batch','--submitted-at','1800000000'],
+        {...h.deps, mainnetPreflight:{genesis:pins, nodeRead}});
+      return { ...h, rc, nodeRead };
+    };
+    const absent = {status:404,payload:{error:{code:'NOT_FOUND',message:'station is not registered: '+ID}}};
+    const good = await run(absent);
+    expect(good.rc).toBe(0);
+    expect(good.nodeRead).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(good.files.get('/x/batch')!)[0]).toMatchObject({
+      expected_nonce:0,hardware_model:'personal-weather-station',data_quality_tier:'unverified',
+      provenance_class:'real',owner_address:w.address,
+    });
+    for(const r of [await run(absent,'cd'.repeat(32)),await run({status:200,payload:{}}),
+                    await run({status:404,payload:{error:{code:'NOT_FOUND',message:'unknown endpoint'}}}),
+                    await run({status:500,payload:{}})]) {
+      expect(r.rc).toBe(1);
+      expect(r.files.size).toBe(0);
+    }
+  });
+
   it('exports the ready station at 0.1 degree and changes no row; a second run gives the same rows', async () => {
     const db = await waitingDb();
     const before = JSON.stringify([...db.reg.values()]);

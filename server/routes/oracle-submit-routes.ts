@@ -21,6 +21,7 @@ import { buildCommitAuthorizationMessage, COMMIT_AUTH_DOMAIN } from '../../share
 import { core4ReaderHeaders } from '../utils/core4-reader-credential.js';
 import { core4ContributorHeaders } from '../utils/core4-contributor-credential.js';
 import { extractCore4Data, fetchCore4Json } from '../../shared/core4-route-client.js';
+import { jobForNode, pressurePa, recover, requestReceipt } from '../../shared/pressure-profile.cjs';
 import { executeQuery } from '../../database/connection.js';
 import { normalizeCommitRevealReading } from '../../shared/types/weather-types.js';
 import { blockchainLogger } from '../utils/logger.js';
@@ -549,6 +550,56 @@ router.post('/submit-data', oracleSubmitLimiter, async (req: Request, res: Respo
       : body.auth_pubkey;
     const authSignature = body.auth_signature;
 
+    // Only the authenticated, server-normalized reading may reach the worker.
+    // It receives a digest, pressure and height, never the request or credentials.
+    const identity = declaredChainIdentity();
+    let work: Awaited<ReturnType<typeof requestReceipt>> | undefined;
+    if (process.env.WRFCOIN_CHAIN_ID?.trim() === '111' || process.env.WRFCOIN_NETWORK_ID?.trim() === 'mainnet') {
+      try {
+        if (identity?.chainId !== '111' || identity.networkId !== 'mainnet') {
+          throw new Error('Mixed chain identity');
+        }
+        try {
+          pressurePa(payload.pressure_hpa);
+        } catch {
+          sendErrorEnvelope(res, 422, 'PRESSURE_FIELD_MISSING',
+            'Mainnet observations require a valid pressure reading in hPa.');
+          return;
+        }
+        const info = await fetchCore4Json('/network/info', { headers: readerHeaders });
+        if (!info.ok || info.payload?.ok === false || info.payload?.success === false) throw new Error();
+        const input = jobForNode(extractCore4Data(info.payload), process.env.WRFCOIN_GENESIS_HASH,
+          commitHash, payload.pressure_hpa);
+        const prior = await fetchCore4Json(
+          `/transactions/commit/${encodeURIComponent(commitHash)}/status`,
+          { headers: readerHeaders }
+        );
+        const history = extractCore4Data(prior.payload);
+        if (prior.ok) {
+          if (!history || history.commit_id !== commitHash || history.station_id !== stationId
+              || prior.payload?.success === false || prior.payload?.ok === false) throw new Error();
+          if (history.revealed_at != null) {
+            if (!['revealed_attested', 'revealed_pending_attestation'].includes(history.status)
+                || history.contribution_type !== 'contribution') throw new Error();
+            const saved = recover(input, history.compute_receipt, history.revealed_at,
+              process.env.WRFCOIN_PRESSURE_WORKER_PUBKEY);
+            res.json({ success: true, recovered: true, commitHash, submissionId: commitHash,
+              stationId, status: history.status, ...saved });
+            return;
+          }
+          if (history.status !== 'committed_pending_reveal') throw new Error();
+        } else if (prior.status !== 404 || history?.status !== 'not_found') {
+          throw new Error();
+        }
+        work = await requestReceipt(input, process.env.WRFCOIN_PRESSURE_SOCKET,
+          process.env.WRFCOIN_PRESSURE_WORKER_PUBKEY);
+      } catch {
+        sendErrorEnvelope(res, 503, 'PRESSURE_WORK_UNAVAILABLE',
+          'Pressure verification unavailable. Keep this reading queued for retry.');
+        return;
+      }
+    }
+
     const commitResponse = await fetchCore4Json('/transactions/contribution/commit', {
       method: 'POST',
       headers: contributorHeaders,
@@ -561,7 +612,7 @@ router.post('/submit-data', oracleSubmitLimiter, async (req: Request, res: Respo
           authSignature !== null && { auth_signature: authSignature }),
       },
     });
-    if (!commitResponse.ok) {
+    if (!commitResponse.ok || (work && (commitResponse.payload?.success === false || commitResponse.payload?.ok === false))) {
       const detail = core4ErrorDetail(commitResponse.payload);
       blockchainLogger.warn('core4 contribution commit rejected', {
         stationId,
@@ -585,10 +636,11 @@ router.post('/submit-data', oracleSubmitLimiter, async (req: Request, res: Respo
         payload,
         nonce,
         commit_hash: commitHash,
+        ...(work ? { compute_receipt: work.computeReceipt } : {}),
         timestamp: timestampSeconds,
       },
     });
-    if (!revealResponse.ok) {
+    if (!revealResponse.ok || (work && (revealResponse.payload?.success === false || revealResponse.payload?.ok === false))) {
       blockchainLogger.warn('core4 contribution reveal rejected', {
         stationId,
         status: revealResponse.status,
@@ -600,6 +652,22 @@ router.post('/submit-data', oracleSubmitLimiter, async (req: Request, res: Respo
         return;
       }
       throw new Error(`core4 contribution reveal failed (${revealResponse.status})`);
+    }
+
+    if (work) {
+      // Acceptance by the relay proves neither inclusion nor a reward. The
+      // legacy testnet response below includes a lifetime balance. Keep it
+      // out of the Mainnet submission path, even if a status lookup is slow.
+      res.json({
+        success: true,
+        ...work,
+        submissionId: commitHash,
+        commitHash,
+        stationId,
+        status: 'admitted_pending_inclusion',
+        relayAdmission: { commitAccepted: true, revealAccepted: true },
+      });
+      return;
     }
 
     const statusResponse = await fetchCore4Json(

@@ -313,16 +313,37 @@ router.get('/transactions', async (_req, res) => {
   );
 });
 
+const { expectedIdentity, canonicalHash } = require('../services/chain-identity.js');
 const TX_HASH_RE = /^(?:0x)?([0-9a-fA-F]{64})$/;
 // core4's TransactionType is a fieldless enum; only these names pass through.
 const TX_TYPE_RE = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
 const TX_STATUSES = new Set(['pending', 'included', 'unknown']);
 
-// Public lookup of one transaction by hash (the website's tx links). core4
-// GET /transactions/{tx_id}/status answers only status, block height and type
-// within the node's retained window; this route passes exactly those fields,
-// plus that block's timestamp from the light header. No sender, recipient,
-// amount, payload or station field crosses (none is in the upstream answer).
+// Block evidence is a node observation, not proof of a balance delta.
+// Only pass through the enumerated public commitments. The height, raw
+// finality and transaction were read together. Never use the depth fallback.
+function blockEvidence(value, txId, blockHeight, pin) {
+  if (!pin || !value || typeof value !== 'object' || Array.isArray(value)
+      || value.chain_id !== pin.chain || value.network_id !== pin.network
+      || canonicalHash(value.genesis_hash) !== pin.genesis
+      || canonicalHash(value.tx_id) !== txId || value.height !== blockHeight
+      || !Number.isSafeInteger(blockHeight) || blockHeight < 1
+      || !Number.isSafeInteger(value.tip) || value.tip < blockHeight
+      || !Number.isSafeInteger(value.raw_bft) || value.raw_bft < 0 || value.raw_bft > value.tip
+      || typeof value.timestamp !== 'string'
+      || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|\+00:00)$/.test(value.timestamp)
+      || !Number.isFinite(Date.parse(value.timestamp))) return null;
+  const blockHash = canonicalHash(value.hash);
+  const stateRoot = canonicalHash(value.state_root);
+  if (!blockHash || !stateRoot) return null;
+  return {
+    chainId: pin.chain, networkId: pin.network, genesisHash: pin.genesis,
+    txId: '0x'+txId, blockHeight, blockHash, stateRoot, tipHeight:value.tip, rawBftHeight:value.raw_bft,
+  };
+}
+
+// Public lookup within the node's retained window. Never return participants,
+// value, voting identities, station data or payloads.
 router.get('/transactions/:hash', async (req, res) => {
   const match = TX_HASH_RE.exec(String(req.params.hash ?? ''));
   if (!match) {
@@ -341,6 +362,12 @@ router.get('/transactions/:hash', async (req, res) => {
       return sendCore4Error(res, response, 'Failed to look up transaction');
     }
     const data = extractCore4Data(response.payload) || {};
+    const invalid = () => res.status(502).json({
+      success:false, error:{code:'UNVERIFIED_TRANSACTION',message:'Transaction result could not be verified.'},
+    });
+    if (response.payload?.ok === false || response.payload?.success === false
+        || data.ok === false || data.success === false || canonicalHash(data.tx_id) !== txId
+        || data.window_limited !== true) return invalid();
     const status = TX_STATUSES.has(data.status) ? data.status : 'unknown';
     const blockHeight =
       status === 'included' && Number.isSafeInteger(data.block_height) && data.block_height >= 0
@@ -352,14 +379,25 @@ router.get('/transactions/:hash', async (req, res) => {
         : null;
 
     let timestamp = null;
-    if (blockHeight !== null) {
+    let evidence;
+    const pinned = !!process.env.WRFCOIN_GENESIS_HASH || process.env.WRFCOIN_CHAIN_ID?.trim()==='111'
+      || process.env.WRFCOIN_NETWORK_ID?.trim()==='mainnet';
+    if (status === 'included' && (blockHeight === null || blockHeight < 1)) return invalid();
+    if (pinned && status === 'included') {
+      evidence = blockEvidence(data.block_evidence, txId, blockHeight, expectedIdentity());
+      if (!evidence) return invalid();
+      timestamp = new Date(data.block_evidence.timestamp).toISOString();
+    } else if (blockHeight !== null) {
       // Optional: a missing header must not fail the lookup.
       const header = await fetchCore4Json(`/chain/header/${blockHeight}`, { headers }).catch(() => null);
       const headerData = header?.ok ? extractCore4Data(header.payload) || {} : {};
       // LightHeaderResponse { header: { timestamp: RFC 3339 } }
       const raw = headerData.header?.timestamp;
       const ms = typeof raw === 'string' ? Date.parse(raw) : Number.NaN;
-      if (Number.isFinite(ms)) timestamp = new Date(ms).toISOString();
+      if (Number.isFinite(ms) && headerData.header?.height === blockHeight
+          && header?.payload?.ok !== false && header?.payload?.success !== false) {
+        timestamp = new Date(ms).toISOString();
+      }
     }
 
     return res.json({
@@ -372,6 +410,7 @@ router.get('/transactions/:hash', async (req, res) => {
         timestamp,
         // The node only searches its retained blocks and mempool: "unknown"
         // means "not found here", not "never existed".
+        ...(evidence ? {evidence} : {}),
         windowLimited: true,
       },
     });

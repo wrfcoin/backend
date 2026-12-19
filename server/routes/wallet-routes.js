@@ -286,6 +286,12 @@ router.get('/:address', async (req, res) => {
       { headers: core4ReaderHeaders(req.headers) },
     );
 
+    let release;
+    if (nativeTransferDeployment()) {
+      const quote = await readCore4TransferFee(fetchCore4Json, extractCore4Data, req.headers);
+      if (!quote?.chain) return unverifiedAccount(res);
+      release = quote.chain;
+    }
     if (isCore4AddressNotFound(response)) {
       // A new wallet has no account state until it first receives funds; on
       // chain that is a zero balance, not an error (#1285). Say so explicitly
@@ -299,6 +305,7 @@ router.get('/:address', async (req, res) => {
         }),
         spendable_balance: '0',
         exists: false,
+        ...(release ? {chain: release} : {}),
       });
     }
 
@@ -311,7 +318,8 @@ router.get('/:address', async (req, res) => {
     }
 
     const account = extractCore4Data(response.payload) || {};
-    res.json(normalizeAccountData(address, account));
+    if (release && !exactSpendable(response, account, address)) return unverifiedAccount(res);
+    res.json({ ...normalizeAccountData(address, account), ...(release ? {chain:release} : {}) });
   } catch (error) {
     const { sendCore4Unavailable } = await getCore4Client();
     logger.error('Error getting wallet info', {
@@ -522,6 +530,54 @@ router.get('/:address/transactions', async (req, res) => {
 });
 
 const U64_MAX_FEE = 18446744073709551615n;
+const { expectedIdentity, canonicalHash } = require('../services/chain-identity.js');
+
+// On a release with an explicit pin, compare the same node response that
+// provides the fee. A legacy, unpinned Testnet response has no release claim.
+function nativeTransferDeployment() {
+  return process.env.WRFCOIN_CHAIN_ID?.trim() === '111' || process.env.WRFCOIN_NETWORK_ID?.trim() === 'mainnet';
+}
+function pinnedTransfer() {
+  return nativeTransferDeployment() || !!process.env.WRFCOIN_GENESIS_HASH;
+}
+
+function exactSpendable(response, account, address) {
+  const value = account.spendable_balance;
+  return account.address === address.toLowerCase() && response.payload?.ok !== false
+    && response.payload?.success !== false && account.success !== false && account.ok !== false
+    && typeof value === 'string' && /^(0|[1-9][0-9]{0,15})$/.test(value) && BigInt(value) <= 2100000000000000n;
+}
+
+function unverifiedAccount(res) {
+  return res.status(503).json({ success: false, error: {
+    code: 'WALLET_ACCOUNT_UNVERIFIED', message: 'Could not verify the account, balance or nonce.',
+  } });
+}
+
+function verifiedFeeSource(info) {
+  if (!pinnedTransfer() && info.network_id !== 'mainnet' && String(info.chain_id) !== '111') {
+    if (process.env.WRFCOIN_CHAIN_ID === '888'
+        && (info.chain_id !== '888' || info.network_id !== 'testnet')) return null;
+    return undefined;
+  }
+  const identity = expectedIdentity();
+  if (!identity || info.chain_id !== identity.chain || info.network_id !== identity.network
+      || canonicalHash(info.genesis_hash) !== identity.genesis || info.sync_status !== 'synced'
+      || !Number.isSafeInteger(info.chain_height) || info.chain_height < 1
+      || !Number.isSafeInteger(info.transfer_fee?.next_height)
+      || info.transfer_fee.next_height !== info.chain_height + 1
+      || info.transfer_fee.feature !== 'transfer_fee_burn' || info.transfer_fee.burned !== true) {
+    return null;
+  }
+  if (identity.chain === '111') {
+    // Block one pins either the entire v1 pair from height two or neither.
+    // The sponsorship capability is never a commitment to sponsor a send.
+    const fee = info.transfer_fee;
+    if (fee.scheduled !== fee.active || fee.sponsorable !== fee.active
+        || fee.base_units !== (fee.active ? '5000' : '0')) return null;
+  }
+  return { chainId: identity.chain, networkId: identity.network, genesisHash: identity.genesis };
+}
 
 /**
  * core4's `/network/info` `transfer_fee` (`transfer_fee_burn`), checked against
@@ -536,7 +592,11 @@ async function readCore4TransferFee(fetchCore4Json, extractCore4Data, requestHea
   try {
     const response = await fetchCore4Json('/network/info', { headers: core4PublicReadHeaders(requestHeaders) });
     if (!response || !response.ok) return null;
+    if (response.payload?.ok === false || response.payload?.success === false) return null;
     const info = extractCore4Data(response.payload) || {};
+    if (info.ok === false || info.success === false) return null;
+    const chain = verifiedFeeSource(info);
+    if (chain === null) return null;
     const fee = info.transfer_fee;
     if (!fee || typeof fee !== 'object' || Array.isArray(fee)) return null;
     const { active, scheduled, base_units: baseUnits } = fee;
@@ -551,6 +611,7 @@ async function readCore4TransferFee(fetchCore4Json, extractCore4Data, requestHea
       base_units: baseUnits,
       burned: true,
       ...(typeof fee.sponsorable === 'boolean' ? { sponsorable: fee.sponsorable } : {}),
+      ...(chain ? { chain, feature: fee.feature, next_height: fee.next_height } : {}),
     };
   } catch {
     return null;
@@ -570,6 +631,13 @@ router.get('/:address/nonce', async (req, res) => {
     );
     if (!response.ok) return res.status(response.status || 502).json(response.payload);
     const account = extractCore4Data(response.payload) || {};
+    if (pinnedTransfer() && (response.payload?.ok === false || response.payload?.success === false
+        || account.ok === false || account.success === false || account.address !== address.toLowerCase()
+        || typeof account.nonce !== 'string' || !/^(0|[1-9][0-9]{0,19})$/.test(account.nonce)
+        || BigInt(account.nonce) > U64_MAX_FEE
+        || (nativeTransferDeployment() && !exactSpendable(response, account, address)))) {
+      return unverifiedAccount(res);
+    }
     if (account.nonce === undefined || account.nonce === null) {
       return res.status(501).json(
         notWiredEnvelope({
@@ -584,6 +652,11 @@ router.get('/:address/nonce', async (req, res) => {
     // when it could not be read or broke the contract: the client must stop
     // the send and retry, never assume there is no fee.
     const transferFee = await readCore4TransferFee(fetchCore4Json, extractCore4Data, req.headers);
+    if (transferFee?.chain) {
+      const { chain, ...quote } = transferFee;
+      return res.json({ address, nonce: String(account.nonce), transfer_fee: quote, chain,
+        ...(chain.networkId === 'mainnet' ? {spendable_base_units:account.spendable_balance} : {}) });
+    }
     return res.json({ address, nonce: String(account.nonce), transfer_fee: transferFee });
   } catch (error) {
     const { sendCore4Unavailable } = await getCore4Client();
@@ -655,6 +728,15 @@ async function submitSignedTransfer(req, res, expectedFrom) {
   } catch (error) {
     if (error.code === CONTRIBUTOR_UNCONFIGURED) return sendContributorCredentialUnavailable(res);
     throw error;
+  }
+  if (pinnedTransfer()) {
+    const quote = await readCore4TransferFee(fetchCore4Json, extractCore4Data, req.headers);
+    if (!quote?.chain) {
+      return res.status(503).json({ success: false, error: {
+        code: 'TRANSFER_FEE_UNAVAILABLE',
+        message: 'The network or fee could not be confirmed. Review the transfer again.',
+      } });
+    }
   }
   const response = await fetchCore4Json('/transactions/submit', {
     method: 'POST',

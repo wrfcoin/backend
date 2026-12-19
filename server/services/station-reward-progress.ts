@@ -7,6 +7,8 @@
  * select REWARDED.
  */
 
+import { canonicalHash, expectedIdentity } from './chain-identity.js';
+
 export interface RewardProgressPool {
   query: (
     sql: string,
@@ -265,23 +267,7 @@ function validateClaimedState(
   return { state: "REWARDED", evidenceFresh: true, diagnostic: null };
 }
 
-export type ChainRewardEvidence =
-  | { kind: "none" }
-  | { kind: "unavailable" }
-  | { kind: "history_limited" }
-  | { kind: "observed"; commitId: string; observedAt: string | null; height: number | null; blocker: string | null }
-  | {
-      kind: "rewarded";
-      commitId: string;
-      observedAt: string | null;
-      amountBaseUnits: string;
-      address: string | null;
-      reason: string | null;
-      blockHeight: number | null;
-      blockHash: string | null;
-      blockTime: string | null;
-      finalized: boolean;
-    };
+export type ChainRewardEvidence = import('./station-chain-reward-evidence.js').StationChainEvidence;
 
 /**
  * No `station_reward_cycles` row exists (nothing writes that table). Answer from the chain
@@ -330,17 +316,31 @@ function projectFromChainEvidence(
   if (evidence.kind === "observed") {
     return {
       ...shell,
+      nodeEvidenceVersion: 1 as const,
+      chain: evidence.chain,
       state: "OBSERVATION_RECEIVED" as const,
       evidenceFresh: true,
       observation,
-      contribution: { commitId: evidence.commitId, commitMinedHeight: evidence.height, commitMinedHash: null, approvals: null, rejections: null, requiredQuorum: null, revealMinedHeight: null, revealMinedHash: null },
+      contribution: { commitId: evidence.commitId, commitMinedHeight: null, commitMinedHash: null, approvals: null, rejections: null, requiredQuorum: null, revealMinedHeight: null, revealMinedHash: null },
       reward: null,
       diagnostic: evidence.blocker ? { code: evidence.blocker.toUpperCase(), observedAt: base.asOf, stalledSince: null, retrySafe: true } : null,
     };
   }
-  // rewarded
+  // A real payment may still belong to a different wallet after a transfer
+  // of ownership. Never label it as earnings of this authenticated owner.
+  const pin = expectedIdentity();
+  if (!pin || !evidence.address || evidence.address.toLowerCase()!==base.ownerAddress.toLowerCase()
+      || !evidence.finalized || !evidence.chain || evidence.chain.chainId!==pin.chain
+      || evidence.chain.networkId!==pin.network || canonicalHash(evidence.chain.genesisHash)!==pin.genesis) {
+    return { ...shell, state: "UNKNOWN" as const, evidenceFresh: false,
+      observation: null, contribution: null, reward: null,
+      diagnostic: { code:"REWARD_BINDING_MISMATCH",observedAt: base.asOf,stalledSince:null,retrySafe:false } };
+  }
   return {
     ...shell,
+    chain: evidence.chain,
+    nodeEvidenceVersion: 1 as const,
+    nodeTip: evidence.tip,
     state: "REWARDED" as const,
     evidenceFresh: true,
     observation,
@@ -348,13 +348,14 @@ function projectFromChainEvidence(
     reward: {
       amountBaseUnits: evidence.amountBaseUnits,
       address: evidence.address,
-      reason: evidence.reason,
+      reason: `contribution:${evidence.commitId}`,
       blockHeight: evidence.blockHeight,
       blockHash: evidence.blockHash,
       blockTime: evidence.blockTime,
-      accountEarnedAfter: null,
-      finalityPolicy: null,
-      authoritativeFinalizedHeight: null,
+      accountEarnedAfter: evidence.earned,
+      provenanceClass: "real" as const,
+      finalityPolicy: "BFT" as const,
+      authoritativeFinalizedHeight: evidence.finalizedHeight,
       canonicalHashCheckedAt: null,
       finalizedAt: null,
     },
@@ -399,6 +400,15 @@ export function projectStationRewardProgress(
     };
   }
 
+  const declared = process.env.WRFCOIN_CHAIN_ID !== undefined || process.env.WRFCOIN_NETWORK_ID !== undefined;
+  if (declared && CHAIN_STATES.has(String(cycle.lifecycle_state))) {
+    const pin = expectedIdentity();
+    if (!pin || cycle.chain_id !== pin.chain || cycle.network_id !== pin.network
+        || canonicalHash(cycle.genesis_hash) !== pin.genesis
+        || (pin.chain === "111" && cycle.lifecycle_state === "REWARDED" && cycle.finality_policy !== "BFT")) {
+      return projectFromChainEvidence({stationId,ownerAddress,asOf,registration}, {kind:"unavailable"});
+    }
+  }
   const verdict = validateClaimedState(cycle, now);
   const commitId = text(cycle.commit_id);
   const rewardAmount = text(cycle.reward_amount_base_units);

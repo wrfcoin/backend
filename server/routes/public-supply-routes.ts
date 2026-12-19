@@ -37,6 +37,8 @@
  * Conversion to whole WRF uses exact BigInt division by `10^8` (`1 WRF = 100,000,000` base units),
  * trimming trailing fractional zeros and never passing through IEEE-754 floating point.
  *
+ * /total and /circulating also require WRFCOIN_CHAIN_ID, WRFCOIN_NETWORK_ID and
+ * WRFCOIN_GENESIS_HASH (the actual block-one hash, not the genesis inputs digest).
  * Dormant unless `PUBLIC_SUPPLY_READ_ENABLED=true` (read per request; 404 otherwise).
  *
  * Load: both paths share one single-flight snapshot cached for 30 s (failures held for 5 s so a
@@ -45,6 +47,8 @@
  * (`Cache-Control: public, max-age=30`); error responses are `no-store` and never fabricate `0`.
  */
 import express, { type Request, type RequestHandler, type Response } from 'express';
+
+import { canonicalHash, expectedIdentity, type Identity } from '../services/chain-identity.js';
 
 type Core4Response = { ok: boolean; status: number; payload: any };
 export type Core4Fetch = (path: string, options?: Record<string, unknown>) => Promise<Core4Response>;
@@ -129,6 +133,7 @@ async function defaultFetch(): Promise<Core4Fetch> {
 }
 
 const unwrap = (payload: any): Record<string, unknown> | null => {
+  if (payload?.ok === false || payload?.success === false) return null;
   const data =
     payload && typeof payload === 'object' && ('ok' in payload || 'success' in payload) && 'data' in payload
       ? payload.data
@@ -148,12 +153,6 @@ function hasNonEmptyQuery(req: Request): boolean {
   return qIndex !== -1 && raw.slice(qIndex + 1).length > 0;
 }
 
-function isMainnetInfo(info: Record<string, unknown>): boolean {
-  const chainId = typeof info.chain_id === 'string' || typeof info.chain_id === 'number' ? String(info.chain_id).trim() : '';
-  const networkId = typeof info.network_id === 'string' ? info.network_id.trim().toLowerCase() : '';
-  return chainId === '111' || networkId === 'mainnet';
-}
-
 export function createPublicSupplyRouter(deps: PublicSupplyDeps = {}): express.Router {
   const router = express.Router();
   const now = deps.now ?? Date.now;
@@ -171,9 +170,9 @@ export function createPublicSupplyRouter(deps: PublicSupplyDeps = {}): express.R
     return rateLimitPromise;
   };
 
-  let snapshot: { expiresAt: number; value: Promise<ReadResult> } | null = null;
+  let snapshot: { identity: Identity; expiresAt: number; value: Promise<ReadResult> } | null = null;
 
-  async function loadOnce(token: string): Promise<ReadResult | { kind: 'height_skew' }> {
+  async function loadOnce(token: string, identity: Identity): Promise<ReadResult | { kind: 'height_skew' }> {
     try {
       const fetchCore4Json = await getFetch();
       // Only the server credential: no caller header reaches a shared cached read.
@@ -189,7 +188,8 @@ export function createPublicSupplyRouter(deps: PublicSupplyDeps = {}): express.R
 
       const metrics = unwrap(metricsReply.payload);
       const info = unwrap(infoReply.payload);
-      if (!metrics || !info) return { kind: 'upstream_error' };
+      if (!metrics || !info || info.chain_id !== identity.chain || info.network_id !== identity.network
+        || canonicalHash(info.genesis_hash) !== identity.genesis) return { kind: 'upstream_error' };
 
       const spendableRaw = metrics.total_spendable_balance;
       const lockedRaw = metrics.total_stake_locked;
@@ -223,7 +223,7 @@ export function createPublicSupplyRouter(deps: PublicSupplyDeps = {}): express.R
         // Mainnet nodes (core4#292+) MUST provide supply_base_units.in_existence so total supply
         // includes active proposal/advisory/paymaster deposits, treasury, and shielded pool.
         // Fail closed on mainnet rather than under-reporting with account balances alone.
-        if (isMainnetInfo(info)) {
+        if (identity.network === 'mainnet') {
           return { kind: 'upstream_error' };
         }
         // Testnet chain 888 nodes omit supply_base_units because they predate the mainnet
@@ -251,22 +251,26 @@ export function createPublicSupplyRouter(deps: PublicSupplyDeps = {}): express.R
     }
   }
 
-  async function load(token: string): Promise<ReadResult> {
+  async function load(token: string, identity: Identity): Promise<ReadResult> {
     for (let attempt = 0; attempt < MAX_CONSISTENCY_ATTEMPTS; attempt += 1) {
-      const result = await loadOnce(token);
+      const result = await loadOnce(token, identity);
       if (result.kind !== 'height_skew') return result;
     }
     return { kind: 'upstream_error' };
   }
 
-  function read(token: string): Promise<ReadResult> {
+  function read(token: string, identity: Identity): Promise<ReadResult> {
     const at = now();
-    if (snapshot && snapshot.expiresAt > at) return snapshot.value;
+    if (snapshot && snapshot.expiresAt > at && snapshot.identity.chain === identity.chain
+      && snapshot.identity.network === identity.network && snapshot.identity.genesis === identity.genesis) {
+      return snapshot.value;
+    }
     const entry = {
+      identity,
       expiresAt: at + PUBLIC_SUPPLY_CACHE_TTL_MS,
       value: Promise.resolve({ kind: 'upstream_error' } as ReadResult),
     };
-    entry.value = load(token).then(
+    entry.value = load(token, identity).then(
       (result) => {
         entry.expiresAt = now() + (result.kind === 'ok' ? PUBLIC_SUPPLY_CACHE_TTL_MS : PUBLIC_SUPPLY_FAILURE_TTL_MS);
         return result;
@@ -302,7 +306,9 @@ export function createPublicSupplyRouter(deps: PublicSupplyDeps = {}): express.R
     if (!token) {
       return fail(res, 503, 'CORE4_READER_CREDENTIAL_UNCONFIGURED', 'Chain reads are unavailable on this server.');
     }
-    const result = await read(token);
+    const identity = expectedIdentity();
+    if (!identity) return fail(res, 503, 'CHAIN_IDENTITY_UNCONFIGURED', 'Supply identity is unavailable.');
+    const result = await read(token, identity);
     if (result.kind === 'ok') {
       res.set('Cache-Control', 'public, max-age=30');
       const body = kind === 'total' ? result.value.totalWrf : result.value.circulatingWrf;
