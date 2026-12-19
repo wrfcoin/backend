@@ -205,3 +205,113 @@ describe('core4 rejection attribution', () => {
     expect((await submit(buildApp(), longReading())).status).toBe(502);
   });
 });
+
+describe('111 pressure worker and chain boundary', () => {
+  // Use a separate fixture wallet for this network. Each wallet retains
+  // the real bounded 30/step quota across all its retries.
+  const mainnetOwner = '0xabc0000000000000000000000000000000000002';
+  const submit = (app: express.Express, body: object) =>
+    request(app).post('/api/oracle/submit-data').set('x-test-wallet', mainnetOwner).send(body);
+  beforeEach(() => { mockStore.stations.set(STATION, {owner: mainnetOwner}); });
+  const names = ['WRFCOIN_CHAIN_ID','WRFCOIN_NETWORK_ID','WRFCOIN_GENESIS_HASH',
+    'WRFCOIN_PRESSURE_SOCKET','WRFCOIN_PRESSURE_WORKER_PUBKEY'];
+  const saved = names.map(k => process.env[k]);
+  afterEach(() => names.forEach((k,i) => {
+    if (saved[i] === undefined) delete process.env[k];
+    else process.env[k] = saved[i];
+  }));
+  beforeEach(() => {
+    Object.assign(process.env, { WRFCOIN_CHAIN_ID:'111', WRFCOIN_NETWORK_ID:'mainnet',
+      WRFCOIN_GENESIS_HASH: 'ab'.repeat(32), WRFCOIN_PRESSURE_SOCKET:'/absent/fixture.sock',
+      WRFCOIN_PRESSURE_WORKER_PUBKEY:'ab'.repeat(32) });
+  });
+  const node = { chain_id:'111', network_id:'mainnet', genesis_hash:'0x'+'ab'.repeat(32),
+    sync_status:'synced', chain_height: 999, weather_work:{required:true, task:'pressure-profile-v1', work_factor:2000} };
+
+  it.each([node, {...node, sync_status:'syncing'}, {...node, chain_id:'888'}, {...node, genesis_hash:'cd'.repeat(32)}, {...node, weather_work:null}])(
+    'withholds commit when the worker or network is unavailable', async (info) => {
+      mockFetchCore4Json.mockResolvedValue({ok:true, status:200, payload:{data:info}});
+      const r = await submit(buildApp(),longReading());
+      expect(r.status).toBe(503);
+      const paths = mockFetchCore4Json.mock.calls.map(c => c[0]);
+      expect(paths[0]).toBe('/network/info');
+      expect(paths.some(p => p.includes('/contribution/'))).toBe(false);
+      expect(r.text).not.toContain('fixture.sock');
+    });
+
+  it('returns the exact worker receipt carried by the reveal with no caller substitution', async () => {
+    const crypto = require('node:crypto');
+    const net = require('node:net');
+    const os = require('node:os');
+    const fs = require('node:fs');
+    const profile = require('../shared/pressure-profile.cjs');
+    const keys = crypto.generateKeyPairSync('ed25519');
+    const pub = keys.publicKey.export({format:'der',type:'spki'}).subarray(-32).toString('hex');
+    const dir = fs.mkdtempSync(os.tmpdir() + '/weather-');
+    const socket = dir + '/worker';
+    process.env.WRFCOIN_PRESSURE_WORKER_PUBKEY = pub;
+    process.env.WRFCOIN_PRESSURE_SOCKET = socket;
+    const jobs: any[] = [];
+    const server = net.createServer({ allowHalfOpen:true }, (conn: any) => {
+      let data = '';
+      conn.on('data', (b:any) => {data += b;});
+      conn.on('end', () => {
+        const job = JSON.parse(data);
+        jobs.push(job);
+        const receipt = { task_id:job.task, worker_id:pub, work_hash:profile.result(job).hash,
+          work_factor:job.factor, completed_at:1800000000, nonce:job.commit };
+        conn.end(JSON.stringify({...receipt, signature:crypto.sign(null,profile.message(receipt),keys.privateKey).toString('hex')}));
+      });
+    });
+    await new Promise<void>(resolve => server.listen(socket,resolve));
+    try {
+      let posted = false;
+      mockFetchCore4Json.mockImplementation(async (path: string) => {
+        if (path === '/network/info') return {ok:true,status:200,payload:node};
+        if (path.endsWith('/reveal')) posted = true;
+        if (path.startsWith('/addresses/')) return {ok:true,status:200,payload:{earned_balance_total:'999999'}};
+        if (posted && path.endsWith('/status')) return {ok:false,status:404,payload:{status:'not_found'}};
+        if (path.endsWith('/status') && !posted) return {ok:false,status:404,payload:{status:'not_found'}};
+        return {ok:true,status:200,payload:{status:'revealed_pending_attestation'}};
+      });
+      const result = await submit(buildApp(),{...longReading(), compute_receipt:{ fake:true }});
+      expect(result.status).toBe(200);
+      expect(jobs).toEqual([{commit:result.body.commitHash,task:'pressure-profile-v1',height:999,pa:100828,factor:2000}]);
+      const reveal = mockFetchCore4Json.mock.calls.find(c => c[0].endsWith('/reveal'))![1].body;
+      expect(reveal.compute_receipt).toEqual(result.body.computeReceipt);
+      expect(reveal.compute_receipt.worker_id).toBe(pub);
+      expect(result.body.pressureProfile.pressurePa).toBe(100828);
+      expect(result.body.rewardAmount).toBeUndefined();
+      expect(result.body.blockInclusion).toBeUndefined();
+      expect(result.body.status).toBe('admitted_pending_inclusion');
+      expect(result.body.relayAdmission).toMatchObject({ commitAccepted:true, revealAccepted:true });
+      expect(mockFetchCore4Json.mock.calls.some(c => c[0].startsWith('/addresses/'))).toBe(false);
+
+      // A lost response must be recoverable without another job or a second
+      // commit/reveal. The archived receipt may be from an earlier tier.
+      const included = {commit_id:result.body.commitHash,station_id:STATION,
+        revealed_at:1000,status:'revealed_attested',contribution_type:'contribution',
+        compute_receipt:result.body.computeReceipt};
+      const tip = {...node,chain_height:5200,weather_work:{...node.weather_work,work_factor:4000}};
+      for (const [change,expected] of [[{},200],[{station_id:'different'},503],
+            [{compute_receipt:null},503],[{revealed_at:5200},503]] as const) {
+        mockFetchCore4Json.mockClear();
+        mockFetchCore4Json.mockResolvedValueOnce({ok:true,status:200,payload:tip})
+          .mockResolvedValueOnce({ok:true,status:200,payload:{...included,...change}});
+        const retry = await submit(buildApp(), longReading());
+        expect(retry.status).toBe(expected);
+        if (expected === 200) {
+          expect(retry.body.computeReceipt).toEqual(result.body.computeReceipt);
+          expect(retry.body.recovered).toBe(true);
+          expect(retry.body.status).toBe('revealed_attested');
+          expect(retry.body.rewardAmount).toBeUndefined();
+        }
+        expect(mockFetchCore4Json.mock.calls).toHaveLength(2);
+        expect(jobs).toHaveLength(1);
+      }
+    } finally {
+      await new Promise<void>(resolve => server.close(resolve));
+      fs.rmdirSync(dir);
+    }
+  });
+});

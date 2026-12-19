@@ -44,6 +44,8 @@
  */
 import express, { type Request, type RequestHandler, type Response } from 'express';
 
+import { canonicalHash, expectedIdentity } from '../services/chain-identity.js';
+
 type Row = Record<string, any>;
 type Core4Response = { ok: boolean; status: number; payload: any };
 export type Core4Fetch = (path: string, options?: Record<string, unknown>) => Promise<Core4Response>;
@@ -81,6 +83,11 @@ function publicIdentity(info: Row) {
   const networkId = (process.env.WRFCOIN_NETWORK_ID ?? 'testnet').trim();
   const known = (chainId === '888' && networkId === 'testnet') ||
     (chainId === '111' && networkId === 'mainnet');
+  if (chainId === '111' || !!process.env.WRFCOIN_GENESIS_HASH) {
+    const configured = expectedIdentity();
+    if (!configured || configured.chain !== info.chain_id || configured.network !== info.network_id
+        || canonicalHash(info.genesis_hash) !== configured.genesis) return null;
+  }
   const matchesChain = info.chain_id === chainId || (chainId === '888' && info.chain_id === 888);
   return known && matchesChain && info.network_id === networkId
     ? { chainId, networkId }
@@ -131,6 +138,7 @@ async function defaultFetch(): Promise<Core4Fetch> {
 }
 
 function body(payload: any): Row | null {
+  if (payload?.ok === false || payload?.success === false) return null;
   const data = payload && typeof payload === 'object' && payload.ok === true && 'data' in payload ? payload.data : payload;
   return data && typeof data === 'object' && !Array.isArray(data) ? data : null;
 }
@@ -200,14 +208,16 @@ export function createNetworkStatusRouter(deps: NetworkStatusDeps = {}): express
     return rateLimitPromise;
   };
 
-  /** Block time by height (immutable once made), kept small. */
-  const times = new Map<number, number>();
-  /** Newest height found to be older than a day on the last build: the next search starts there. */
-  let dayFloor: number | null = null;
+  // Keep old requests from populating the new chain's block-time search.
+  type Memo = { configuration: string; times: Map<number, number>; dayFloor: number | null };
+  const configuration = () => JSON.stringify([process.env.WRFCOIN_CHAIN_ID, process.env.WRFCOIN_NETWORK_ID,
+    process.env.WRFCOIN_GENESIS_HASH, process.env.CORE4_API_URL, process.env.NETWORK_STATUS_TARGET_BLOCK_SECONDS]);
+  let memo: Memo | null = null;
   let snapshot: { expiresAt: number; value: Promise<NetworkStatusSnapshot | null> } | null = null;
 
   /** Null when the node answered nothing. */
-  async function build(token: string): Promise<NetworkStatusSnapshot | null> {
+  async function build(token: string, book: Memo): Promise<NetworkStatusSnapshot | null> {
+    const { times } = book;
     const fetchCore4Json = await getFetch();
     const get = async (path: string, query?: Record<string, unknown>): Promise<Row | null> => {
       try {
@@ -273,7 +283,7 @@ export function createNetworkStatusRouter(deps: NetworkStatusDeps = {}): express
       // The list holds the newest 100 blocks (~2 h at the target pace); if its oldest block is still
       // inside the hour the count is not complete, so it is unknown.
       const hourProduced = list[0].t <= hourCut || list[0].height <= 1 ? list.filter((b) => b.t > hourCut).length : null;
-      const day = await countSince(get, tip, at - DAY_S * 1000);
+      const day = await countSince(get, tip, at - DAY_S * 1000, book);
       blocks = {
         status: 'ok',
         targetBlockSeconds: target,
@@ -372,27 +382,27 @@ export function createNetworkStatusRouter(deps: NetworkStatusDeps = {}): express
    * timestamps between the remembered floor (or tip - DAY_SEARCH_SPAN) and the tip. `atLeast` when even
    * the search's lowest height is newer (the day holds more than the span). Null when a read fails.
    */
-  async function countSince(get: (path: string) => Promise<Row | null>, tip: number, cutoff: number): Promise<{ count: number; atLeast: boolean } | null> {
+  async function countSince(get: (path: string) => Promise<Row | null>, tip: number, cutoff: number, book: Memo): Promise<{ count: number; atLeast: boolean } | null> {
     const timeAt = async (h: number): Promise<number | null> => {
-      const known = times.get(h);
+      const known = book.times.get(h);
       if (known !== undefined) return known;
       const b = await get(`/chain/block/${h}`);
       const t = b && safeInt(b.height) === h ? timeMs(b.timestamp) : null;
-      if (t !== null) times.set(h, t);
+      if (t !== null) book.times.set(h, t);
       return t;
     };
     let lo = Math.max(1, tip - DAY_SEARCH_SPAN);
-    if (dayFloor !== null && dayFloor >= lo && dayFloor <= tip) lo = dayFloor;
+    if (book.dayFloor !== null && book.dayFloor >= lo && book.dayFloor <= tip) lo = book.dayFloor;
     const loTime = await timeAt(lo);
     if (loTime === null) return null;
     if (loTime > cutoff) {
-      if (lo === dayFloor) { dayFloor = null; return countSince(get, tip, cutoff); }
+      if (lo === book.dayFloor) { book.dayFloor = null; return countSince(get, tip, cutoff, book); }
       return { count: tip - lo + 1, atLeast: lo > 1 };
     }
     // Invariant: time(lo) <= cutoff; find the highest such height.
     const tipTime = await timeAt(tip);
     if (tipTime === null) return null;
-    if (tipTime <= cutoff) { dayFloor = tip; return { count: 0, atLeast: false }; }
+    if (tipTime <= cutoff) { book.dayFloor = tip; return { count: 0, atLeast: false }; }
     // Gallop up from lo (the floor moves about one block per rebuild, so this is 1-2 reads once warm),
     // then bisect the bracket.
     let hi = tip;
@@ -409,15 +419,22 @@ export function createNetworkStatusRouter(deps: NetworkStatusDeps = {}): express
       if (t <= cutoff) lo = mid;
       else hi = mid;
     }
-    dayFloor = lo;
+    book.dayFloor = lo;
     return { count: tip - lo, atLeast: false };
   }
 
   function read(token: string): Promise<NetworkStatusSnapshot | null> {
     const at = now();
+    const current = configuration();
+    if (!memo || memo.configuration !== current) {
+      snapshot = null;
+      memo = { configuration: current, times: new Map(), dayFloor: null };
+    }
+    const selected = memo;
     if (snapshot && snapshot.expiresAt > at) return snapshot.value;
     const entry = { expiresAt: at + NETWORK_STATUS_SNAPSHOT_TTL_MS, value: Promise.resolve(null) as Promise<NetworkStatusSnapshot | null> };
-    entry.value = build(token).then((value) => {
+    entry.value = build(token, selected).then((value) => {
+      if (memo !== selected || configuration() !== current) return null;
       entry.expiresAt = now() + (value?.blocks.status !== 'ok' ? NETWORK_STATUS_FAILURE_TTL_MS : NETWORK_STATUS_SNAPSHOT_TTL_MS);
       return value;
     }, (error) => { entry.expiresAt = 0; throw error; });

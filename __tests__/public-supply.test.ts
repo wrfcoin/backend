@@ -54,11 +54,13 @@ const okMetrics = (over: Record<string, unknown> = {}): Reply => ({
   },
 });
 
+const GENESIS = 'ab'.repeat(32);
 const okMainnetInfo = (over: Record<string, unknown> = {}): Reply => ({
   status: 200,
   json: {
     network_id: 'mainnet',
     chain_id: '111',
+    genesis_hash: '0x' + GENESIS,
     chain_height: 42,
     supply_base_units: {
       total_minted: '1600000000000',
@@ -78,6 +80,7 @@ const okTestnet888Info = (over: Record<string, unknown> = {}): Reply => ({
   json: {
     network_id: 'testnet',
     chain_id: '888',
+    genesis_hash: GENESIS,
     chain_height: 55_000,
     ...over,
   },
@@ -103,7 +106,7 @@ describe('formatBaseUnitsAsWrf', () => {
 });
 
 describe('GET /api/public/supply/{total,circulating}', () => {
-  const envKeys = ['CORE4_API_URL', 'WRFCOIN_READER_TOKEN', 'PUBLIC_SUPPLY_READ_ENABLED', 'TRUSTED_PROXIES', 'DISABLE_FILE_LOG_TRANSPORTS'];
+  const envKeys = ['WRFCOIN_CHAIN_ID', 'WRFCOIN_NETWORK_ID', 'WRFCOIN_GENESIS_HASH', 'CORE4_API_URL', 'WRFCOIN_READER_TOKEN', 'PUBLIC_SUPPLY_READ_ENABLED', 'TRUSTED_PROXIES', 'DISABLE_FILE_LOG_TRANSPORTS'];
   const saved = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
   let seen: Seen[] = [];
   let metricsReply: Reply = okMetrics();
@@ -139,6 +142,9 @@ describe('GET /api/public/supply/{total,circulating}', () => {
       CORE4_API_URL: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
       WRFCOIN_READER_TOKEN: READER,
       PUBLIC_SUPPLY_READ_ENABLED: 'true',
+      WRFCOIN_CHAIN_ID: '111',
+      WRFCOIN_NETWORK_ID: 'mainnet',
+      WRFCOIN_GENESIS_HASH: GENESIS,
       TRUSTED_PROXIES: '127.0.0.1,::1',
       DISABLE_FILE_LOG_TRANSPORTS: 'true',
     });
@@ -189,6 +195,8 @@ describe('GET /api/public/supply/{total,circulating}', () => {
   });
 
   it('on chain 888 (testnet without supply_base_units) falls back to total_spendable_balance + total_stake_locked for /total', async () => {
+    process.env.WRFCOIN_CHAIN_ID = '888';
+    process.env.WRFCOIN_NETWORK_ID = 'testnet';
     infoReply = okTestnet888Info();
     const app = makeApp();
     const total = await request(app).get('/api/public/supply/total');
@@ -200,7 +208,7 @@ describe('GET /api/public/supply/{total,circulating}', () => {
   });
 
   it('on mainnet fails closed with 502 if supply_base_units is missing rather than under-reporting', async () => {
-    infoReply = { status: 200, json: { network_id: 'mainnet', chain_id: '111', chain_height: 5 } };
+    infoReply = { status: 200, json: { network_id: 'mainnet', chain_id: '111', genesis_hash: GENESIS, chain_height: 5 } };
     const r = await request(makeApp()).get('/api/public/supply/total');
     expect(r.status).toBe(502);
     expect(r.body.error.code).toBe('UPSTREAM_ERROR');
@@ -208,11 +216,62 @@ describe('GET /api/public/supply/{total,circulating}', () => {
   });
 
   it('treats chain_id as an opaque string (leading-zero string-safety check)', async () => {
+    process.env.WRFCOIN_CHAIN_ID = '007';
+    process.env.WRFCOIN_NETWORK_ID = 'testnet';
     infoReply = okTestnet888Info({ chain_id: '007', network_id: 'testnet' });
     const app = makeApp();
     const total = await request(app).get('/api/public/supply/total');
     expect(total.status).toBe(200);
     expect(total.text).toBe('14845.678');
+  });
+
+  it.each([
+    ['Testnet with no journal', okTestnet888Info()],
+    ['Testnet with journal', okMainnetInfo({ chain_id: '888', network_id: 'testnet' })],
+    ['numeric 111', okMainnetInfo({ chain_id: 111 })],
+    ['absent network', okMainnetInfo({ network_id: undefined })],
+    ['conflicting pair', okMainnetInfo({ network_id: 'testnet' })],
+    ['other genesis', okMainnetInfo({ genesis_hash: 'cd'.repeat(32) })],
+    ['missing genesis', okMainnetInfo({ genesis_hash: undefined })],
+    ['unready genesis', okMainnetInfo({ genesis_hash: 'unknown' })],
+    ['upstream error envelope with data', { status: 200, json: { ok: false, data: okMainnetInfo().json } }],
+  ] as const)('withholds both readings for %s', async (_label, info) => {
+    infoReply = info;
+    const app = makeApp();
+    for (const path of ['total', 'circulating']) {
+      const r = await request(app).get('/api/public/supply/' + path);
+      expect(r.status).toBe(502);
+      expect(r.headers['cache-control']).toBe('no-store');
+    }
+  });
+
+  it.each([
+    { WRFCOIN_GENESIS_HASH: '' }, { WRFCOIN_GENESIS_HASH: '0'.repeat(64) },
+    { WRFCOIN_CHAIN_ID: '' }, { WRFCOIN_NETWORK_ID: '' },
+    { WRFCOIN_CHAIN_ID: '888', WRFCOIN_NETWORK_ID: 'mainnet' },
+    { WRFCOIN_CHAIN_ID: '111', WRFCOIN_NETWORK_ID: 'testnet' },
+  ])('requires explicit consistent pins before serving cached supply %j', async (change) => {
+    const app = makeApp();
+    expect((await request(app).get('/api/public/supply/total')).status).toBe(200);
+    Object.assign(process.env, change);
+    const result = await request(app).get('/api/public/supply/circulating');
+    expect(result.status).toBe(503);
+    expect(result.headers['cache-control']).toBe('no-store');
+    expect(seen).toHaveLength(2);
+  });
+
+  it('does not reuse the snapshot across a valid genesis change or network switch', async () => {
+    const app = makeApp();
+    expect((await request(app).get('/api/public/supply/total')).status).toBe(200);
+    process.env.WRFCOIN_GENESIS_HASH = 'cd'.repeat(32);
+    expect((await request(app).get('/api/public/supply/total')).status).toBe(502);
+    process.env.WRFCOIN_GENESIS_HASH = '0x' + GENESIS;
+    process.env.WRFCOIN_CHAIN_ID = '888';
+    process.env.WRFCOIN_NETWORK_ID = 'testnet';
+    infoReply = okTestnet888Info();
+    const result = await request(app).get('/api/public/supply/total');
+    expect(result.text).toBe('14845.678');
+    expect(seen).toHaveLength(6);
   });
 
   it('returns exact 0 at genesis (all accounts and in_existence zero) without envelope', async () => {
@@ -250,6 +309,7 @@ describe('GET /api/public/supply/{total,circulating}', () => {
         data: {
           network_id: 'mainnet',
           chain_id: '111',
+          genesis_hash: GENESIS,
           supply_base_units: {
             in_existence: '2100000000000000', // 21,000,000 WRF (1 base unit in deposit pool)
           },

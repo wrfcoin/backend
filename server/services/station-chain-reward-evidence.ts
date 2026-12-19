@@ -11,6 +11,8 @@
  */
 import { getDefaultChainTailReader, type ChainTailReader } from './chain-station-tail.js';
 
+import { canonicalHash, expectedIdentity, type Identity } from './chain-identity.js';
+
 type Row = Record<string, any>;
 export type Core4Fetch = (path: string, options?: Record<string, unknown>) => Promise<{ ok: boolean; status: number; payload: any }>;
 
@@ -19,7 +21,7 @@ export type StationChainEvidence =
   | { kind: 'unavailable' }
   /** The scan finished but did not reach the start of the chain: absence is not established. */
   | { kind: 'history_limited' }
-  | { kind: 'observed'; commitId: string; observedAt: string | null; height: number | null; blocker: string | null }
+  | { kind: 'observed'; commitId: string; observedAt: string | null; height: number | null; blocker: string | null; chain: {chainId:string; networkId:string; genesisHash:string} }
   | {
       kind: 'rewarded';
       commitId: string;
@@ -30,12 +32,43 @@ export type StationChainEvidence =
       blockHeight: number | null;
       blockHash: string | null;
       blockTime: string | null;
-      finalized: boolean;
+      finalized: true;
+      chain: {chainId:string; networkId:string; genesisHash:string};
+      finalizedHeight: number;
+      earned: string;
+      tip: number;
     };
 
 const HASH_RE = /^(0x)?[0-9a-fA-F]{64}$/;
 /** Newest commits examined: rewards lag, so the newest one may be pending while an older one paid. */
 export const RECENT_COMMITS = 5;
+
+function matchingObservation(body: Row, station: string, id: string, pin: Identity): boolean {
+  const {chain, contribution} = body;
+  return body.commit_id === id && contribution?.commit_id === id
+    && contribution.station_id === station && contribution.contribution_type === 'contribution'
+    && chain?.chain_id === pin.chain && chain.network_id === pin.network
+    && canonicalHash(chain.genesis_hash) === pin.genesis
+    && Number.isSafeInteger(chain.height) && chain.height > 0
+    && Number.isSafeInteger(chain.finalized_height) && chain.finalized_height >= 0
+    && chain.finalized_height <= chain.height;
+}
+
+function paidObservation(body: Row, station: string, id: string): boolean {
+  const {reward:r, block:b, chain:c, contribution:d, account:a} = body;
+  return body.rewarded === true && body.rewarded_blocker === null
+    && r?.station_id === station && r.reason === 'contribution:'+id
+    && r.provenance_class === 'real' && r.reward_eligible === true && r.finalized === true
+    && typeof r.address === 'string' && /^0x[a-fA-F0-9]{40}$/.test(r.address)
+    && typeof r.amount === 'string' && /^[1-9][0-9]{0,38}$/.test(r.amount)
+    && d.reward_amount === r.amount && d.reward_finalized === true && d.reward_status === 'paid'
+    && d.provenance_class === 'real'
+    && a?.address === r.address && a.credit_covers_reward === true
+    && typeof a.earned_balance_total === 'string' && /^[1-9][0-9]{0,38}$/.test(a.earned_balance_total)
+    && BigInt(a.earned_balance_total) >= BigInt(r.amount)
+    && b?.finalized === true && Number.isSafeInteger(b.height) && b.height > 0
+    && b.height <= c.finalized_height && canonicalHash(b.hash) !== null && isoSeconds(b.timestamp) !== null;
+}
 
 function isoSeconds(value: unknown): string | null {
   const n = typeof value === 'number' ? value : Number.NaN;
@@ -54,10 +87,11 @@ export function createStationChainEvidenceReader(deps: {
   const now = deps.now ?? Date.now;
   const cache = new Map<string, { expiresAt: number; value: Promise<Row | null> }>();
 
-  function evidenceFor(commitId: string, token: string): Promise<Row | null> {
-    const hit = cache.get(commitId);
+  function evidenceFor(commitId: string, token: string, pin: Identity): Promise<Row | null> {
+    const key = [pin.chain, pin.network, pin.genesis, commitId].join(':');
+    const hit = cache.get(key);
     if (hit && hit.expiresAt > now()) return hit.value;
-    cache.delete(commitId);
+    cache.delete(key);
     const entry = { expiresAt: Infinity, value: Promise.resolve<Row | null>(null) };
     entry.value = Promise.resolve().then(async () => {
       let evidence: Row | null = null;
@@ -66,15 +100,16 @@ export function createStationChainEvidenceReader(deps: {
           `/transactions/contributions/${encodeURIComponent(commitId)}/reward-evidence`,
           { headers: { authorization: `Bearer ${token}` } },
         );
-        const body = upstream.ok ? upstream.payload?.data ?? upstream.payload : null;
+        const body = upstream.ok && upstream.payload?.success !== false && upstream.payload?.ok !== false
+          ? upstream.payload?.data ?? upstream.payload : null;
         if (body && typeof body === 'object' && typeof body.rewarded === 'boolean') evidence = body;
       } catch {
         evidence = null;
       }
-      entry.expiresAt = now() + (evidence?.rewarded === true ? 600_000 : evidence ? 20_000 : 5_000);
+      entry.expiresAt = now() + (evidence?.rewarded === true ? 240_000 : evidence ? 20_000 : 5_000);
       return evidence;
     });
-    cache.set(commitId, entry);
+    cache.set(key, entry);
     while (cache.size > 1024) {
       const oldest = cache.keys().next().value;
       if (oldest === undefined) break;
@@ -86,7 +121,8 @@ export function createStationChainEvidenceReader(deps: {
   return async function read(stationId: string): Promise<StationChainEvidence> {
     try {
       const token = deps.readerToken();
-      if (!token) return { kind: 'unavailable' };
+      const pin = expectedIdentity();
+      if (!token || !pin) return { kind: 'unavailable' };
       const tail = await chainTail.latest(stationId);
       if (tail.kind !== 'ok') return { kind: 'unavailable' };
       const commits: Array<{ id: string; observedAt: string | null; height: number | null }> = [];
@@ -106,32 +142,43 @@ export function createStationChainEvidenceReader(deps: {
         if (tail.fromHeight === null || tail.fromHeight > 1) return { kind: 'history_limited' };
         return { kind: 'none' };
       }
-      const evidence = await Promise.all(commits.map((c) => evidenceFor(c.id, token)));
+      const evidence = await Promise.all(commits.map((c) => evidenceFor(c.id, token, pin)));
+      const live = expectedIdentity();
+      if (!live || live.chain !== pin.chain || live.network !== pin.network || live.genesis !== pin.genesis
+          || evidence.some((e,i) => e && !matchingObservation(e,stationId,commits[i].id,pin))) {
+        return { kind: 'unavailable' };
+      }
       for (let i = 0; i < commits.length; i += 1) {
         const e = evidence[i];
         const reward = e?.reward && typeof e.reward === 'object' ? (e.reward as Row) : null;
         const block = e?.block && typeof e.block === 'object' ? (e.block as Row) : null;
-        if (e?.rewarded === true && reward && typeof reward.amount === 'string' && /^[1-9][0-9]{0,38}$/.test(reward.amount)) {
+        if (e && reward && block && paidObservation(e, stationId, commits[i].id)) {
           return {
             kind: 'rewarded',
             commitId: commits[i].id,
             observedAt: commits[i].observedAt,
             amountBaseUnits: reward.amount,
             address: typeof reward.address === 'string' ? reward.address : null,
-            reason: typeof reward.reason === 'string' ? reward.reason.slice(0, 64) : null,
+            reason: 'contribution',
             blockHeight: block && Number.isSafeInteger(block.height) ? block.height : null,
             blockHash: block && typeof block.hash === 'string' && HASH_RE.test(block.hash) ? block.hash : null,
             blockTime: block ? isoSeconds(block.timestamp) : null,
-            finalized: block?.finalized === true,
+            finalized: true,
+            chain: {chainId: pin.chain, networkId: pin.network, genesisHash: '0x'+pin.genesis},
+            finalizedHeight: e.chain.finalized_height,
+            earned: e.account.earned_balance_total,
+            tip: e.chain.height,
           };
         }
       }
       // Nothing proven paid. If every evidence read failed, that is unknown, not "observed".
-      if (evidence.every((e) => e === null)) return { kind: 'unavailable' };
-      const first = commits[0];
-      const e0 = evidence[0];
+      const found = evidence.findIndex(e => e !== null);
+      if (found < 0) return { kind: 'unavailable' };
+      const first = commits[found];
+      const e0 = evidence[found];
       const blocker = typeof e0?.rewarded_blocker === 'string' && /^[a-z_]{1,64}$/.test(e0.rewarded_blocker) ? e0.rewarded_blocker : null;
-      return { kind: 'observed', commitId: first.id, observedAt: first.observedAt, height: first.height, blocker };
+      return { kind: 'observed', commitId: first.id, observedAt: first.observedAt, height: first.height, blocker,
+        chain: {chainId: pin.chain, networkId: pin.network, genesisHash: '0x'+pin.genesis} };
     } catch {
       return { kind: 'unavailable' };
     }

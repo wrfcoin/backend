@@ -457,6 +457,108 @@ describe('wallet-routes', () => {
     });
   });
 
+  describe('native transfer network and fee evidence', () => {
+    const settings = ['WRFCOIN_CHAIN_ID', 'WRFCOIN_NETWORK_ID', 'WRFCOIN_GENESIS_HASH', 'WRFCOIN_READER_TOKEN'];
+    const genesis = '1e'.repeat(32);
+    const to = '0x' + '2'.repeat(40);
+    const original = new Map<string, string | undefined>();
+    const fee = { feature: 'transfer_fee_burn', active: true, scheduled: true, next_height: 71,
+      base_units: '5000', burned: true, sponsorable: true };
+    const valid = { chain_id: '111', network_id: 'mainnet', genesis_hash: '0x' + genesis,
+      chain_height: 70, sync_status: 'synced', transfer_fee: fee };
+    const answer = (payload: unknown) => ({ ok: true, status: 200, payload });
+    function serve(info: any) {
+      mockFetchCore4Json.mockImplementation(async (path: string) => {
+        if (path === '/network/info') return answer(info);
+        if (path.startsWith('/addresses/')) return answer({ address: OWNER, nonce: '9', spendable_balance:'1500000' });
+        if (path === '/transactions/submit') return answer({ tx_id: 'ab'.repeat(32) });
+        throw new Error('unexpected read');
+      });
+    }
+    async function nonce() {
+      const result = mockRes();
+      await getHandler(walletRoutes, 'GET', '/:address/nonce')(
+        mockReq({address: OWNER}, {}, {}, {}, {sub:OWNER}),result);
+      return result;
+    }
+    beforeEach(() => {
+      for (const k of settings) original.set(k,process.env[k]);
+      Object.assign(process.env, { WRFCOIN_CHAIN_ID: '111', WRFCOIN_NETWORK_ID: 'mainnet',
+        WRFCOIN_GENESIS_HASH: genesis, WRFCOIN_READER_TOKEN: 'reader-fixture' });
+    });
+    afterEach(() => {
+      for (const [k,v] of original) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    });
+    it.each([
+      ['wrong chain', {chain_id:'888'}], ['numeric id', {chain_id:111}], ['wrong network', {network_id:'testnet'}],
+      ['wrong block one',{genesis_hash:'ee'.repeat(32)}], ['missing block one',{genesis_hash:undefined}],
+      ['unknown readiness',{sync_status:'syncing'}], ['wrong height', {chain_height:69}],
+      ['fractional height',{chain_height:70.5}], ['failed envelope',{ok:false}],
+      ['unsupported rate',{transfer_fee:{...fee,base_units:'6000'}}],
+      ['unpaired feature',{transfer_fee:{...fee,sponsorable:false}}],
+      ['unburned fee',{transfer_fee:{...fee,burned:false}}],
+      ['incorrect feature',{transfer_fee:{...fee,feature:'unrelated'}}],
+      ['inactive at next block',{transfer_fee:{...fee,active:false,base_units:'0'}}],
+    ])('withholds a quote and refuses to relay for %s', async (_name, change) => {
+      serve({...valid,...change});
+      expect((await nonce()).body.transfer_fee).toBeNull();
+      const preview=mockRes();
+      await getHandler(walletRoutes,'POST','/estimate-gas')(mockReq({}, {to,amount:'100'}),preview);
+      expect(preview.statusCode).toBe(503);
+      const send=mockRes();
+      await getHandler(walletRoutes,'POST','/send')(mockReq({}, {from:OWNER,to,amount:'100',nonce:'9',
+          auth_pubkey:'a'.repeat(64),auth_signature:'b'.repeat(128)}, {}, {}, {sub:OWNER}),send);
+      expect(send.statusCode).toBe(503);
+      expect(mockFetchCore4Json.mock.calls.map(c=>c[0])).not.toContain('/transactions/submit');
+    });
+    it.each([{address:to,nonce:'9'}, {address:OWNER,nonce:9}, {address:OWNER,nonce:'09'},
+       {address:OWNER,nonce:'-1'},{address:OWNER,nonce:'18446744073709551616'},
+       {address:OWNER,nonce:'0',success:false}])('refuses inconsistent native account evidence %j',async(account)=>{
+       serve(valid);
+       mockFetchCore4Json.mockResolvedValueOnce(answer({spendable_balance:'1500000',...account}));
+       expect((await nonce()).statusCode).toBe(503);
+    });
+    it.each([null,10,'-1','00','2.5','2100000000000001'])('a missing or invalid spendable balance %j is never supplied as the review', async amount=>{
+      serve(valid);
+      mockFetchCore4Json.mockResolvedValueOnce(answer({address:OWNER,nonce:'9',balance:'9999',spendable_balance:amount}));
+      expect((await nonce()).statusCode).toBe(503);
+    });
+    it('rejects wrong-account reads and avoids a raw-balance fallback on Mainnet', async()=>{
+      const balance = getHandler(walletRoutes, 'GET','/:address');
+      for (const record of [{address:to,spendable_balance:'1'},{address:OWNER,balance:'2'}]) {
+        serve(valid);
+        mockFetchCore4Json.mockResolvedValueOnce(answer(record));
+        const result=mockRes();
+        await balance(mockReq({address:OWNER},{},{},{},{sub:OWNER}),result);
+        expect(result.statusCode).toBe(503);
+      }
+    });
+    it('preserves explicit legacy 888 without a pin but refuses a Mainnet reply',async()=>{
+      Object.assign(process.env,{WRFCOIN_CHAIN_ID:'888',WRFCOIN_NETWORK_ID:'testnet',WRFCOIN_GENESIS_HASH:''});
+      serve({...valid,network_id:'testnet',chain_id:'888'});
+      expect((await nonce()).body.transfer_fee.base_units).toBe('5000');
+      serve(valid);
+      expect((await nonce()).body.transfer_fee).toBeNull();
+    });
+    it('refuses an unpinned native network',async()=>{
+      delete process.env.WRFCOIN_GENESIS_HASH;
+      serve(valid);
+      expect((await nonce()).body.transfer_fee).toBeNull();
+    });
+    it.each([true,false])('binds the actual block and either joint outcome: %s',async(active)=>{
+      const selected={...fee,active,scheduled:active,sponsorable:active,base_units:active?'5000':'0'};
+      serve({...valid,transfer_fee:selected});
+      const n=await nonce();
+      expect(n.body).toMatchObject({address:OWNER,nonce:'9',spendable_base_units:'1500000',transfer_fee:selected,
+        chain:{chainId:'111',networkId:'mainnet',genesisHash:genesis}});
+      const send=mockRes();
+      await getHandler(walletRoutes,'POST','/send')(mockReq({}, {from:OWNER,to,amount:'100',nonce:'9',
+        auth_pubkey:'a'.repeat(64),auth_signature:'b'.repeat(128)}, {}, {}, {sub:OWNER}),send);
+      expect(send.body).toMatchObject({hash:'ab'.repeat(32),status:'submitted',settled:false});
+      expect(mockFetchCore4Json.mock.calls.map(c=>c[0]).slice(-2)).toEqual(['/network/info','/transactions/submit']);
+    });
+  });
+
   describe('POST /api/wallet/estimate-gas', () => {
     const handler = getHandler(walletRoutes, 'POST', '/estimate-gas');
     const TO = '0x0000000000000000000000000000000000000b22';
