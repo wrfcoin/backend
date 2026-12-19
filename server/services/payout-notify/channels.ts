@@ -77,7 +77,14 @@ export function channelConfig(env: Record<string, string | undefined> = process.
 }
 
 export interface NotificationMessage { title: string; body: string; url: string; tag: string }
-export type DeliveryOutcome = 'delivered' | 'gone' | 'failed';
+/**
+ * 'deferred': the service is rate limiting (429), erroring (5xx) or unreachable. That says nothing
+ * about the subscription itself, so it must not count toward disabling it.
+ */
+export type DeliveryOutcome = 'delivered' | 'gone' | 'failed' | 'deferred';
+
+/** Rate limits, server errors and no answer at all are temporary, never the subscriber's fault. */
+export const isTransientStatus = (status: number | undefined) => status === undefined || status === 429 || status >= 500;
 export interface StoredSubscription { id: string; address: string; channel: 'webpush' | 'ntfy'; target: string; p256dh: string | null; auth: string | null }
 
 type WebPushSend = (sub: { endpoint: string; keys: { p256dh: string; auth: string } }, payload: string, options: Record<string, unknown>) => Promise<{ statusCode: number }>;
@@ -110,7 +117,9 @@ export function createDeliverer(deps: { config?: () => ChannelConfig; sendWebPus
         } catch (e) {
           const status = (e as { statusCode?: number })?.statusCode;
           // 404/410: the browser dropped the subscription; it will never work again.
-          return status === 404 || status === 410 ? 'gone' : 'failed';
+          if (status === 404 || status === 410) return 'gone';
+          // A throw without a status (bad keys, bad endpoint) is the subscription's own problem.
+          return status !== undefined && isTransientStatus(status) ? 'deferred' : 'failed';
         }
       }
       if (!cfg.ntfyServer || !NTFY_TOPIC_RE.test(sub.target)) return 'failed';
@@ -120,8 +129,10 @@ export function createDeliverer(deps: { config?: () => ChannelConfig; sendWebPus
           headers: { Title: message.title, Click: message.url, Tags: 'moneybag', 'Content-Type': 'text/plain; charset=utf-8' },
           body: message.body,
         });
-        return response.status >= 200 && response.status < 300 ? 'delivered' : 'failed';
-      } catch { return 'failed'; }
+        if (response.status >= 200 && response.status < 300) return 'delivered';
+        // ntfy.sh answers 429 once the server's daily message allowance for this IP is used.
+        return isTransientStatus(response.status) ? 'deferred' : 'failed';
+      } catch { return 'deferred'; }
     },
   };
 }

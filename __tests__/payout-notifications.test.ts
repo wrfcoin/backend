@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs';
 import {
   channelConfig, createDeliverer, isAllowedPushEndpoint, parseChannel, targetHash, type StoredSubscription,
 } from '../server/services/payout-notify/channels.js';
-import { payoutMessage, runPayoutNotifyOnce, wrf, type AccountRead, type RotationCursor } from '../server/services/payout-notify/watcher.js';
+import { DEFAULT_MIN_NOTIFY_INTERVAL_MS, minNotifyIntervalMs, payoutMessage, runPayoutNotifyOnce, wrf, type AccountRead, type RotationCursor } from '../server/services/payout-notify/watcher.js';
 import { createPayoutNotificationRouter } from '../server/routes/payout-notification-routes.js';
 import { createCapabilitiesRouter } from '../server/routes/capabilities-routes.js';
 
@@ -67,13 +67,16 @@ describe('delivery', () => {
   const msg = { title: 'WRFCoin payout', body: 'b', url: 'https://wrfcoin.com/explore?address=x', tag: 'payout-x' };
   const push: StoredSubscription = { id: '1', address: addr(1), channel: 'webpush', target: FCM, p256dh: P256DH, auth: AUTH };
   const ntfy: StoredSubscription = { id: '2', address: addr(1), channel: 'ntfy', target: 'wrf-payouts-7f3a9c', p256dh: null, auth: null };
-  test('web push is sent with VAPID to the stored endpoint; 404/410 means gone, anything else failed', async () => {
+  test('web push is sent with VAPID to the stored endpoint; 404/410 gone, 429/5xx deferred, other errors failed', async () => {
     const sendWebPush = jest.fn(async () => ({ statusCode: 201 }));
     const d = createDeliverer({ sendWebPush });
     expect(await d.deliver(push, msg)).toBe('delivered');
     expect(sendWebPush).toHaveBeenCalledWith({ endpoint: FCM, keys: { p256dh: P256DH, auth: AUTH } }, JSON.stringify(msg), expect.objectContaining({ vapidDetails: { publicKey: VAPID_PUBLIC, privateKey: VAPID_PRIVATE, subject: 'https://wrfcoin.com' } }));
     expect(await createDeliverer({ sendWebPush: async () => { throw Object.assign(new Error('x'), { statusCode: 410 }); } }).deliver(push, msg)).toBe('gone');
-    expect(await createDeliverer({ sendWebPush: async () => { throw Object.assign(new Error('x'), { statusCode: 500 }); } }).deliver(push, msg)).toBe('failed');
+    expect(await createDeliverer({ sendWebPush: async () => { throw Object.assign(new Error('x'), { statusCode: 500 }); } }).deliver(push, msg)).toBe('deferred');
+    expect(await createDeliverer({ sendWebPush: async () => { throw Object.assign(new Error('x'), { statusCode: 429 }); } }).deliver(push, msg)).toBe('deferred');
+    expect(await createDeliverer({ sendWebPush: async () => { throw new Error('network'); } }).deliver(push, msg)).toBe('failed');
+    expect(await createDeliverer({ sendWebPush: async () => { throw Object.assign(new Error('x'), { statusCode: 400 }); } }).deliver(push, msg)).toBe('failed');
   });
   test('a stored endpoint that is no longer allowed is never contacted', async () => {
     const sendWebPush = jest.fn(async () => ({ statusCode: 201 }));
@@ -84,9 +87,23 @@ describe('delivery', () => {
     const fetchImpl = jest.fn(async () => ({ status: 200 }));
     expect(await createDeliverer({ fetchImpl }).deliver(ntfy, msg)).toBe('delivered');
     expect(fetchImpl).toHaveBeenCalledWith('https://ntfy.sh/wrf-payouts-7f3a9c', expect.objectContaining({ method: 'POST', redirect: 'error', body: 'b', headers: expect.objectContaining({ Title: 'WRFCoin payout', Click: msg.url }) }));
-    expect(await createDeliverer({ fetchImpl: async () => ({ status: 429 }) }).deliver(ntfy, msg)).toBe('failed');
+    // ntfy.sh's daily allowance is per IP: a 429 is the server's limit, not a bad subscription.
+    expect(await createDeliverer({ fetchImpl: async () => ({ status: 429 }) }).deliver(ntfy, msg)).toBe('deferred');
+    expect(await createDeliverer({ fetchImpl: async () => ({ status: 503 }) }).deliver(ntfy, msg)).toBe('deferred');
+    expect(await createDeliverer({ fetchImpl: async () => { throw new Error('timeout'); } }).deliver(ntfy, msg)).toBe('deferred');
+    expect(await createDeliverer({ fetchImpl: async () => ({ status: 403 }) }).deliver(ntfy, msg)).toBe('failed');
     process.env.PAYOUT_NOTIFY_NTFY_SERVER = 'off';
     expect(await createDeliverer({ fetchImpl }).deliver(ntfy, msg)).toBe('failed');
+  });
+});
+
+describe('notification interval', () => {
+  test('defaults to one hour, accepts 0 to notify every increase, ignores invalid values', () => {
+    expect(DEFAULT_MIN_NOTIFY_INTERVAL_MS).toBe(3_600_000);
+    expect(minNotifyIntervalMs({})).toBe(3_600_000);
+    expect(minNotifyIntervalMs({ PAYOUT_NOTIFY_MIN_INTERVAL_MS: '0' })).toBe(0);
+    expect(minNotifyIntervalMs({ PAYOUT_NOTIFY_MIN_INTERVAL_MS: '900000' })).toBe(900_000);
+    for (const bad of ['-1', 'abc', '1.5', ' ']) expect(minNotifyIntervalMs({ PAYOUT_NOTIFY_MIN_INTERVAL_MS: bad })).toBe(3_600_000);
   });
 });
 
@@ -169,11 +186,12 @@ const port = process.env.CHAIN_REWARD_TEST_PORT;
   const schema = 'payout_notify_389_test';
   const pool = new Pool({ host: '127.0.0.1', port: Number(port), user: 'postgres', database: 'postgres', options: `-c search_path=${schema},public` });
   const sent: Array<{ sub: StoredSubscription; body: string }> = [];
-  let outcome: 'delivered' | 'gone' | 'failed' = 'delivered';
+  let outcome: 'delivered' | 'gone' | 'failed' | 'deferred' = 'delivered';
   const deliverer = { deliver: async (sub: StoredSubscription, m: { body: string }) => { sent.push({ sub, body: m.body }); return outcome; } };
   const app = () => { const a = express(); a.use(express.json()); a.use('/api/notifications', createPayoutNotificationRouter({ rateLimit: null, pool, deliverer })); return a; };
   const accounts: Record<string, AccountRead | null> = {};
-  const run = () => runPayoutNotifyOnce({ pool, deliverer, readAccount: async a => accounts[a] ?? null, sleep: async () => {} });
+  // minIntervalMs 0: these tests check each increase; the interval has its own test below.
+  const run = (minIntervalMs = 0) => runPayoutNotifyOnce({ pool, deliverer, readAccount: async a => accounts[a] ?? null, sleep: async () => {}, minIntervalMs });
 
   beforeAll(async () => {
     await pool.query(`CREATE SCHEMA ${schema}`);
@@ -257,7 +275,7 @@ const port = process.env.CHAIN_REWARD_TEST_PORT;
     expect(sent).toHaveLength(0);
 
     accounts[a] = { earned: '350000000', height: 120 };
-    const attributed = await runPayoutNotifyOnce({ pool, deliverer, readAccount: async x => accounts[x] ?? null, sleep: async () => {},
+    const attributed = await runPayoutNotifyOnce({ pool, deliverer, readAccount: async x => accounts[x] ?? null, sleep: async () => {}, minIntervalMs: 0,
       attribute: async (_x, after, through) => (after === 100 && through === 120 ? [{ role: 'producer', amount: '50000000', height: '110' }] : []) });
     expect(attributed).toMatchObject({ payouts: 1, delivered: 1 });
     expect(sent).toHaveLength(1);
@@ -279,6 +297,44 @@ const port = process.env.CHAIN_REWARD_TEST_PORT;
     expect(await run()).toMatchObject({ readFailures: 1, payouts: 0 });
     accounts[a] = { earned: null, height: 6 };
     expect(await run()).toMatchObject({ readFailures: 1, payouts: 0 });
+  });
+
+  test('a rate-limited or unreachable ntfy server never disables the subscription', async () => {
+    const a = addr(0xb7);
+    await pool.query(`INSERT INTO payout_notification_subscriptions (address, channel, target, target_hash) VALUES ($1,'ntfy','wrf-payouts-defer-1',$2)`, [a, targetHash('wrf-payouts-defer-1')]);
+    accounts[a] = { earned: '10', height: 50 };
+    await run(); // baseline
+    outcome = 'deferred';
+    for (let i = 1; i <= 12; i++) {
+      accounts[a] = { earned: String(10 + i), height: 50 + i };
+      expect(await run()).toMatchObject({ addresses: expect.any(Number), payouts: 1, delivered: 0 });
+    }
+    expect((await pool.query("SELECT consecutive_failures FROM payout_notification_subscriptions WHERE target='wrf-payouts-defer-1'")).rows[0].consecutive_failures).toBe(0);
+    outcome = 'delivered';
+    accounts[a] = { earned: '30', height: 70 };
+    expect(await run()).toMatchObject({ payouts: 1, delivered: 1 });
+    await pool.query("DELETE FROM payout_notification_subscriptions WHERE target='wrf-payouts-defer-1'");
+  });
+
+  test('within the interval payouts are held and the next notification reports the whole increase', async () => {
+    const a = addr(0xb8);
+    await pool.query(`INSERT INTO payout_notification_subscriptions (address, channel, target, target_hash) VALUES ($1,'ntfy','wrf-payouts-gap-1',$2)`, [a, targetHash('wrf-payouts-gap-1')]);
+    const hour = 60 * 60 * 1000;
+    accounts[a] = { earned: '100000000', height: 80 };
+    await run(hour); // baseline
+    const start = sent.length;
+    accounts[a] = { earned: '200000000', height: 81 };
+    expect(await run(hour)).toMatchObject({ payouts: 1, delivered: 1 });
+    accounts[a] = { earned: '300000000', height: 82 };
+    expect(await run(hour)).toMatchObject({ payouts: 0 });
+    accounts[a] = { earned: '450000000', height: 83 };
+    expect(await run(hour)).toMatchObject({ payouts: 0 });
+    expect(sent.length - start).toBe(1);
+    // The interval passes (age the event): one notification for everything since the last one.
+    await pool.query("UPDATE payout_notification_events SET detected_at = now() - interval '2 hours' WHERE address=$1", [a]);
+    expect(await run(hour)).toMatchObject({ payouts: 1, delivered: 1 });
+    expect(sent[sent.length - 1].body).toContain('was paid 2.5 WRF');
+    await pool.query("DELETE FROM payout_notification_subscriptions WHERE target='wrf-payouts-gap-1'");
   });
 
   test('a gone push subscription is deleted; failures count up; unsubscribe by endpoint needs no login', async () => {
@@ -314,7 +370,7 @@ const port = process.env.CHAIN_REWARD_TEST_PORT;
     const cursor: RotationCursor = { after: null };
     const pass = async () => {
       const seen: string[] = [];
-      const summary = await runPayoutNotifyOnce({ pool, deliverer, maxAddresses: 2, cursor, sleep: async () => {},
+      const summary = await runPayoutNotifyOnce({ pool, deliverer, maxAddresses: 2, cursor, sleep: async () => {}, minIntervalMs: 0,
         readAccount: async x => { seen.push(x); return accounts[x] ?? null; } });
       reads.push(seen);
       expect(seen.length).toBeLessThanOrEqual(2);
