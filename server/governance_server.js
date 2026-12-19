@@ -10,6 +10,8 @@ initializeOTel().catch(() => {});
 const express = require('express');
 const cors = require('cors');
 const { getSharedPgPool } = require('./utils/shared-pg-pool');
+const { startDatabaseReconnect } = require('./utils/database-reconnect');
+const { sendStatsUnavailable } = require('./utils/governance-stats-unavailable');
 const SecurityStandardization = require('../middleware/security-standardization').default;
 const { createDatabaseSSLConfig } = require('./config/secure-ssl-config.js');
 
@@ -263,31 +265,32 @@ function logSecurityEvent(eventType, details) {
 }
 const PORT = process.env.PORT || 8000;
 
-// Database connection with fallback
-let pool;
+// Database connection. Routes answer "unavailable" until Postgres accepts a
+// connection, and the test keeps retrying so a start before Postgres is
+// ready cannot leave the service disconnected for its whole lifetime.
+let pool = null;
+let sharedPool = null;
+let dbReconnect = null;
 try {
-  pool = getSharedPgPool({
+  sharedPool = getSharedPgPool({
     connectionString: process.env.DATABASE_URL,
     ssl: createDatabaseSSLConfig(),
     max: 10,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 2000,
   });
-
-  // Test initial connection asynchronously after server starts
-  setTimeout(() => {
-    pool.connect((err, client, release) => {
-      if (err) {
-        governanceLogger.warn('Database connection test failed, using mock data mode', { error: err.message });
-        pool = null;
-      } else {
-        governanceLogger.info('Database connection established successfully');
-        release();
-      }
-    });
-  }, 1000);
+  dbReconnect = startDatabaseReconnect({
+    pool: sharedPool,
+    logger: governanceLogger,
+    onConnected: () => {
+      pool = sharedPool;
+    },
+    onUnavailable: () => {
+      pool = null;
+    },
+  });
 } catch (error) {
-  governanceLogger.warn('Database connection failed, using mock data mode');
+  governanceLogger.warn('Database pool could not be created; governance data is unavailable');
   pool = null;
 }
 
@@ -633,7 +636,7 @@ app.post('/api/governance/proposals/:proposalId/vote', requireAuth, async (req, 
     if (!pool) {
       return res.status(503).json({
         success: false,
-        error: 'Database unavailable - using mock mode',
+        error: 'Database temporarily unavailable',
       });
     }
 
@@ -910,25 +913,8 @@ app.get('/api/governance/votes/:userAddress', async (req, res) => {
 app.get('/api/governance/stats', async (req, res) => {
   try {
     if (!pool) {
-      // Return mock statistics when database unavailable
-      return res.json({
-        success: true,
-        stats: {
-          total_proposals: 42,
-          active_proposals: 8,
-          total_votes: 1567,
-          unique_voters: 234,
-          recent_proposals: [
-            {
-              id: 'prop-001',
-              title: 'Weather Data Validation Upgrade',
-              proposal_type: 'technical',
-              status: 'active',
-              created_at: new Date().toISOString(),
-            },
-          ],
-        },
-      });
+      // Never answer with invented figures while the database is unavailable.
+      return sendStatsUnavailable(res);
     }
 
     const stats = await Promise.all([
@@ -979,7 +965,7 @@ app.use(
         critical: false,
         check: async () => {
           if (!pool) {
-            return { status: 'up', mode: 'mock-mode' };
+            return { status: 'down', mode: 'unavailable' };
           }
 
           await pool.query('SELECT 1');
@@ -1026,16 +1012,15 @@ const heartbeat = setInterval(() => {
 }, 30000);
 
 // Database heartbeat interval reference
-let dbHeartbeat = null;
-if (pool) {
-  dbHeartbeat = setInterval(async () => {
-    try {
-      await pool.query('SELECT 1');
-    } catch (error) {
-      governanceLogger.warn('Database heartbeat failed', { error: error.message });
-    }
-  }, 60000);
-}
+// The pool may connect after startup, so check it on every tick.
+const dbHeartbeat = setInterval(async () => {
+  if (!pool) return;
+  try {
+    await pool.query('SELECT 1');
+  } catch (error) {
+    governanceLogger.warn('Database heartbeat failed', { error: error.message });
+  }
+}, 60000);
 
 // Additional process stabilization interval
 const stabilizationInterval = setInterval(() => {
@@ -1065,8 +1050,9 @@ registerGracefulShutdown({
       handler: async () => {
         governanceLogger.info('Stopping heartbeat intervals');
         clearInterval(heartbeat);
-        if (dbHeartbeat) {
-          clearInterval(dbHeartbeat);
+        clearInterval(dbHeartbeat);
+        if (dbReconnect) {
+          dbReconnect.stop();
         }
         clearInterval(stabilizationInterval);
       },
@@ -1074,9 +1060,10 @@ registerGracefulShutdown({
     {
       name: 'governance-database',
       handler: async () => {
-        if (pool) {
+        // Close the pool even if it never connected.
+        if (sharedPool) {
           governanceLogger.info('Closing database pool');
-          await pool.end();
+          await sharedPool.end();
           governanceLogger.info('Database pool closed');
         }
       },
