@@ -133,6 +133,7 @@ export interface WebsiteCliBatchRow {
   provenance_class: 'real';
   data_quality_tier: typeof WEBSITE_EXPORT_DATA_QUALITY_TIER;
   submitted_at: number;
+  expected_nonce?: number;
 }
 
 export interface WebsiteExportArtifact {
@@ -677,7 +678,43 @@ export function providerCheckerByProvider(checkers: { ambient: ProviderChecker; 
 export const MAX_WEBSITE_STATION_EXPORT_ROWS = 21;
 export const MAX_WEBSITE_STATION_CLI_INPUT_BYTES = 64 * 1024;
 
+interface MainnetPreflight {
+  genesis: string;
+  nodeRead(path: string): Promise<{status: number; payload: any}>;
+}
+
+/** Offline signing happens elsewhere. Never guess a nonce, accept a generic
+ * 404, or stamp a site already in the registry as an initial enrollment. */
+async function firstEnrollments(
+  rows: WebsiteCliBatchRow[], preflight?: MainnetPreflight,
+): Promise<WebsiteCliBatchRow[]> {
+  const expected = preflight?.genesis?.replace(/^0x/, '').toLowerCase();
+  if (!preflight || !expected || !/^[a-f0-9]{64}$/.test(expected) || /^0+$/.test(expected)) {
+    throw new Error('missing first block');
+  }
+  const reply = await preflight.nodeRead('/network/info');
+  const info = reply.payload?.data ?? reply.payload;
+  if (reply.status !== 200 || reply.payload?.ok === false || info?.chain_id !== '111'
+      || info.network_id !== 'mainnet' || !Number.isSafeInteger(info.chain_height) || info.chain_height < 1
+      || typeof info.genesis_hash !== 'string' || info.genesis_hash.replace(/^0x/, '').toLowerCase() !== expected) {
+    throw new Error('unverified network');
+  }
+  const batch: WebsiteCliBatchRow[] = [];
+  for (const row of rows) {
+    if (!NEUTRAL_STATION_ID_RE.test(row.station_id)) throw new Error('non-neutral identifier');
+    const { status, payload } = await preflight.nodeRead(
+      `/transactions/station/registrations/${row.station_id}/owner-ledger`);
+    if (status !== 404 || payload?.error?.code !== 'NOT_FOUND'
+        || payload.error.message !== `station is not registered: ${row.station_id}`) {
+      throw new Error('fresh owner ledger not established');
+    }
+    batch.push({ ...row, expected_nonce: 0 });
+  }
+  return batch;
+}
+
 export interface WebsiteExportCliDeps {
+  mainnetPreflight?: MainnetPreflight;
   pool: WebsiteExportPool;
   /** null = WRFCOIN_CHAIN_ID / WRFCOIN_NETWORK_ID are not set: the export refuses to run. */
   chain: { chainId: string; networkId: string } | null;
@@ -783,6 +820,10 @@ export async function runWebsiteExportCli(argv: string[], deps: WebsiteExportCli
   const pastDeadline = (): boolean => notAfterRaw !== undefined && now() >= Number(notAfterRaw) * 1000;
   try {
     const { chainId, networkId } = deps.chain;
+    if ((chainId === '111') !== (networkId === 'mainnet')) {
+      deps.error('inconsistent chain identity, nothing written');
+      return 1;
+    }
     const candidates = await selectReadyWebsiteRows(deps.pool, CANDIDATE_WINDOW, allowIds, { ecowittEnabled: deps.ecowittEnabled === true });
     const notReady = await selectNotReadyWebsiteRows(deps.pool, allowIds);
     const reporting = await resolveReporting(candidates, limit, {
@@ -795,10 +836,24 @@ export async function runWebsiteExportCli(argv: string[], deps: WebsiteExportCli
     const rows = reporting.ready;
     const { artifact, skipped } = buildWebsiteExportArtifact(rows, { chainId, networkId, batchId });
     artifact.not_exported = [...skipped, ...notReady, ...reporting.notReady];
-    for (const s of artifact.not_exported) deps.error(`not exported ${s.stationId}: ${s.reason}`);
+    if (chainId === '111') deps.log(`${artifact.not_exported.length} stations excluded`);
+    else for (const s of artifact.not_exported) deps.error(`not exported ${s.stationId}: ${s.reason}`);
     let cliBatchData: string | undefined;
     if (cliBatchOut !== undefined && artifact.stations.length > 0) {
-      cliBatchData = JSON.stringify(buildWebsiteCliBatch(artifact.stations, submittedAt as number), null, 2) + '\n';
+      let batch = buildWebsiteCliBatch(artifact.stations, submittedAt as number);
+      if (chainId === '111') {
+        try {
+          batch = await firstEnrollments(batch, deps.mainnetPreflight);
+        } catch {
+          deps.error('Mainnet enrollment requires a verified node and new station with no owner history. Nothing written.');
+          return 1;
+        }
+        if (pastDeadline()) {
+          deps.error('export deadline passed during preflight. Nothing written.');
+          return 1;
+        }
+      }
+      cliBatchData = JSON.stringify(batch, null, 2) + '\n';
       const bytes = Buffer.byteLength(cliBatchData, 'utf8');
       if (bytes > MAX_WEBSITE_STATION_CLI_INPUT_BYTES) {
         deps.error(`projected CLI input is ${bytes} bytes; maximum ${MAX_WEBSITE_STATION_CLI_INPUT_BYTES}. Use a smaller --limit; nothing written`);
@@ -817,7 +872,7 @@ export async function runWebsiteExportCli(argv: string[], deps: WebsiteExportCli
       deps.log(`wrote ${artifact.stations.length} core4 CLI batch row(s) to ${cliBatchOut}`);
     }
     deps.log(`wrote ${artifact.stations.length} station(s) to ${out} (batch ${batchId}, chain ${chainId}/${networkId})`);
-    for (const s of artifact.stations) {
+    if (chainId !== '111') for (const s of artifact.stations) {
       const age = s.evidence.last_observation_age_minutes;
       const seen = s.evidence.source === 'confirmed'
         ? 'reporting confirmed by the caller'

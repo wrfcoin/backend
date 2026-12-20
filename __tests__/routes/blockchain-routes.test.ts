@@ -505,6 +505,61 @@ describe('blockchain-routes', () => {
       delete process.env.WRFCOIN_READER_TOKEN;
     });
 
+    it.each([undefined, 12, 'aa'.repeat(32)])('refuses an upstream id mismatch %s',async tx_id=>{
+      routeCore4({tx_id, status:'included', block_height:70, tx_type:'Transfer',window_limited:true});
+      const res=mockRes();
+      await handler()(mockReq({hash:HASH}),res);
+      expect(res.statusCode).toBe(502);
+      expect(res.body).not.toHaveProperty('data');
+    });
+
+    describe('block evidence',()=>{
+      const genesis='ab'.repeat(31)+'12';
+      const ev={tx_id:lower,chain_id:'111',network_id:'mainnet',height:70,hash:'bc'.repeat(32),
+        state_root:'ee'.repeat(32),genesis_hash:genesis,tip:99,raw_bft:70,
+        timestamp:'2026-11-08T10:00:00+00:00'};
+      const settings=['WRFCOIN_CHAIN_ID','WRFCOIN_NETWORK_ID','WRFCOIN_GENESIS_HASH'];
+      const was=new Map<string,string|undefined>();
+      beforeEach(()=>{
+        for(const name of settings) was.set(name,process.env[name]);
+        Object.assign(process.env,{WRFCOIN_CHAIN_ID:'111',WRFCOIN_NETWORK_ID:'mainnet',WRFCOIN_GENESIS_HASH:genesis});
+      });
+      afterEach(()=>{
+        for(const [name,value] of was) if(value===undefined)delete process.env[name];else process.env[name]=value;
+      });
+      async function lookup(change:Record<string,unknown>,over:Record<string,unknown>={}){
+        routeCore4({tx_id:lower,status:'included',block_height:70,tx_type:'Transfer',window_limited:true,
+          block_evidence:{...ev,sender:'omit',...change},...over});
+        const res=mockRes();
+        await handler()(mockReq({hash:HASH}),res);
+        return res;
+      }
+      it.each([0,69,70,80])('preserves raw coverage at %i regardless of the tip',async raw=>{
+        const res=await lookup({raw_bft:raw});
+        expect(res.statusCode).toBe(200);
+        expect(res.body.data).toEqual({hash:'0x'+lower,status:'included',blockHeight:70,
+          txType:'Transfer',timestamp:'2026-11-08T10:00:00.000Z',windowLimited:true,
+          evidence:{chainId:'111',networkId:'mainnet',genesisHash:genesis,blockHash:ev.hash,stateRoot:ev.state_root,
+            rawBftHeight:raw,tipHeight:99,blockHeight:70,txId:'0x'+lower}});
+        expect(mockFetchCore4Json).toHaveBeenCalledTimes(1);
+      });
+      it.each([{tx_id:'a1'.repeat(32)},{height:71},{hash:'0'.repeat(64)}, {state_root:''},
+         {chain_id:111}, {network_id:'testnet'}, {genesis_hash:'ba'.repeat(32)}, {raw_bft:-1},
+         {raw_bft:100},{raw_bft:2.5},{raw_bft:'70'},{tip:69},{timestamp:'unknown'}])(
+        'refuses inconsistent block evidence %j',async change=>{
+          const res=await lookup(change);
+          expect(res.statusCode).toBe(502);
+          expect(res.body).not.toHaveProperty('data');
+        });
+      it('refuses failed or missing native evidence',async()=>{
+        for(const change of [{ok:false},{success:false},{block_evidence:null},{window_limited:false}]){
+          expect((await lookup({},change)).statusCode).toBe(502);
+        }
+        delete process.env.WRFCOIN_GENESIS_HASH;
+        expect((await lookup({})).statusCode).toBe(502);
+      });
+    });
+
     it('rejects a malformed hash without calling core4', async () => {
       const res = mockRes();
       await handler()(mockReq({ hash: 'zz' }), res);
@@ -539,19 +594,19 @@ describe('blockchain-routes', () => {
     });
 
     it('still answers when the header read fails', async () => {
-      routeCore4({ status: 'included', block_height: 7, tx_type: 'Transfer' });
+      routeCore4({ tx_id:lower, window_limited:true, status: 'included', block_height: 7, tx_type: 'Transfer' });
       const res = mockRes();
       await handler()(mockReq({ hash: HASH }), res);
       expect(res.body.data).toMatchObject({ status: 'included', blockHeight: 7, timestamp: null });
     });
 
     it('answers pending and unknown without a height or header read', async () => {
-      routeCore4({ status: 'pending', tx_type: 'Transfer' });
+      routeCore4({ tx_id:lower, window_limited:true, status: 'pending', tx_type: 'Transfer' });
       const pending = mockRes();
       await handler()(mockReq({ hash: HASH }), pending);
       expect(pending.body.data).toMatchObject({ status: 'pending', blockHeight: null, txType: 'Transfer' });
 
-      routeCore4({ status: 'unknown' });
+      routeCore4({ tx_id:lower, window_limited:true, status: 'unknown' });
       const unknown = mockRes();
       await handler()(mockReq({ hash: HASH }), unknown);
       expect(unknown.body.data).toMatchObject({ status: 'unknown', blockHeight: null, txType: null });
@@ -559,7 +614,7 @@ describe('blockchain-routes', () => {
     });
 
     it('drops an unexpected status or a type that is not a bare enum name', async () => {
-      routeCore4({ status: 'weird', block_height: 1, tx_type: 'Transfer { to: 0x1 }' });
+      routeCore4({ tx_id:lower, window_limited:true, status: 'weird', block_height: 1, tx_type: 'Transfer { to: 0x1 }' });
       const res = mockRes();
       await handler()(mockReq({ hash: HASH }), res);
       expect(res.body.data).toMatchObject({ status: 'unknown', blockHeight: null, txType: null });
@@ -567,7 +622,7 @@ describe('blockchain-routes', () => {
 
     it('uses the server Reader token, never the caller Authorization', async () => {
       process.env.WRFCOIN_READER_TOKEN = 'reader-test-token'; // pragma: allowlist secret
-      routeCore4({ status: 'unknown' });
+      routeCore4({ tx_id:lower, window_limited:true, status: 'unknown' });
       const res = mockRes();
       await handler()(mockReq({ hash: HASH }, {}, {}, { authorization: 'Bearer caller' }), res);
       expect(mockFetchCore4Json).toHaveBeenCalledWith(`/transactions/${lower}/status`, {

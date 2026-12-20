@@ -64,6 +64,8 @@
 import { linkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import postgres from 'postgres';
+import { fetchCore4Json } from '../shared/core4-route-client.js';
+import { core4ReaderHeaders } from '../server/utils/core4-reader-credential.js';
 import { resolveWebsiteStationChain } from '../server/services/website-station-chain-registration.js';
 import {
   ambientProviderChecker,
@@ -118,6 +120,10 @@ async function main(): Promise<number> {
     return await runWebsiteExportCli(process.argv.slice(2), {
       pool,
       chain,
+      mainnetPreflight: {
+        genesis: process.env.WRFCOIN_GENESIS_HASH ?? '',
+        nodeRead: (path) => fetchCore4Json(path, { headers: core4ReaderHeaders(), timeoutMs: 5000 }),
+      },
       providerCheck,
       ecowittEnabled,
       // Whole file or no file, and never over an existing one: write a private temporary name

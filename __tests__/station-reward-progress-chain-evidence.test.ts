@@ -11,7 +11,18 @@ import { createChainTailReader } from '../server/services/chain-station-tail.js'
 import { fakeCore4Chain } from './fixtures/fake-core4-chain.js';
 
 const NOW = new Date('2026-09-30T12:00:00.000Z');
-const OWNER = '0xowner';
+const OWNER = '0x' + '11'.repeat(20);
+const chain = { chain_id: '111', network_id: 'mainnet', genesis_hash: '0x' + 'cd'.repeat(32), height: 1050, finalized_height: 1030 };
+const pins = ['WRFCOIN_CHAIN_ID','WRFCOIN_NETWORK_ID','WRFCOIN_GENESIS_HASH'];
+const saved = pins.map(k => process.env[k]);
+beforeEach(() => {
+  Object.assign(process.env,{ WRFCOIN_CHAIN_ID:'111', WRFCOIN_NETWORK_ID:'mainnet',
+    WRFCOIN_GENESIS_HASH: chain.genesis_hash });
+});
+afterEach(() => pins.forEach((key,i) => {
+  if (saved[i] === undefined) delete process.env[key];
+  else process.env[key] = saved[i];
+}));
 const STATION = { station_id: 'mob-abc', owner_address: OWNER, created_at: '2026-09-30T10:00:00.000Z' };
 const H = (n: number) => n.toString(16).padStart(64, '0');
 
@@ -19,12 +30,16 @@ function pool(cycle: Record<string, unknown> | null) {
   return { query: jest.fn(async (sql: string) => ({ rows: /station_reward_cycles/.test(sql) ? (cycle ? [cycle] : []) : [STATION] })) };
 }
 const rewardedBody = (n: number, amount = '150000000') => ({
-  commit_id: H(n),
-  reward: { address: OWNER, amount, reason: 'contribution', station_id: 'mob-abc', reward_eligible: true, finalized: true },
+  commit_id: H(n), chain,
+  contribution: {commit_id:H(n),station_id:STATION.station_id,contribution_type:'contribution',
+    reward_status:'paid',reward_finalized:true,reward_amount:amount,provenance_class:'real'},
+  account:{address:OWNER,earned_balance_total:amount,credit_covers_reward:true},
+  reward: { address: OWNER, amount, reason: 'contribution:'+H(n), station_id: 'mob-abc',
+    provenance_class:'real', reward_eligible: true, finalized: true },
   block: { height: 900 + n, hash: 'cd'.repeat(32), timestamp: 1_790_000_000, finalized: true },
   rewarded: true, rewarded_blocker: null,
 });
-const pendingBody = (n: number, blocker = 'no_reward_record') => ({ commit_id: H(n), reward: null, block: null, account: null, rewarded: false, rewarded_blocker: blocker });
+const pendingBody = (n: number, blocker = 'no_reward_record') => ({ chain, commit_id: H(n), contribution:{commit_id:H(n),station_id:STATION.station_id,contribution_type:'contribution'}, reward: null, block: null, account: null, rewarded: false, rewarded_blocker: blocker });
 
 function reader(opts: { commits: number[]; evidence: Record<string, any>; token?: string | null; tail?: 'ok' | 'unavailable'; window?: { complete: boolean; fromHeight: number | null } }) {
   const fetchCore4Json = jest.fn(async (path: string) => {
@@ -79,7 +94,7 @@ describe('reward-progress from chain evidence when no cycle row exists', () => {
       // The fixture's commit ids are short; give them 64-hex ids and answer reward evidence.
       const core4 = jest.fn(async (path: string, options?: any) => {
         const ev = /\/contributions\/([0-9a-f]{64})\/reward-evidence$/.exec(path);
-        if (ev) return { ok: true, status: 200, payload: { ok: true, data: pendingBody(0, 'no_reward_record') } };
+        if (ev) return { ok: true, status: 200, payload: { ok: true, data: pendingBody(parseInt(ev[1],16), 'no_reward_record') } };
         const r: any = await (base as any)(path, options);
         for (const it of r.payload?.data?.items ?? []) it.commit_id = H(it.height);
         return r;
@@ -108,8 +123,10 @@ describe('reward-progress from chain evidence when no cycle row exists', () => {
     const p: any = await progress(reader({ commits: [3], evidence: { [H(3)]: rewardedBody(3) } }));
     expect(p.state).toBe('REWARDED');
     expect(p.source).toBe('chain-evidence');
-    expect(p.reward).toMatchObject({ amountBaseUnits: '150000000', reason: 'contribution', blockHeight: 903, blockHash: 'cd'.repeat(32) });
+    expect(p.reward).toMatchObject({ amountBaseUnits: '150000000', reason: 'contribution:'+H(3), blockHeight: 903, blockHash: 'cd'.repeat(32) });
     expect(p.contribution.commitId).toBe(H(3));
+    expect(p.chain).toMatchObject({chainId:'111',networkId:'mainnet',genesisHash:chain.genesis_hash});
+    expect(p.reward).toMatchObject({finalityPolicy:'BFT',authoritativeFinalizedHeight:1030});
   });
 
   it('the newest commit unpaid but an older one paid -> REWARDED (rewards lag), using the paid commit', async () => {
@@ -177,5 +194,58 @@ describe('reward-progress from chain evidence when no cycle row exists', () => {
       chainTail: { latest: async () => { throw new Error('boom'); }, lastSeenMs: async () => null } as any,
     });
     await expect(read('s')).resolves.toEqual({ kind: 'unavailable' });
+  });
+});
+
+
+describe('wallet and network binding of an earned observation', () => {
+  const paid=rewardedBody(3);
+  it.each([
+    {chain: {...chain, chain_id:'888',network_id:'testnet'}},
+    {chain: {...chain, chain_id:111}},
+    {chain: {...chain, genesis_hash:'aa'.repeat(32)}},
+    {chain: {...chain, finalized_height:902}},
+    {chain: {...chain, height:1029}},
+    {commit_id: H(5)},
+    {reward: {...paid.reward, reason:'forecast:'+H(3)}},
+    {reward: {...paid.reward, reason:'contribution:'+H(4)}},
+    {reward: {...paid.reward, station_id:'other'}},
+    {reward: {...paid.reward, provenance_class:'synthetic'}},
+    {reward: {...paid.reward, finalized:false}},
+    {reward: {...paid.reward, address:'0x'+'22'.repeat(20)}, account: {...paid.account,address:'0x'+'22'.repeat(20)}},
+    {block: {...paid.block, hash:'0'.repeat(64)}},
+    {block: {...paid.block, finalized:false}},
+    {account: {...paid.account, earned_balance_total:'0'}},
+    {account: {...paid.account, address:'0x'+'22'.repeat(20)}},
+    {contribution: {...paid.contribution, reward_amount:'1'}},
+    {contribution: {...paid.contribution, commit_id:H(5)}},
+    {rewarded_blocker:'block_not_finalized'},
+  ])('never attributes conflicting chain evidence to the owner', async change => {
+    const r=reader({commits:[3],evidence:{[H(3)]:{...paid,...change}}});
+    const result=await progress(r);
+    expect(result.state).not.toBe('REWARDED');
+    expect(result.reward).toBeNull();
+  });
+  it('reports only the observed commitment actually verified, even when the newest read fails', async () => {
+    const r=reader({commits:[3,2],evidence:{[H(3)]:'down',[H(2)]:pendingBody(2)}});
+    const result=await progress(r);
+    expect(result.state).toBe('OBSERVATION_RECEIVED');
+    expect(result.observation?.id).toBe(H(2));
+    expect(result).toMatchObject({nodeEvidenceVersion:1,chain:{chainId:'111'}});
+  });
+  it('keeps reward evidence scoped to the recorded block-one hash on a database cycle', async () => {
+    const r=reader({commits:[3],evidence:{[H(3)]:paid}});
+    const result=await progress(r,{station_id:STATION.station_id, owner_address:OWNER,
+      lifecycle_state:'REWARDED', network_id:'testnet', chain_id:'888', genesis_hash:chain.genesis_hash});
+    expect(result.state).toBe('UNKNOWN');
+    expect(result.reward).toBeNull();
+  });
+  it('never reuses paid evidence across network changes or a missing pin', async () => {
+    const r=reader({commits:[3],evidence:{[H(3)]:paid}});
+    expect((await progress(r)).state).toBe('REWARDED');
+    process.env.WRFCOIN_GENESIS_HASH='ab'.repeat(32);
+    expect((await progress(r)).state).toBe('UNKNOWN');
+    delete process.env.WRFCOIN_GENESIS_HASH;
+    expect((await progress(r)).state).toBe('UNKNOWN');
   });
 });

@@ -20,7 +20,7 @@ const UNVERIFIED = { status: 'unverified', chainId: null, networkId: null, syncS
 const WITHHELD = Object.fromEntries(['blocks', 'producers', 'nodePay', 'upgrades'].map((k) => [k, { status: 'unavailable' }]));
 
 describe('GET /api/public/network-status', () => {
-  const envKeys = ['WRFCOIN_CHAIN_ID', 'WRFCOIN_NETWORK_ID', 'CORE4_API_URL', 'WRFCOIN_READER_TOKEN', 'NETWORK_STATUS_READ_ENABLED', 'NETWORK_STATUS_TARGET_BLOCK_SECONDS', 'DISABLE_FILE_LOG_TRANSPORTS'];
+  const envKeys = ['WRFCOIN_GENESIS_HASH', 'WRFCOIN_CHAIN_ID', 'WRFCOIN_NETWORK_ID', 'CORE4_API_URL', 'WRFCOIN_READER_TOKEN', 'NETWORK_STATUS_READ_ENABLED', 'NETWORK_STATUS_TARGET_BLOCK_SECONDS', 'DISABLE_FILE_LOG_TRANSPORTS'];
   const saved = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
   let seen: Array<{ path: string; query: string; auth: string | undefined }> = [];
   let tip = 25_000;
@@ -113,6 +113,7 @@ describe('GET /api/public/network-status', () => {
       DISABLE_FILE_LOG_TRANSPORTS: 'true',
     });
     delete process.env.WRFCOIN_CHAIN_ID;
+    delete process.env.WRFCOIN_GENESIS_HASH;
     delete process.env.WRFCOIN_NETWORK_ID;
     delete process.env.NETWORK_STATUS_TARGET_BLOCK_SECONDS;
     seen = [];
@@ -209,8 +210,32 @@ describe('GET /api/public/network-status', () => {
     }
   });
 
+  it('keeps public Testnet status available with the Compose empty pin default',async()=>{
+    process.env.WRFCOIN_GENESIS_HASH = '';
+    process.env.WRFCOIN_CHAIN_ID='888';
+    process.env.WRFCOIN_NETWORK_ID='testnet';
+    const response = await request(makeApp()).get('/api/public/network-status');
+    expect(response.body.network).toMatchObject({status:'ok',chainId:'888'});
+  });
+
+  it('requires the pinned first block and drops a cached status across a pin change', async () => {
+    process.env.WRFCOIN_CHAIN_ID = '111';
+    process.env.WRFCOIN_NETWORK_ID = 'mainnet';
+    infoIds = { chain_id: '111', network_id: 'mainnet' };
+    const app = makeApp();
+    const read = async () => (await request(app).get('/api/public/network-status')).body.network;
+    expect(await read()).toEqual(UNVERIFIED);
+    process.env.WRFCOIN_GENESIS_HASH = GENESIS;
+    expect(await read()).toMatchObject({status:'ok',chainId:'111'});
+    process.env.WRFCOIN_GENESIS_HASH = 'cc'.repeat(32);
+    expect(await read()).toEqual(UNVERIFIED);
+    process.env.WRFCOIN_GENESIS_HASH = '0'.repeat(64);
+    expect(await read()).toEqual(UNVERIFIED);
+  });
+
   it('publishes mainnet only when the configured pair matches the node', async () => {
     process.env.WRFCOIN_CHAIN_ID = '111';
+    process.env.WRFCOIN_GENESIS_HASH = GENESIS;
     process.env.WRFCOIN_NETWORK_ID = 'mainnet';
     infoIds = { chain_id: '111', network_id: 'mainnet' };
     const r = await request(makeApp()).get('/api/public/network-status');
@@ -223,6 +248,7 @@ describe('GET /api/public/network-status', () => {
 
   it('on mainnet, does not keep an earlier healthy identity once the node disagrees or stops answering', async () => {
     process.env.WRFCOIN_CHAIN_ID = '111';
+    process.env.WRFCOIN_GENESIS_HASH = GENESIS;
     process.env.WRFCOIN_NETWORK_ID = 'mainnet';
     const app = makeApp(); // One router throughout: it holds a snapshot between requests.
     const read = () => request(app).get('/api/public/network-status');
@@ -290,6 +316,7 @@ describe('GET /api/public/network-status', () => {
     ['no identity', { chain_id: null, network_id: null }],
   ])('publishes none of the numbers of a node that reports %s', async (_what, ids) => {
     process.env.WRFCOIN_CHAIN_ID = '111';
+    process.env.WRFCOIN_GENESIS_HASH = GENESIS;
     process.env.WRFCOIN_NETWORK_ID = 'mainnet';
     infoIds = ids;
     const r = await request(makeApp()).get('/api/public/network-status');
