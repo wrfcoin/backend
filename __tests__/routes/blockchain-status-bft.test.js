@@ -119,6 +119,17 @@ describe('GET /api/blockchain/status bftFinalizedHeight', () => {
     }
   });
 
+  test('returns null when bftFinalizedHeight exceeds blockHeight', async () => {
+    metricsHandler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('wrfcoin_chain_bft_finalized_height 65058\n');
+    };
+    const { status, body } = await getStatus(blockchainRoutes);
+    expect(status).toBe(200);
+    expect(body.blockHeight).toBe(65057);
+    expect(body.bftFinalizedHeight).toBeNull();
+  });
+
   test('returns null and still 200 when /metrics returns 401 or closes connection', async () => {
     metricsHandler = (_req, res) => {
       res.writeHead(401, { 'content-type': 'text/plain' });
