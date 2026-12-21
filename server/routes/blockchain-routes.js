@@ -86,6 +86,27 @@ function summarizeUpgrade(upgrade) {
   };
 }
 
+// Parse the Prometheus gauge `wrfcoin_chain_bft_finalized_height` from core4 /metrics.
+// Only a positive finite safe integer is accepted; 0, missing, malformed or
+// non-numeric values return null (never fall back to blockHeight).
+function parseBftFinalizedHeight(payload) {
+  if (typeof payload !== 'string' || !payload) {
+    return null;
+  }
+  for (const rawLine of payload.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const match = /^wrfcoin_chain_bft_finalized_height\s+(\S+)$/.exec(line);
+    if (!match) continue;
+    const value = Number(match[1]);
+    if (!Number.isSafeInteger(value) || value <= 0) {
+      return null;
+    }
+    return value;
+  }
+  return null;
+}
+
 router.get('/status', async (req, res) => {
   try {
     const {
@@ -96,7 +117,7 @@ router.get('/status', async (req, res) => {
       toNullable,
     } = await getCore4Client();
     const headers = readerAuthHeaders(req.headers);
-    const [blockchainResponse, networkResponse, miningResponse, stakeResponse, upgradeResponse] =
+    const [blockchainResponse, networkResponse, miningResponse, stakeResponse, upgradeResponse, metricsResponse] =
       await Promise.all([
         fetchCore4Json('/blockchain', { headers }),
         fetchCore4Json('/network/info', { headers }),
@@ -104,6 +125,8 @@ router.get('/status', async (req, res) => {
         fetchCore4Json('/transactions/stake/metrics', { headers }),
         // Optional: a failure here must not fail the status read.
         fetchCore4Json('/network/upgrade', { headers }).catch(() => null),
+        // Optional: Reader-gated /metrics exposes raw BFT finality.
+        fetchCore4Json('/metrics', { headers }).catch(() => null),
       ]);
 
     for (const [response, message] of [
@@ -125,10 +148,14 @@ router.get('/status', async (req, res) => {
     const upgrade = summarizeUpgrade(
       upgradeResponse?.ok ? extractCore4Data(upgradeResponse.payload) : null,
     );
+    const bftFinalizedHeight = metricsResponse?.ok
+      ? parseBftFinalizedHeight(metricsResponse.payload)
+      : null;
 
     res.json({
       network: process.env.NETWORK_MODE || 'testnet',
       blockHeight: toNullable(blockchain.height ?? mining.chain_height),
+      bftFinalizedHeight,
       blockTime: toNullable(mining.avg_block_time_secs),
       difficulty: toNullable(mining.difficulty),
       hashrate: null,
