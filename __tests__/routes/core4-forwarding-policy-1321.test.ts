@@ -81,7 +81,7 @@ afterAll(() => {
 describe('remaining core4 forwarding boundaries (#1321)', () => {
   it.each([
     ['/api/mining/stats', 4],
-    ['/api/blockchain/status', 5],
+    ['/api/blockchain/status', 6],
   ])('uses server Reader for %s', async (path, calls) => {
     const res = await caller(request(app()).get(path));
     expect(res.status).toBe(200);

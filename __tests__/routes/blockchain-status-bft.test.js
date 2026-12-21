@@ -67,7 +67,7 @@ describe('GET /api/blockchain/status bftFinalizedHeight', () => {
     stub = await startStub();
     process.env.CORE4_API_URL = `http://127.0.0.1:${stub.address().port}`;
     process.env.WRFCOIN_READER_TOKEN = 'test-reader-token';
-    blockchainRoutes = require('../../routes/blockchain-routes');
+    blockchainRoutes = require('../../server/routes/blockchain-routes');
   });
 
   afterAll(async () => {
