@@ -148,13 +148,23 @@ router.get('/status', async (req, res) => {
     const upgrade = summarizeUpgrade(
       upgradeResponse?.ok ? extractCore4Data(upgradeResponse.payload) : null,
     );
-    const bftFinalizedHeight = metricsResponse?.ok
+    const blockHeight = toNullable(blockchain.height ?? mining.chain_height);
+    const rawBftFinalized = metricsResponse?.ok
       ? parseBftFinalizedHeight(metricsResponse.payload)
       : null;
+    // Reject inconsistent/stale metrics snapshot if finalized height exceeds reported tip
+    // or if tip height is unavailable.
+    const bftFinalizedHeight =
+      rawBftFinalized !== null &&
+      blockHeight !== null &&
+      Number.isFinite(Number(blockHeight)) &&
+      rawBftFinalized <= Number(blockHeight)
+        ? rawBftFinalized
+        : null;
 
     res.json({
       network: process.env.NETWORK_MODE || 'testnet',
-      blockHeight: toNullable(blockchain.height ?? mining.chain_height),
+      blockHeight,
       bftFinalizedHeight,
       blockTime: toNullable(mining.avg_block_time_secs),
       difficulty: toNullable(mining.difficulty),
