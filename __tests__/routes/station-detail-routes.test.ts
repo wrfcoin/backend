@@ -59,6 +59,7 @@ describe('station detail reads', () => {
       timestamp: '2023-11-14T22:13:20.000Z', observedAt: 1700000000, height: 1, commitId: 'c0ffee01',
       temperatureC: 20.5, humidityPct: 45, pressureHpa: null, windSpeedMs: null,
       windDirectionDeg: null, rainRateMmHr: null, precipitationMm: null, dewpointC: null,
+      displayHumidityPct: 45, displayDewpointC: null,
       uvIndex: null, pm25UgM3: null, provenanceClass: null, attestation: null,
     }]);
     // backend#1280: an uncursored read is a tail read, newest first.

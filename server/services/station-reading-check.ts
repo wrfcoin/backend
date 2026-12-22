@@ -22,8 +22,8 @@
  * A plain difference from the NWS station is never flagged: hills, coast and valleys cause it.
  * Pressure is never judged by its size, because it may be station or sea-level pressure.
  *
- * Collector stations currently reach this code with humidity and dew point null, and with rain 0
- * when there is no rain gauge. A check without its data is listed in `notChecked`, never passed
+ * Collector stations reach this code with humidity and dew point null until the node returns
+ * `display_values` (utils/display-values.ts), and with rain 0 when there is no rain gauge. A check without its data is listed in `notChecked`, never passed
  * over in silence, and rain is not checked at all.
  *
  * Advice only. It goes to the owner only (station-owner-insights-routes.ts), is not stored, and
@@ -32,6 +32,7 @@
  * OFF unless STATION_READING_CHECK_ENABLED=true. The stuck and silent checks also need the
  * compare-history sampler (STATION_COMPARE_HISTORY_ENABLED=true, migration 0046).
  */
+import { displayHumidityAndDewpoint } from '../utils/display-values.js';
 import { dominantReference, type CompareSample } from './station-compare-history.js';
 
 export const stationReadingCheckEnabled = () => process.env.STATION_READING_CHECK_ENABLED === 'true';
@@ -110,7 +111,7 @@ export function readingsFromItems(items: Array<Record<string, unknown>>, nowS: n
     const at = num(item.observed_at);
     if (at === null || at > nowS + FUTURE_SKEW_S || byTime.has(at)) continue;
     const v = item.values && typeof item.values === 'object' ? item.values as Record<string, unknown> : {};
-    byTime.set(at, { at, temperatureC: num(v.temperature_c), humidityPct: num(v.humidity_percent), dewpointC: num(v.dewpoint_c), pressureHpa: num(v.pressure_hpa) });
+    byTime.set(at, { at, temperatureC: num(v.temperature_c), ...displayHumidityAndDewpoint(item), pressureHpa: num(v.pressure_hpa) });
   }
   return [...byTime.values()].sort((a, b) => a.at - b.at);
 }

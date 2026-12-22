@@ -30,6 +30,7 @@
  * shared ChainTailReader, which has its own cache and per-read call cap.
  */
 import type { ChainTailReader } from './chain-station-tail.js';
+import { displayHumidityAndDewpoint, plausibleDewpoint } from '../utils/display-values.js';
 
 export const NEARBY_RADIUS_KM = 100;
 export const MAX_NEARBY_STATIONS = 10;
@@ -145,8 +146,9 @@ export function readingFromItem(item: Record<string, unknown> | undefined): { ob
   const v = item.values && typeof item.values === 'object' ? item.values as Record<string, unknown> : {};
   const values: Partial<Record<CompareVariable, number>> = {};
   const t = finite(v.temperature_c);
-  const h = finite(v.humidity_percent);
-  const d = finite(v.dewpoint_c);
+  const display = displayHumidityAndDewpoint(item);
+  const h = display.humidityPct;
+  const d = plausibleDewpoint(display.dewpointC, t);
   if (t !== null && t > -90 && t < 65) values.temperature_c = t;
   if (h !== null && h >= 0 && h <= 100) values.humidity_pct = h;
   if (d !== null && d > -90 && d < 40) values.dewpoint_c = d;

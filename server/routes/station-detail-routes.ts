@@ -9,6 +9,7 @@ import {
   type AddressEarnedReader,
 } from '../services/address-lifetime-earned.js';
 import { peekWalletSubject } from '../middleware/authMiddleware.js';
+import { displayHumidityAndDewpoint, plausibleDewpoint } from '../utils/display-values.js';
 import { readUptime, stationUptimeEnabled } from '../services/station-uptime.js';
 import { hasOperatorOrReaderToken } from '../middleware/operator-token-auth.js';
 import { isStationAlias, resolveStationAlias, scrubRawId as scrubRawIdImpl } from '../utils/station-alias.js';
@@ -116,6 +117,7 @@ function core4Window(payload: any) {
 function core4Observation(item: Row) {
   const values = item.values && typeof item.values === 'object' ? item.values as Row : {};
   const observedAt = nullableNumber(item.observed_at);
+  const display = displayHumidityAndDewpoint(item);
   return {
     timestamp: observedAt === null ? null : new Date(observedAt * 1000).toISOString(),
     observedAt,
@@ -129,6 +131,9 @@ function core4Observation(item: Row) {
     rainRateMmHr: null,
     precipitationMm: nullableNumber(values.precipitation_mm),
     dewpointC: nullableNumber(values.dewpoint_c),
+    // For showing only. humidityPct above is what the forecast kit scores against and stays as the node has it.
+    displayHumidityPct: display.humidityPct,
+    displayDewpointC: plausibleDewpoint(display.dewpointC, nullableNumber(values.temperature_c)),
     uvIndex: null,
     pm25UgM3: null,
     provenanceClass: item.provenance_class ?? null,
@@ -208,6 +213,8 @@ function anonymousCore4Observation(item: Row) {
     rainRateMmHr: null,
     precipitationMm: o.precipitationMm,
     dewpointC: o.dewpointC,
+    displayHumidityPct: o.displayHumidityPct,
+    displayDewpointC: o.displayDewpointC,
     uvIndex: null,
     pm25UgM3: null,
     provenanceClass: enumOrNull(item.provenance_class, PROVENANCE_CLASSES),

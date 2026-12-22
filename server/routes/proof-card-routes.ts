@@ -43,6 +43,7 @@
  */
 import express, { type Request, type RequestHandler, type Response } from 'express';
 import { stationAlias, scrubRawId as scrubRawIdImpl } from '../utils/station-alias.js';
+import { displayHumidityAndDewpoint, plausibleDewpoint } from '../utils/display-values.js';
 
 const scrubRawId = scrubRawIdImpl as <T>(value: T, rawId: string) => T;
 
@@ -358,14 +359,15 @@ export function createProofCardRouter(deps: ProofCardDeps = {}): express.Router 
           block: { height, hash, timestamp, producerPubkey, finalized: finalizedHeight === null ? null : height <= finalizedHeight },
         };
         const values: Row = hit.values && typeof hit.values === 'object' ? hit.values : {};
+        const display = displayHumidityAndDewpoint(hit);
         reading = {
           observedAt: isoFromSeconds(hit.observed_at),
           temperatureC: finiteOrNull(values.temperature_c),
-          humidityPct: finiteOrNull(values.humidity_percent),
+          humidityPct: display.humidityPct,
           pressureHpa: finiteOrNull(values.pressure_hpa),
           windSpeedMs: finiteOrNull(values.wind_speed_ms),
           precipitationMm: finiteOrNull(values.precipitation_mm),
-          dewpointC: finiteOrNull(values.dewpoint_c),
+          dewpointC: plausibleDewpoint(display.dewpointC, finiteOrNull(values.temperature_c)),
           provenanceClass: enumOrNull(hit.provenance_class, PROVENANCE),
         };
         const a: Row | null = hit.attestation && typeof hit.attestation === 'object' ? hit.attestation : null;
