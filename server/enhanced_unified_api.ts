@@ -2120,61 +2120,7 @@ function handleRequest(
       },
     ]);
   } else if (path === '/api/developer/sdk-info' && req.method === 'GET') {
-    success([
-      {
-        name: 'JavaScript/TypeScript',
-        status: 'available',
-        version: '1.2.3',
-        description: 'Complete SDK with TypeScript support',
-        installCommand: 'npm install @wrfcoin/sdk',
-      },
-      {
-        name: 'React Components',
-        status: 'available',
-        version: '1.1.0',
-        description: 'Pre-built React components for rapid development',
-        installCommand: 'npm install @wrfcoin/react-components',
-      },
-      {
-        name: 'Python',
-        status: 'available',
-        version: '1.0.5',
-        description: 'Comprehensive Python SDK with async support',
-        installCommand: 'pip install wrfcoin-sdk',
-      },
-      {
-        name: 'Rust',
-        status: 'available',
-        version: '0.3.0',
-        description: 'High-performance Rust SDK for system integration',
-        installCommand: 'cargo add wrfcoin-sdk',
-      },
-      {
-        name: 'Go',
-        status: 'available',
-        version: '1.0.2',
-        description: 'Idiomatic Go SDK for microservices',
-        installCommand: 'go get github.com/wrfcoin/sdk-go',
-      },
-      {
-        name: 'Java',
-        status: 'coming_soon',
-        description: 'Enterprise Java SDK (Coming Soon)',
-        eta: 'Q4 2024',
-      },
-      {
-        name: 'C#',
-        status: 'coming_soon',
-        description: '.NET SDK for Windows applications',
-        eta: 'Q1 2025',
-      },
-      {
-        name: 'Swift',
-        status: 'coming_soon',
-        description: 'iOS SDK for mobile applications',
-        eta: 'Q2 2025',
-      },
-    ]);
+    success([], 'Developer kits are not published yet.');
   } else {
     error(404, `Endpoint ${path} not found`);
   }

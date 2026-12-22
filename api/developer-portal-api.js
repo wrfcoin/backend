@@ -14,6 +14,9 @@ const { appLogger } = require('../server/utils/logger');
 
 const router = express.Router();
 
+// What this API says in place of install steps until a kit is published.
+const DEVELOPER_KIT_STATUS = 'Developer kits are not published yet.';
+
 // Rate limiting for API key operations
 const apiKeyLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
@@ -540,15 +543,10 @@ router.get('/endpoints', (req, res) => {
  *         required: true
  *         description: Programming language (javascript, python, rust, go, react)
  *     responses:
- *       200:
- *         description: SDK package download
- *         content:
- *           application/zip:
- *             schema:
- *               type: string
- *               format: binary
+ *       404:
+ *         description: No SDK package is published yet
  */
-router.get('/sdk/download/:language', async (req, res) => {
+router.get('/sdk/download/:language', (req, res) => {
   const { language } = req.params;
 
   // Input validation
@@ -560,109 +558,7 @@ router.get('/sdk/download/:language', async (req, res) => {
     });
   }
 
-  // Map of available SDKs with their file paths
-  const sdkPackages = {
-    javascript: {
-      path: path.join(__dirname, '../../sdks/generated/typescript'),
-      filename: 'wrfcoin-sdk-javascript-v1.2.3.zip',
-      version: '1.2.3',
-    },
-    typescript: {
-      path: path.join(__dirname, '../../sdks/generated/typescript'),
-      filename: 'wrfcoin-sdk-typescript-v1.2.3.zip',
-      version: '1.2.3',
-    },
-    python: {
-      path: path.join(__dirname, '../../sdks/generated/python'),
-      filename: 'wrfcoin-sdk-python-v1.0.5.zip',
-      version: '1.0.5',
-    },
-    rust: {
-      path: path.join(__dirname, '../../sdks/generated/rust'),
-      filename: 'wrfcoin-sdk-rust-v0.3.0.zip',
-      version: '0.3.0',
-    },
-    go: {
-      path: path.join(__dirname, '../../sdks/generated/go'),
-      filename: 'wrfcoin-sdk-go-v1.0.2.zip',
-      version: '1.0.2',
-    },
-    react: {
-      path: path.join(__dirname, '../../sdks/extensions/components/react'),
-      filename: 'wrfcoin-react-components-v1.1.0.zip',
-      version: '1.1.0',
-    },
-  };
-
-  const sdkInfo = sdkPackages[language.toLowerCase()];
-
-  if (!sdkInfo) {
-    return res.status(404).json({
-      success: false,
-      error: 'SDK not found for the specified language',
-      availableLanguages: Object.keys(sdkPackages),
-    });
-  }
-
-  try {
-    // Check if SDK directory exists
-    if (!fs.existsSync(sdkInfo.path)) {
-      return res.status(404).json({
-        success: false,
-        error: 'SDK package not found on server',
-      });
-    }
-
-    // For demo purposes, create a simple zip response
-    // In production, you would create an actual zip file
-    const archiver = require('archiver');
-    const archive = archiver('zip', { zlib: { level: 9 } });
-
-    res.setHeader('Content-Type', 'application/zip');
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="${sdkInfo.filename}"`
-    );
-
-    archive.pipe(res);
-
-    // Add SDK files to the archive
-    archive.directory(sdkInfo.path, false);
-
-    // Add README with installation instructions
-    const readmeContent = `# WRFCoin ${language.toUpperCase()} SDK v${sdkInfo.version}
-
-## Installation
-
-${getInstallationInstructions(language)}
-
-## Quick Start
-
-${getQuickStartGuide(language)}
-
-## Documentation
-
-For complete documentation, visit: https://docs.wrfcoin.org/sdk/${language}
-
-## Support
-
-- GitHub: https://github.com/wrfcoin/sdk-${language}
-- Discord: https://discord.gg/wrfcoin
-- Email: developers@wrfcoin.org
-`;
-
-    archive.append(readmeContent, { name: 'README.md' });
-
-    // Finalize the archive
-    archive.finalize();
-  } catch (error) {
-    appLogger.error('SDK download error', { api: 'developer-portal', error: error.message });
-    res.status(500).json({
-      success: false,
-      error: 'Failed to create SDK package',
-      details: error.message,
-    });
-  }
+  return res.status(404).json({ success: false, error: DEVELOPER_KIT_STATUS });
 });
 
 /**
@@ -676,119 +572,7 @@ For complete documentation, visit: https://docs.wrfcoin.org/sdk/${language}
  *         description: SDK information
  */
 router.get('/sdk-info', (req, res) => {
-  const sdks = [
-    {
-      name: 'JavaScript/TypeScript',
-      status: 'available',
-      version: '1.2.3',
-      description:
-        'Complete SDK with TypeScript support for Node.js and browser environments',
-      installCommand: 'npm install @wrfcoin/sdk',
-      docsUrl: '/docs/sdk/javascript',
-      repositoryUrl: 'https://github.com/wrfcoin/sdk-js',
-      examples: [
-        {
-          title: 'Initialize SDK',
-          code: `import { WRFCoinSDK } from '@wrfcoin/sdk';
-
-const sdk = new WRFCoinSDK({
-  apiKey: 'your-api-key',
-  network: 'mainnet'
-});`,
-        },
-        {
-          title: 'Get Weather Data',
-          code: `const weatherData = await sdk.weather.getStations();
-console.log(weatherData);`,
-        },
-      ],
-    },
-    {
-      name: 'React Components',
-      status: 'available',
-      version: '1.1.0',
-      description: 'Pre-built React components for rapid dApp development',
-      installCommand: 'npm install @wrfcoin/react-components',
-      docsUrl: '/docs/sdk/react',
-      examples: [
-        {
-          title: 'Weather Station Component',
-          code: `import { WeatherStation } from '@wrfcoin/react-components';
-
-<WeatherStation stationId="station-1" />`,
-        },
-      ],
-    },
-    {
-      name: 'Python',
-      status: 'available',
-      version: '1.0.5',
-      description: 'Comprehensive Python SDK with async/await support',
-      installCommand: 'pip install wrfcoin-sdk',
-      docsUrl: '/docs/sdk/python',
-      examples: [
-        {
-          title: 'Basic Usage',
-          code: `from wrfcoin_sdk import WRFCoinClient
-
-client = WRFCoinClient(api_key='your-api-key')
-status = await client.blockchain.get_status()
-print(status)`,
-        },
-      ],
-    },
-    {
-      name: 'Rust',
-      status: 'available',
-      version: '0.3.0',
-      description: 'High-performance Rust SDK for system-level integration',
-      installCommand: 'cargo add wrfcoin-sdk',
-      docsUrl: '/docs/sdk/rust',
-      examples: [
-        {
-          title: 'Blockchain Client',
-          code: `use wrfcoin_sdk::BlockchainClient;
-
-let client = BlockchainClient::new("your-api-key");
-let status = client.get_status().await?;`,
-        },
-      ],
-    },
-    {
-      name: 'Go',
-      status: 'available',
-      version: '1.0.2',
-      description: 'Idiomatic Go SDK for microservice integration',
-      installCommand: 'go get github.com/wrfcoin/sdk-go',
-      docsUrl: '/docs/sdk/go',
-    },
-    {
-      name: 'Java',
-      status: 'coming_soon',
-      version: null,
-      description: 'Enterprise Java SDK for Spring Boot applications',
-      eta: 'Q4 2024',
-    },
-    {
-      name: 'C#',
-      status: 'coming_soon',
-      version: null,
-      description: '.NET SDK for Windows and cross-platform applications',
-      eta: 'Q1 2025',
-    },
-    {
-      name: 'Swift',
-      status: 'coming_soon',
-      version: null,
-      description: 'iOS SDK for mobile applications',
-      eta: 'Q2 2025',
-    },
-  ];
-
-  res.json({
-    success: true,
-    data: sdks,
-  });
+  res.json({ success: true, data: [], message: DEVELOPER_KIT_STATUS });
 });
 
 // Helper function to generate random strings
@@ -799,131 +583,6 @@ const generateRandomString = length => {
     result += chars.charAt(Math.floor(Math.random() * chars.length));
   }
   return result;
-};
-
-// Helper function to get installation instructions for different languages
-const getInstallationInstructions = language => {
-  const instructions = {
-    javascript: `\`\`\`bash
-npm install @wrfcoin/sdk
-# or
-yarn add @wrfcoin/sdk
-\`\`\``,
-    typescript: `\`\`\`bash
-npm install @wrfcoin/sdk
-# or
-yarn add @wrfcoin/sdk
-\`\`\``,
-    python: `\`\`\`bash
-pip install wrfcoin-sdk
-# or
-poetry add wrfcoin-sdk
-\`\`\``,
-    rust: `Add to your \`Cargo.toml\`:
-\`\`\`toml
-[dependencies]
-wrfcoin-sdk = "0.3.0"
-\`\`\``,
-    go: `\`\`\`bash
-go get github.com/wrfcoin/sdk-go
-\`\`\``,
-    react: `\`\`\`bash
-npm install @wrfcoin/react-components
-# or
-yarn add @wrfcoin/react-components
-\`\`\``,
-  };
-  return instructions[language] || 'Installation instructions not available.';
-};
-
-// Helper function to get quick start guide for different languages
-const getQuickStartGuide = language => {
-  const guides = {
-    javascript: `\`\`\`javascript
-import { WRFCoinSDK } from '@wrfcoin/sdk';
-
-const sdk = new WRFCoinSDK({
-  apiKey: 'your-api-key',
-  network: 'mainnet'
-});
-
-async function main() {
-  const status = await sdk.blockchain.getStatus();
-  console.log('Blockchain Status:', status);
-}
-
-main();
-\`\`\``,
-    typescript: `\`\`\`typescript
-import { WRFCoinSDK, BlockchainStatus } from '@wrfcoin/sdk';
-
-const sdk = new WRFCoinSDK({
-  apiKey: 'your-api-key',
-  network: 'mainnet'
-});
-
-async function main(): Promise<void> {
-  const status: BlockchainStatus = await sdk.blockchain.getStatus();
-  console.log('Blockchain Status:', status);
-}
-
-main();
-\`\`\``,
-    python: `\`\`\`python
-from wrfcoin_sdk import WRFCoinClient
-import asyncio
-
-async def main():
-    client = WRFCoinClient(api_key='your-api-key')
-    status = await client.blockchain.get_status()
-    print("Blockchain Status:", status)
-
-asyncio.run(main())
-\`\`\``,
-    rust: `\`\`\`rust
-use wrfcoin_sdk::BlockchainClient;
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let client = BlockchainClient::new("your-api-key");
-    let status = client.get_status().await?;
-    println!("Blockchain Status: {:?}", status);
-    Ok(())
-}
-\`\`\``,
-    go: `\`\`\`go
-package main
-
-import (
-    "fmt"
-    "github.com/wrfcoin/sdk-go"
-)
-
-func main() {
-    client := wrfcoin.NewClient("your-api-key")
-    status, err := client.Blockchain.GetStatus()
-    if err != nil {
-        panic(err)
-    }
-    fmt.Printf("Blockchain Status: %+v\\n", status)
-}
-\`\`\``,
-    react: `\`\`\`jsx
-import React from 'react';
-import { WRFCoinProvider, WeatherStation } from '@wrfcoin/react-components';
-
-function App() {
-  return (
-    <WRFCoinProvider apiKey="your-api-key">
-      <WeatherStation stationId="station-1" />
-    </WRFCoinProvider>
-  );
-}
-
-export default App;
-\`\`\``,
-  };
-  return guides[language] || 'Quick start guide not available.';
 };
 
 /**
@@ -1145,9 +804,7 @@ const sdk = new WRFCoinSDK({
   network: 'mainnet'
 });
 \`\`\``,
-          codeExample: `import { WRFCoinSDK } from '@wrfcoin/sdk';
-
-const sdk = new WRFCoinSDK({
+          codeExample: `const sdk = new WRFCoinSDK({
   apiKey: process.env.WRFCOIN_API_KEY,
   network: 'mainnet'
 });
