@@ -11,10 +11,7 @@
 
 const axios = require('axios');
 const { logger } = require('../utils/logger');
-const {
-  logLocation,
-  redactCoordinateText,
-} = require('../utils/log-coordinates');
+const { redactCoordinateText } = require('../utils/log-coordinates');
 
 // Columns that describe the station or the day rather than the weather.
 const ROW_DETAILS = new Set([
@@ -237,71 +234,13 @@ class NOAADataService {
   }
 
   /**
-   * Get weather stations near a location
+   * This NOAA service has no station search: its /stations address answers 404.
+   * Callers with a station id can use getHistoricalData directly.
    */
-  async findStationsNearLocation(latitude, longitude, radius = 50, limit = 25) {
-    try {
-      // NOAA uses a bounding box approach for location searches
-      const extent = this.calculateBoundingBox(latitude, longitude, radius);
-
-      const params = {
-        dataset: 'GHCND',
-        extent: `${extent.south},${extent.west},${extent.north},${extent.east}`,
-        format: 'json',
-        limit,
-        includeStationLocation: 'true',
-        includeStationName: 'true',
-      };
-
-      const response = await this.client.get('/stations', { params });
-
-      if (!response.data || !response.data.results) {
-        return { stations: [], count: 0 };
-      }
-
-      const stations = response.data.results.map(station => {
-        const distance = this.calculateDistance(
-          latitude,
-          longitude,
-          station.latitude,
-          station.longitude
-        );
-
-        return {
-          id: station.id,
-          name: station.name,
-          latitude: station.latitude,
-          longitude: station.longitude,
-          elevation: station.elevation,
-          minDate: station.mindate,
-          maxDate: station.maxdate,
-          dataTypes: station.datatypes || [],
-          distance: Math.round(distance * 100) / 100, // Round to 2 decimal places
-          datacoverage: station.datacoverage,
-        };
-      });
-
-      // Sort by distance
-      stations.sort((a, b) => a.distance - b.distance);
-
-      return {
-        stations,
-        count: stations.length,
-        searchParams: {
-          latitude,
-          longitude,
-          radius,
-          extent,
-        },
-      };
-    } catch (error) {
-      logger.error('Error finding stations near location:', {
-        location: logLocation(latitude, longitude),
-        radius,
-        error: error.message,
-      });
-      throw error;
-    }
+  async findStationsNearLocation() {
+    const error = new Error('NOAA Data Service has no station search by location');
+    error.code = 'NOAA_STATION_SEARCH_UNAVAILABLE';
+    throw error;
   }
 
   /**
@@ -529,38 +468,6 @@ class NOAADataService {
     });
 
     return flags;
-  }
-
-  /**
-   * Calculate bounding box for location search
-   */
-  calculateBoundingBox(latitude, longitude, radiusKm) {
-    const latDelta = radiusKm / 111.32; // Approximate km per degree latitude
-    const lngDelta = radiusKm / (111.32 * Math.cos((latitude * Math.PI) / 180));
-
-    return {
-      north: latitude + latDelta,
-      south: latitude - latDelta,
-      east: longitude + lngDelta,
-      west: longitude - lngDelta,
-    };
-  }
-
-  /**
-   * Calculate distance between two coordinates using Haversine formula
-   */
-  calculateDistance(lat1, lon1, lat2, lon2) {
-    const R = 6371; // Earth's radius in kilometers
-    const dLat = ((lat2 - lat1) * Math.PI) / 180;
-    const dLon = ((lon2 - lon1) * Math.PI) / 180;
-    const a =
-      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-      Math.cos((lat1 * Math.PI) / 180) *
-        Math.cos((lat2 * Math.PI) / 180) *
-        Math.sin(dLon / 2) *
-        Math.sin(dLon / 2);
-    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    return R * c;
   }
 
   /**

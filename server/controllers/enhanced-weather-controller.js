@@ -11,6 +11,7 @@ const { logger } = require('../../utils/logger');
 const { logLocation, redactCoordinateText } = require('../utils/log-coordinates');
 const { coarsenCoordinate } = require('../utils/anonymous-projection');
 const { TtlCache, NOAA_TTL_MS, toCell, cellKey } = require('../utils/noaa-cell-cache');
+const { sendNotWired } = require('../utils/honest-gap');
 const { isAuthorizedForExactCoordinates } = require('../middleware/anonymous-coordinate-guard');
 
 /**
@@ -369,6 +370,14 @@ class EnhancedWeatherController {
         error: error.message,
         location: this.logLocationOf(req),
       });
+
+      if (error.code === 'NOAA_STATION_SEARCH_UNAVAILABLE') {
+        return sendNotWired(res, {
+          capability: 'weather.historical',
+          message: 'Past weather by location is not available yet',
+          details: 'It needs a way to find the nearest NOAA climate station.',
+        });
+      }
 
       res.status(500).json({
         error: true,
