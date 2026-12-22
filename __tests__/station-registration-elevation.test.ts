@@ -29,7 +29,7 @@ const fixedRandomHex = () => 'abc123';
 
 // Synthetic positions; the elevations and DEM values are the core4#3285 decision record's.
 const EXAMPLE = { lat: 40.0, lon: -100.0, elevationM: 227.7, demM: '247.9' };
-const STEVEN = { lat: 40.5, lon: -100.5, demM: '240.509017944' };
+const EXAMPLE_B = { lat: 40.5, lon: -100.5, demM: '240.509017944' };
 
 function mockPool(): { pool: QueryablePool; calls: Array<{ sql: string; params: unknown[] }> } {
   const calls: Array<{ sql: string; params: unknown[] }> = [];
@@ -92,10 +92,10 @@ async function register(input: Record<string, unknown>, fetchFn: FetchLike) {
 }
 
 describe('core4#3285 registration elevation — DEM lookup', () => {
-  it("Steven: no override → DEM ground (240.51) + sensor height, stored as metadata.elevation_m", async () => {
-    const fetchFn = demFetch(STEVEN.demM);
+  it('example B: no override → DEM ground (240.51) + sensor height, stored as metadata.elevation_m', async () => {
+    const fetchFn = demFetch(EXAMPLE_B.demM);
     const { result, calls } = await register(
-      { latitude: STEVEN.lat, longitude: STEVEN.lon, sensor_height_m: 2 },
+      { latitude: EXAMPLE_B.lat, longitude: EXAMPLE_B.lon, sensor_height_m: 2 },
       fetchFn as unknown as FetchLike
     );
 
@@ -104,8 +104,8 @@ describe('core4#3285 registration elevation — DEM lookup', () => {
     const url = new URL(String(fetchFn.mock.calls[0][0]));
     expect(`${url.origin}${url.pathname}`).toBe(USGS_EPQS_URL);
     // W20: the DEM lookup gets the registered 0.1-degree position, never the input.
-    expect(Number(url.searchParams.get('x'))).toBe(toRegistrationGrid(STEVEN.lon)); // x = longitude
-    expect(Number(url.searchParams.get('y'))).toBe(toRegistrationGrid(STEVEN.lat)); // y = latitude
+    expect(Number(url.searchParams.get('x'))).toBe(toRegistrationGrid(EXAMPLE_B.lon)); // x = longitude
+    expect(Number(url.searchParams.get('y'))).toBe(toRegistrationGrid(EXAMPLE_B.lat)); // y = latitude
     expect(url.searchParams.get('units')).toBe('Meters');
     expect(url.searchParams.get('wkid')).toBe('4326');
     // No API key of any kind is sent (zero-budget, public service).
@@ -126,16 +126,16 @@ describe('core4#3285 registration elevation — DEM lookup', () => {
 
   it('sensor height defaults to 0 when not given', async () => {
     const { result } = await register(
-      { latitude: STEVEN.lat, longitude: STEVEN.lon },
-      demFetch(STEVEN.demM) as unknown as FetchLike
+      { latitude: EXAMPLE_B.lat, longitude: EXAMPLE_B.lon },
+      demFetch(EXAMPLE_B.demM) as unknown as FetchLike
     );
     expect((result.body.elevation as Record<string, unknown>).elevationMeters).toBe(240.51);
   });
 
   it('camelCase sensorHeightM is accepted like sensor_height_m', async () => {
     const { result } = await register(
-      { latitude: STEVEN.lat, longitude: STEVEN.lon, sensorHeightM: '1.5' },
-      demFetch(STEVEN.demM) as unknown as FetchLike
+      { latitude: EXAMPLE_B.lat, longitude: EXAMPLE_B.lon, sensorHeightM: '1.5' },
+      demFetch(EXAMPLE_B.demM) as unknown as FetchLike
     );
     expect((result.body.elevation as Record<string, unknown>).elevationMeters).toBe(242.01);
   });
@@ -186,8 +186,8 @@ describe('core4#3285 registration elevation — operator override wins', () => {
 
   it.each([[-1], [500], ['tall']])('invalid sensor height %p → 400 INVALID_SENSOR_HEIGHT', async (bad) => {
     const { result, calls } = await register(
-      { latitude: STEVEN.lat, longitude: STEVEN.lon, sensor_height_m: bad },
-      demFetch(STEVEN.demM) as unknown as FetchLike
+      { latitude: EXAMPLE_B.lat, longitude: EXAMPLE_B.lon, sensor_height_m: bad },
+      demFetch(EXAMPLE_B.demM) as unknown as FetchLike
     );
     expect(result.status).toBe(400);
     expect(result.body.error).toBe('INVALID_SENSOR_HEIGHT');
@@ -212,7 +212,7 @@ describe('core4#3285 registration elevation — DEM failure → no elevation, ne
 
   it.each(failures)('%s → 201 registered WITHOUT elevation_m', async (_label, makeFetch, reason) => {
     const { result, calls } = await register(
-      { latitude: STEVEN.lat, longitude: STEVEN.lon, sensor_height_m: 2 },
+      { latitude: EXAMPLE_B.lat, longitude: EXAMPLE_B.lon, sensor_height_m: 2 },
       makeFetch() as unknown as FetchLike
     );
     expect(result.status).toBe(201);
@@ -224,12 +224,12 @@ describe('core4#3285 registration elevation — DEM failure → no elevation, ne
 
   it('a hung DEM request times out → no elevation (does not hang registration)', async () => {
     const never = jest.fn(() => new Promise(() => {})) as unknown as FetchLike;
-    const res = await resolveStationElevation(never, STEVEN.lat, STEVEN.lon, null, 2, 20);
+    const res = await resolveStationElevation(never, EXAMPLE_B.lat, EXAMPLE_B.lon, null, 2, 20);
     expect(res).toEqual({ elevationM: null, source: null, unavailableReason: 'dem_timeout' });
   });
 
   it('lookupDemElevation parses the live string form', async () => {
-    const res = await lookupDemElevation(demFetch(STEVEN.demM) as unknown as FetchLike, STEVEN.lat, STEVEN.lon);
+    const res = await lookupDemElevation(demFetch(EXAMPLE_B.demM) as unknown as FetchLike, EXAMPLE_B.lat, EXAMPLE_B.lon);
     expect(res).toEqual({ groundElevationM: 240.509017944 });
   });
 });
@@ -325,10 +325,10 @@ describe('core4#3285 reference shadow scorer — pressure kind decides the pairi
     expect(sent.observation.pressure_hpa).toBe(1001.2);
   });
 
-  it('RELATIVE station (Steven): elevation is NOT forwarded, so his sea-level value meets sea-level MSLP', async () => {
+  it('RELATIVE station (example B): elevation is NOT forwarded, so its sea-level value meets sea-level MSLP', async () => {
     const { calls } = await register(
-      { latitude: STEVEN.lat, longitude: STEVEN.lon, sensor_height_m: 2, pressure_kind: 'relative' },
-      demFetch(STEVEN.demM) as unknown as FetchLike
+      { latitude: EXAMPLE_B.lat, longitude: EXAMPLE_B.lon, sensor_height_m: 2, pressure_kind: 'relative' },
+      demFetch(EXAMPLE_B.demM) as unknown as FetchLike
     );
     const metadata = insertedMetadata(calls);
     expect(metadata.elevation_m).toBe(242.51); // still registered (the attester's recompute needs it)
@@ -365,8 +365,8 @@ describe('core4#3285 reference shadow scorer — pressure kind decides the pairi
 describe('core4#3285 pressure_kind input', () => {
   it.each([['absolute'], ['relative']])('%s is stored in metadata and echoed', async (kind) => {
     const { result, calls } = await register(
-      { latitude: STEVEN.lat, longitude: STEVEN.lon, pressureKind: kind },
-      demFetch(STEVEN.demM) as unknown as FetchLike
+      { latitude: EXAMPLE_B.lat, longitude: EXAMPLE_B.lon, pressureKind: kind },
+      demFetch(EXAMPLE_B.demM) as unknown as FetchLike
     );
     expect(result.status).toBe(201);
     expect(insertedMetadata(calls).pressure_kind).toBe(kind);
@@ -376,8 +376,8 @@ describe('core4#3285 pressure_kind input', () => {
   it('omitted or empty → not stored (unknown)', async () => {
     for (const input of [{}, { pressure_kind: '' }, { pressure_kind: '  ' }]) {
       const { result, calls } = await register(
-        { latitude: STEVEN.lat, longitude: STEVEN.lon, ...input },
-        demFetch(STEVEN.demM) as unknown as FetchLike
+        { latitude: EXAMPLE_B.lat, longitude: EXAMPLE_B.lon, ...input },
+        demFetch(EXAMPLE_B.demM) as unknown as FetchLike
       );
       expect(result.status).toBe(201);
       expect(insertedMetadata(calls)).not.toHaveProperty('pressure_kind');
@@ -386,8 +386,8 @@ describe('core4#3285 pressure_kind input', () => {
 
   it.each([['Absolute'], ['sea_level'], [1]])('invalid %p → 400 INVALID_PRESSURE_KIND, no writes', async (bad) => {
     const { result, calls } = await register(
-      { latitude: STEVEN.lat, longitude: STEVEN.lon, pressure_kind: bad },
-      demFetch(STEVEN.demM) as unknown as FetchLike
+      { latitude: EXAMPLE_B.lat, longitude: EXAMPLE_B.lon, pressure_kind: bad },
+      demFetch(EXAMPLE_B.demM) as unknown as FetchLike
     );
     expect(result.status).toBe(400);
     expect(result.body.error).toBe('INVALID_PRESSURE_KIND');
@@ -397,9 +397,9 @@ describe('core4#3285 pressure_kind input', () => {
 
 describe('core4#3285 empty-string override means "not provided"', () => {
   it.each([[''], ['   ']])('elevation_meters %p → DEM path runs (not 0, not a 400)', async (empty) => {
-    const fetchFn = demFetch(STEVEN.demM);
+    const fetchFn = demFetch(EXAMPLE_B.demM);
     const { result, calls } = await register(
-      { latitude: STEVEN.lat, longitude: STEVEN.lon, elevation_meters: empty, sensor_height_m: '' },
+      { latitude: EXAMPLE_B.lat, longitude: EXAMPLE_B.lon, elevation_meters: empty, sensor_height_m: '' },
       fetchFn as unknown as FetchLike
     );
     expect(result.status).toBe(201);
@@ -411,9 +411,9 @@ describe('core4#3285 empty-string override means "not provided"', () => {
   });
 
   it('an explicit 0 override is still honoured (0 is provided, not empty)', async () => {
-    const fetchFn = demFetch(STEVEN.demM);
+    const fetchFn = demFetch(EXAMPLE_B.demM);
     const { calls } = await register(
-      { latitude: STEVEN.lat, longitude: STEVEN.lon, elevation_meters: 0 },
+      { latitude: EXAMPLE_B.lat, longitude: EXAMPLE_B.lon, elevation_meters: 0 },
       fetchFn as unknown as FetchLike
     );
     expect(fetchFn).not.toHaveBeenCalled();
@@ -428,7 +428,7 @@ describe('core4#3285 DEM timeout aborts the request', () => {
       seen = init?.signal;
       return new Promise(() => {});
     }) as unknown as FetchLike;
-    const res = await lookupDemElevation(hung, STEVEN.lat, STEVEN.lon, 20);
+    const res = await lookupDemElevation(hung, EXAMPLE_B.lat, EXAMPLE_B.lon, 20);
     expect(res).toEqual({ groundElevationM: null, reason: 'dem_timeout' });
     expect(seen).toBeDefined();
     expect(seen?.aborted).toBe(true);
@@ -441,13 +441,13 @@ describe('core4#3285 DEM timeout aborts the request', () => {
           init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
         })
     ) as unknown as FetchLike;
-    const res = await lookupDemElevation(honouring, STEVEN.lat, STEVEN.lon, 20);
+    const res = await lookupDemElevation(honouring, EXAMPLE_B.lat, EXAMPLE_B.lon, 20);
     expect(res.reason).toBe('dem_timeout');
   });
 
   it('a successful lookup leaves the signal un-aborted', async () => {
-    const fetchFn = demFetch(STEVEN.demM);
-    await lookupDemElevation(fetchFn as unknown as FetchLike, STEVEN.lat, STEVEN.lon);
+    const fetchFn = demFetch(EXAMPLE_B.demM);
+    await lookupDemElevation(fetchFn as unknown as FetchLike, EXAMPLE_B.lat, EXAMPLE_B.lon);
     const init = fetchFn.mock.calls[0][1] as { signal?: AbortSignal };
     expect(init.signal?.aborted).toBe(false);
   });
@@ -509,7 +509,7 @@ describe('core4#3285 re-registration MERGES metadata (no silent loss of the #161
 
   it('hardwarePubkey, mac and hardware survive a re-registration that omits them; new keys win', async () => {
     const { pool, rows, upserts } = statefulPool();
-    const dem = demFetch(STEVEN.demM);
+    const dem = demFetch(EXAMPLE_B.demM);
     const fetchFn: FetchLike = async (url, init) => url.includes('ambientweather.net')
       ? { ok: true, status: 200, json: async () => [{ macAddress: 'AA:BB:CC:DD:EE:FF' }] }
       : dem(url, init);
@@ -519,8 +519,8 @@ describe('core4#3285 re-registration MERGES metadata (no silent loss of the #161
       {
         name: 'Example private station',
         stationId: 'PWS-EXAMPLE-PRIVATE-01',
-        latitude: STEVEN.lat,
-        longitude: STEVEN.lon,
+        latitude: EXAMPLE_B.lat,
+        longitude: EXAMPLE_B.lon,
         mac: 'AA:BB:CC:DD:EE:FF',
         ambientApiKey: 'test-account-key',
         hardware: 'WS-2902D',
@@ -539,8 +539,8 @@ describe('core4#3285 re-registration MERGES metadata (no silent loss of the #161
       {
         name: 'Example private station',
         stationId: 'PWS-EXAMPLE-PRIVATE-01',
-        latitude: STEVEN.lat,
-        longitude: STEVEN.lon,
+        latitude: EXAMPLE_B.lat,
+        longitude: EXAMPLE_B.lon,
         sensor_height_m: 2,
         pressure_kind: 'relative',
       },
@@ -581,7 +581,7 @@ describe('core4#3285 re-registration MERGES metadata (no silent loss of the #161
   });
 
   it('a first registration without mac/hardware does not write null placeholders', async () => {
-    const { calls } = await register({ latitude: STEVEN.lat, longitude: STEVEN.lon }, demFetch(STEVEN.demM) as unknown as FetchLike);
+    const { calls } = await register({ latitude: EXAMPLE_B.lat, longitude: EXAMPLE_B.lon }, demFetch(EXAMPLE_B.demM) as unknown as FetchLike);
     const meta = insertedMetadata(calls);
     expect(meta).not.toHaveProperty('mac');
     expect(meta).not.toHaveProperty('hardware');
@@ -698,9 +698,9 @@ describe('core4#3285 relocation never carries the old site elevation', () => {
     const { pool, rows } = statefulPool();
     await seedExample(pool);
     await registerStation(
-      { ...EXAMPLE_ROW, latitude: STEVEN.lat, longitude: STEVEN.lon },
+      { ...EXAMPLE_ROW, latitude: EXAMPLE_B.lat, longitude: EXAMPLE_B.lon },
       OWNER,
-      { pool, fetchFn: demFetch(STEVEN.demM) as unknown as FetchLike, encryptionKey: ENC_KEY },
+      { pool, fetchFn: demFetch(EXAMPLE_B.demM) as unknown as FetchLike, encryptionKey: ENC_KEY },
       fixedRandomHex
     );
     const meta = rows.get('PWS-EXAMPLE-WS5000')!.metadata;

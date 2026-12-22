@@ -56,7 +56,7 @@ const CONFIG = {
 // Known weather stations in Duluth, MN area
 const DULUTH_STATIONS = [
   {
-    id: 'bryan-duluth-station',
+    id: 'example-acurite-station',
     name: "the configured AcuRite Iris Weather Station",
     location: 'Duluth, MN',
     lat: 46.7867,
@@ -65,7 +65,7 @@ const DULUTH_STATIONS = [
     checkMethod: 'acurite',
   },
   {
-    id: 'jon-duluth-station',
+    id: 'example-ambient-station',
     name: "the configured Ambient Weather WS-5000",
     location: 'Duluth, MN',
     lat: 46.7867,

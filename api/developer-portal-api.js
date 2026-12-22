@@ -450,8 +450,8 @@ router.get('/endpoints', (req, res) => {
               stations: [
                 {
                   id: 'station-1',
-                  name: 'Bryan AcuRite Station',
-                  location: { lat: 30.628, lon: -96.3344 },
+                  name: 'Example AcuRite Station',
+                  location: { lat: 40.0, lon: -100.0 },
                   isActive: true,
                 },
               ],

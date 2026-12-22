@@ -13,7 +13,7 @@
  *
  *  - The OWNER always comes from the chain's canonical registration
  *    (`GET /transactions/station/registrations/:id`), never from the input.
- *    (The old `scripts/seed-jon-station.ts` hard-coded an owner that does not
+ *    (The old single-station seed script hard-coded an owner that does not
  *    match the chain's registered owner.)
  *  - A station that is not registered, not active, or not `provenance_class:
  *    real` on chain is REFUSED.

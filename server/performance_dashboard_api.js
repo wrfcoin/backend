@@ -363,8 +363,8 @@ function initializeDemoMetrics() {
       tamperAlerts24h: 0,
       stations: [
         {
-          id: 'bryan-acurite-iris-2025',
-          location: 'Bryan, TX',
+          id: 'example-acurite-station-1',
+          location: 'Example City',
           signatureStatus: 'Valid',
           tamperSeals: 'Intact',
           lastReport: '2 mins ago',
