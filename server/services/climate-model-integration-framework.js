@@ -547,7 +547,7 @@ class WRFAdapter extends BaseModelAdapter {
     this.wrfPath = config.wrfPath || '/usr/local/wrf';
     this.wpsPath = config.wpsPath || '/usr/local/wps';
     this.workDir = config.workDir || '/tmp/wrf_runs';
-    this.dockerImage = config.dockerImage || 'wrfcoin/wrf:latest';
+    this.dockerImage = config.dockerImage || null;
     this.useDocker = config.useDocker !== false; // Default to Docker
     this.maxRuntimeHours = config.maxRuntimeHours || 12;
   }
@@ -823,6 +823,9 @@ class WRFAdapter extends BaseModelAdapter {
    * Run WRF in Docker container
    */
   async runWRFInDocker(runDir, parallelCores) {
+    if (!this.dockerImage) {
+      throw new Error('WRF cannot run: no container image is configured (WRF_CONTAINER_IMAGE).');
+    }
     const dockerCommand = [
       'docker',
       'run',

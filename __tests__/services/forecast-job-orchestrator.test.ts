@@ -1,12 +1,35 @@
 import { ForecastJobOrchestrator } from '../../server/services/forecast/forecast-job-orchestrator.js';
 
 describe('ForecastJobOrchestrator', () => {
+  const ENV = { WRF_CONTAINER_IMAGE: 'registry.example.com/wrf:1', WRF_WPS_CONTAINER_IMAGE: 'registry.example.com/wps:1' };
+  const saved = Object.keys(ENV).map(name => [name, process.env[name]] as const);
+
   beforeEach(() => {
     jest.useFakeTimers();
+    Object.assign(process.env, ENV);
   });
 
   afterEach(() => {
     jest.useRealTimers();
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  it.each(Object.keys(ENV))('refuses a job, and queues nothing, while %s is unset', name => {
+    delete process.env[name];
+    const orchestrator = new ForecastJobOrchestrator();
+    const job = {
+      model: 'WRF',
+      forecastHours: 12,
+      resolutionKm: 9,
+      domainBounds: { north: 45, south: 30, west: -120, east: -95 },
+    };
+    expect(() => orchestrator.submitJob(job)).toThrow(`${name} is not set`);
+    expect(orchestrator.jobCount()).toBe(0);
+    process.env[name] = 'registry.example.com/own:2';
+    expect(Object.values(orchestrator.submitJob(job).orchestration)).toContain('registry.example.com/own:2');
   });
 
   it('normalizes recipe payloads and completes lifecycle with CID output', async () => {
