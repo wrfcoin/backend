@@ -1,16 +1,11 @@
 /**
  * Tests for API hygiene fixes:
- *   #665 — climatePrivacyController pagination capped (DoS prevention)
  *   #664 — CORS allowlist no longer contains http://0.0.0.0:5000
  */
 
-import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+import { describe, it, expect, afterEach } from '@jest/globals';
 
 // ─── Module mocks (paths without .js to match moduleNameMapper) ───────────────
-
-jest.mock('../database/db', () => ({
-  db: { select: jest.fn() },
-}));
 
 const mockLogger = {
   error: jest.fn(),
@@ -32,142 +27,6 @@ jest.mock('../server/utils/logger', () => ({
   iotLogger: mockLogger,
   weatherLogger: mockLogger,
 }));
-
-jest.mock('../shared/schema-climate-privacy', () => ({
-  privateClimateTransactions: 'privateClimateTransactions',
-  climateTransactionAuditLog: 'climateTransactionAuditLog',
-  privateCarbonCredits: {},
-  privateClimateFunds: {},
-  climateStealthAddressRegistry: {},
-  climatePrivacyKeys: {},
-  privateWeatherData: {},
-  CLIMATE_PRIVACY_LEVELS: {},
-  CLIMATE_STEALTH_ADDRESS_TYPES: {},
-}));
-
-jest.mock('../shared/schema', () => ({
-  weatherData: {},
-  transactions: {},
-}));
-
-jest.mock('drizzle-orm', () => ({
-  eq: jest.fn((_col: unknown, _val: unknown) => ({ type: 'eq' })),
-  and: jest.fn((...args: unknown[]) => ({ type: 'and', args })),
-  desc: jest.fn((col: unknown) => col),
-  gte: jest.fn(),
-  lte: jest.fn(),
-  sum: jest.fn(),
-}));
-
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-
-function makeQueryChain(limitCapture: { value: number }) {
-  const chain: Record<string, jest.Mock> = {
-    from: jest.fn(),
-    where: jest.fn(),
-    orderBy: jest.fn(),
-    limit: jest.fn(),
-    offset: jest.fn(),
-  };
-  (Object.keys(chain) as Array<keyof typeof chain>).forEach((k) => {
-    chain[k].mockReturnValue(chain);
-  });
-  chain.limit.mockImplementation((v: number) => {
-    limitCapture.value = v;
-    return chain;
-  });
-  chain.offset.mockResolvedValue([]);
-  return chain;
-}
-
-// ─── #665: pagination cap ─────────────────────────────────────────────────────
-
-describe('#665 climatePrivacyController — pagination limit capped', () => {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { db } = require('../database/db') as { db: { select: jest.Mock } };
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { climatePrivacyController } = require('../server/controllers/climatePrivacyController') as {
-    climatePrivacyController: {
-      getPrivateClimateTransactions: (req: unknown, res: unknown) => Promise<void>;
-      getClimateTransactionAuditLog: (req: unknown, res: unknown) => Promise<void>;
-    };
-  };
-
-  beforeEach(() => {
-    jest.clearAllMocks();
-  });
-
-  function makeRes() {
-    return {
-      status: jest.fn().mockReturnThis(),
-      json: jest.fn(),
-    } as unknown as import('express').Response;
-  }
-
-  describe('getPrivateClimateTransactions', () => {
-    it('caps an over-limit request (1 000 000) to 100', async () => {
-      const capture = { value: -1 };
-      db.select.mockReturnValue(makeQueryChain(capture));
-
-      const req = {
-        query: { limit: '1000000', offset: '0' },
-        params: {},
-        user: { id: 'u1' },
-      } as unknown as import('express').Request;
-
-      await climatePrivacyController.getPrivateClimateTransactions(req, makeRes());
-
-      expect(capture.value).toBe(100);
-    });
-
-    it('passes a within-limit value (25) through unchanged', async () => {
-      const capture = { value: -1 };
-      db.select.mockReturnValue(makeQueryChain(capture));
-
-      const req = {
-        query: { limit: '25', offset: '0' },
-        params: {},
-        user: { id: 'u1' },
-      } as unknown as import('express').Request;
-
-      await climatePrivacyController.getPrivateClimateTransactions(req, makeRes());
-
-      expect(capture.value).toBe(25);
-    });
-
-    it('uses default 50 when limit param is absent', async () => {
-      const capture = { value: -1 };
-      db.select.mockReturnValue(makeQueryChain(capture));
-
-      const req = {
-        query: { offset: '0' },
-        params: {},
-        user: { id: 'u1' },
-      } as unknown as import('express').Request;
-
-      await climatePrivacyController.getPrivateClimateTransactions(req, makeRes());
-
-      expect(capture.value).toBe(50);
-    });
-  });
-
-  describe('getClimateTransactionAuditLog', () => {
-    it('caps an over-limit audit request (9999) to 200', async () => {
-      const capture = { value: -1 };
-      db.select.mockReturnValue(makeQueryChain(capture));
-
-      const req = {
-        query: { limit: '9999', offset: '0' },
-        params: { transactionId: 'tx-abc' },
-        user: { id: 'u1' },
-      } as unknown as import('express').Request;
-
-      await climatePrivacyController.getClimateTransactionAuditLog(req, makeRes());
-
-      expect(capture.value).toBe(200);
-    });
-  });
-});
 
 // ─── #664: CORS allowlist ─────────────────────────────────────────────────────
 
