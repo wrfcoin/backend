@@ -14,6 +14,7 @@ This note tracks the `backend#84` rollout for standardized operational probes an
 - `server/storage_networks_server.js` (historical rollout entry; retired by backend#1117 in favor of the external IPFS daemon)
 - `server/ai_ml_networks_server.js`
 - `server/compute_networks_server.ts`
+- `server/partner_coordination_server.ts`
 - `server/performance_dashboard_api.js`
 - `server/nas_storage_server.js` (historical rollout entry; retired by backend#1117 in favor of the external IPFS daemon)
 - `server/backup_recovery_server.js`
