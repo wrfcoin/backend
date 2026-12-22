@@ -3,6 +3,8 @@
  *
  *   GET /api/stations/:alias/compare/history   how the station has compared with the nearest
  *                                              National Weather Service station over 30 days
+ *                                              (with `reporting`: gaps and usually quiet hours, when
+ *                                              STATION_UPTIME_ENABLED=true)
  *   GET /api/stations/:alias/site-check        a private hint that the station's readings have
  *                                              started to look like a different place
  *   GET /api/stations/:alias/reading-check     private advice when recent readings look like a
@@ -42,6 +44,7 @@ import {
 import { BEFORE_DAYS, RECENT_DAYS, checkSite, stationSiteCheckEnabled } from '../services/station-site-check.js';
 import { SAMPLE_DAYS, checkReadings, stationReadingCheckEnabled } from '../services/station-reading-check.js';
 import { getDefaultChainTailReader, type ChainTailReader } from '../services/chain-station-tail.js';
+import { readReportingGaps, stationUptimeEnabled } from '../services/station-uptime.js';
 
 type DbExecutor = { execute: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> };
 
@@ -62,6 +65,7 @@ export function createStationOwnerInsightsRouter(deps: {
   readingCheckEnabled?: () => boolean;
   /** Newest chain readings; the process-wide cached reader the station page already uses. */
   chainTail?: Pick<ChainTailReader, 'latest'>;
+  uptimeEnabled?: () => boolean;
   limits?: { readPerIp?: number; windowMs?: number };
 } = {}): express.Router {
   const router = express.Router();
@@ -76,6 +80,7 @@ export function createStationOwnerInsightsRouter(deps: {
   const siteCheckEnabled = deps.siteCheckEnabled ?? stationSiteCheckEnabled;
   const readingCheckEnabled = deps.readingCheckEnabled ?? stationReadingCheckEnabled;
   const chainTail = deps.chainTail ?? getDefaultChainTailReader();
+  const uptimeEnabled = deps.uptimeEnabled ?? stationUptimeEnabled;
   const readPerIp = createWindowCounter(deps.limits?.readPerIp ?? 60, deps.limits?.windowMs ?? 15 * 60_000, now);
 
   /**
@@ -125,7 +130,9 @@ export function createStationOwnerInsightsRouter(deps: {
     const stationId = await ownedStation(req, res, historyEnabled);
     if (stationId === null) return;
     const samples = await readSamples(query, stationId, now());
-    res.json({ ...summarizeHistory(samples, Math.floor(now() / 1000)), source: 'core4+nws' });
+    // Its own table and switch: when either is missing the comparison still answers, without `reporting`.
+    const reporting = uptimeEnabled() ? await readReportingGaps(query, stationId, now()).catch(() => null) : null;
+    res.json({ ...summarizeHistory(samples, Math.floor(now() / 1000)), ...(reporting ? { reporting } : {}), source: 'core4+nws' });
   }));
 
   router.get('/stations/:stationId/site-check', failSafe(async (req, res) => {

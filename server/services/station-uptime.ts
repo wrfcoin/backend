@@ -101,4 +101,86 @@ export async function readUptime(query: Query, stationId: string, nowMs: number)
   return uptimeFromRow(result.rows[0]);
 }
 
+/** $1 station, $2 start of the 30-day window, $3 end (start of the next hour). At most 720 rows. */
+export const PRESENCE_HOURS_SQL = `SELECT extract(epoch FROM sampled_hour)::bigint AS hour_s, reading_seen
+  FROM station_hourly_presence
+  WHERE station_id = $1 AND sampled_hour >= $2 AND sampled_hour < $3
+  ORDER BY sampled_hour`;
+
+/** An hour of the day needs this many looks before anything is said about it. */
+export const QUIET_MIN_LOOKS = 7;
+/** An hour of the day is "usually quiet" when at most this share of its looks found a reading... */
+export const QUIET_MAX_SEEN_SHARE = 0.25;
+/** ...while the station reported in at least this share of the looks at the other hours. */
+export const OTHERWISE_MIN_SEEN_SHARE = 0.75;
+
+export interface PresenceHour { hourS: number; seen: boolean }
+
+export type ReportingGaps =
+  | { status: 'no_samples' }
+  | {
+      status: 'ok';
+      days: 30;
+      hoursSampled: number;
+      /** Runs of one or more checked hours in a row without a reading. */
+      gapCount: number;
+      longestGapHours: number;
+      /** Checked hours without a reading up to the newest look; 0 when that look found one. */
+      currentGapHours: number;
+      /** Hours of the day (UTC, 0-23) in which the station is usually silent although it reports at other times. */
+      usuallyQuietHoursUtc: number[];
+      note: string;
+    };
+
+export const GAPS_NOTE =
+  'Counted from checks made about once an hour. An hour that was not checked ends a gap, so a real gap can be longer than shown. Regular quiet hours often mean a battery, solar panel or Wi-Fi that drops out at the same time each day.';
+
+/** Pure: where a station's readings stop, from its checked hours (any order, one entry per hour). */
+export function reportingGaps(hours: ReadonlyArray<PresenceHour>): ReportingGaps {
+  if (hours.length === 0) return { status: 'no_samples' };
+  const sorted = [...hours].sort((a, b) => a.hourS - b.hourS);
+  let gapCount = 0;
+  let longest = 0;
+  let run = 0;
+  let previous: number | null = null;
+  const byHour = Array.from({ length: 24 }, () => ({ looks: 0, seen: 0 }));
+  for (const h of sorted) {
+    // An hour nobody checked is unknown, so a run never continues across it.
+    if (previous !== null && h.hourS - previous !== 3600) run = 0;
+    if (h.seen) run = 0;
+    else {
+      if (run === 0) gapCount += 1;
+      run += 1;
+      longest = Math.max(longest, run);
+    }
+    previous = h.hourS;
+    const slot = byHour[Math.floor((h.hourS % 86_400) / 3600)];
+    slot.looks += 1;
+    if (h.seen) slot.seen += 1;
+  }
+  const quiet = (s: { looks: number; seen: number }) => s.looks >= QUIET_MIN_LOOKS && s.seen <= s.looks * QUIET_MAX_SEEN_SHARE;
+  const others = byHour.filter((s) => !quiet(s));
+  const otherLooks = others.reduce((n, s) => n + s.looks, 0);
+  const otherSeen = others.reduce((n, s) => n + s.seen, 0);
+  // A station that is mostly silent has no daily pattern to point at.
+  const patterned = otherLooks > 0 && otherSeen >= otherLooks * OTHERWISE_MIN_SEEN_SHARE;
+  return {
+    status: 'ok',
+    days: 30,
+    hoursSampled: sorted.length,
+    gapCount,
+    longestGapHours: longest,
+    currentGapHours: run,
+    usuallyQuietHoursUtc: patterned ? byHour.flatMap((s, i) => (quiet(s) ? [i] : [])) : [],
+    note: GAPS_NOTE,
+  };
+}
+
+/** For the station's owner only: the hours of the day are more than the public counts say. */
+export async function readReportingGaps(query: Query, stationId: string, nowMs: number): Promise<ReportingGaps> {
+  const b = uptimeBounds(nowMs);
+  const result = await query(PRESENCE_HOURS_SQL, [stationId, b.start30, b.end]);
+  return reportingGaps(result.rows.map((r) => ({ hourS: Number(r.hour_s), seen: r.reading_seen === true })));
+}
+
 export const PRESENCE_RETENTION_MS = 90 * DAY_MS;
