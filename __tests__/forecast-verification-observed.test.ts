@@ -232,6 +232,24 @@ describe('scoring pass', () => {
     expect(db.records.get(COMMIT)).toMatchObject({ status: 'unavailable', unavailable_reason: 'no_chain_reading_in_target_hour' });
   });
 
+  it('a question whose only truth was phone filler ends as "no data", with no score', async () => {
+    const PHONE = 'mob-example0000000000000001';
+    const outcome = async (values: Record<string, number>) => {
+      const db = fakeDb();
+      db.records.set(COMMIT, { commit_id: COMMIT, station_id: PHONE, station_alias: 'st_000000000000', issued_at: new Date(ISSUED * 1000), valid_at: new Date(VALID * 1000),
+        forecast_values: { temperature_c: 0 }, status: 'pending', submitted_at: new Date(), attempts: 0 });
+      const get = fakeChain(5200, [{ height: 5002, observed_at: VALID + 100, values }]);
+      const counts = await scorePending({ query: db.query, get: (path, query) => get(path.replace(PHONE, encodeURIComponent(STATION)), query), nowSec: VALID + 2 * 3600 });
+      return { counts, record: db.records.get(COMMIT) };
+    };
+    const filler = await outcome({ temperature_c: 0, humidity_percent: 0, wind_speed_ms: 0, precipitation_mm: 0, pressure_hpa: 1001.2 });
+    expect(filler.counts).toEqual({ scored: 0, unavailable: 1, retry: 0 });
+    expect(filler.record).toMatchObject({ status: 'unavailable', unavailable_reason: 'no_shared_variable' });
+    expect(filler.record.scores).toBeUndefined();
+    const freezing = await outcome({ temperature_c: 0, humidity_percent: 71, wind_speed_ms: 0, precipitation_mm: 0, pressure_hpa: 1001.2 });
+    expect(freezing.record).toMatchObject({ status: 'scored', scores: { temperature_c: { truth: 0, error: 0 } } });
+  });
+
   it('leaves records pending when the node cannot be read', async () => {
     const db = fakeDb();
     db.records.set(COMMIT, { commit_id: COMMIT, station_id: STATION, station_alias: 'st_000000000000', issued_at: new Date(ISSUED * 1000), valid_at: new Date(VALID * 1000),

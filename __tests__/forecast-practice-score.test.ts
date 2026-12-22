@@ -307,6 +307,20 @@ describe('scoring pass', () => {
     expect(store.nwsParams[0]).toEqual([STATION, Math.floor(VALID_AT / 3600) * 3600, COMMITTED_AT]);
   });
 
+  it('phone filler is never a truth: such a forecast ends unscored, not as a win or a loss', async () => {
+    const PHONE = 'mob-example0000000000000001';
+    const late = VALID_AT + 25 * 3600;
+    const outcome = async (values: Record<string, number>) => {
+      const store = fakeStore([forecastRow({ station_id: PHONE, value: 0 })]);
+      const node = fakeNode(tipAt(late), ramp().map((o, j) => ({ ...o, values: { pressure_hpa: 1001.2, wind_speed_ms: 0, precipitation_mm: 0, humidity_percent: 0, temperature_c: 0, ...values, ...(values.temperature_c === undefined ? {} : { temperature_c: values.temperature_c + j / 100 }) } })));
+      await scoreWebsiteForecasts({ ...fast(), query: store.query, get: (path, query) => node.get(path.replace(PHONE, STATION), query), nowSec: late });
+      return pick(store.saved[0], ['status', 'reason', 'skill', 'beat_baseline']);
+    };
+    expect(await outcome({})).toEqual(['unscored', 'no_reading', null, null]);
+    expect((await outcome({ temperature_c: 12 }))[0]).toBe('scored');
+    expect((await outcome({ humidity_percent: 71 }))[1]).not.toBe('no_reading'); // real 0 °C all day is a reading
+  });
+
   it('zeroes a copy of the last reading', async () => {
     const store = fakeStore([forecastRow({ value: 17.2 })]);
     await scoreWebsiteForecasts({ ...fast(), query: store.query, get: fakeNode(tipAt(NOW), ramp()).get, nowSec: NOW });

@@ -168,6 +168,15 @@ describe('GET /api/proofs/:commitId', () => {
     expect(text).not.toContain(READER);
   });
 
+  it('shows only pressure for a phone station: the zeros it carries are not readings', async () => {
+    const phone = 'mob-example0000000000000001';
+    evidenceReply = evidence({}, { station_id: phone });
+    const zeros = { temperature_c: 0, humidity_percent: 0, pressure_hpa: 1012.3, wind_speed_ms: 0, precipitation_mm: 0, dewpoint_c: 0 };
+    chainItems = [{ ...observationItem(4890), station_id: phone, values: zeros }];
+    const r = await request(makeApp()).get(`/api/proofs/${COMMIT}?h=4890`);
+    expect(r.body.reading).toMatchObject({ temperatureC: null, humidityPct: null, pressureHpa: 1012.3, windSpeedMs: null, precipitationMm: null, dewpointC: null });
+  });
+
   it('finds the reveal without a hint by walking back from the reward block', async () => {
     chainItems = [observationItem(4800), observationItem(4801, OTHER_COMMIT)];
     blockReply = { status: 200, json: { ok: true, data: { height: 4800, hash: BLOCK_HASH, timestamp: '2026-10-31T11:00:00Z', producer_pubkey: PUBKEY_BYTES } } };

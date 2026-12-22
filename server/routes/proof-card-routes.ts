@@ -44,6 +44,7 @@
 import express, { type Request, type RequestHandler, type Response } from 'express';
 import { stationAlias, scrubRawId as scrubRawIdImpl } from '../utils/station-alias.js';
 import { displayHumidityAndDewpoint, plausibleDewpoint } from '../utils/display-values.js';
+import { measuredItem } from '../utils/measured-values.js';
 
 const scrubRawId = scrubRawIdImpl as <T>(value: T, rawId: string) => T;
 
@@ -302,7 +303,7 @@ export function createProofCardRouter(deps: ProofCardDeps = {}): express.Router 
           if (!data || !Array.isArray(data.items)) throw new Upstream(false);
           for (const item of data.items as Row[]) {
             const h = safeInt(item?.height);
-            if (item?.commit_id === commitId && h !== null && h > after) { found = item; return; }
+            if (item?.commit_id === commitId && h !== null && h > after) { found = measuredItem(stationId as string, item); return; }
           }
           const nextAfter = safeInt(data.next_after);
           const nextOffset = safeInt(data.next_offset);
