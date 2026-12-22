@@ -33,6 +33,11 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Verify fork runner boundary
         run: python3 -m unittest discover -s scripts/tests -p test_fork_runner_boundary.py -v
+      # Here, not in build-and-test: a docs-only change skips that job.
+      - name: Install commands name only published packages
+        run: |
+          node --test scripts/tests/check-package-commands.test.mjs
+          node scripts/check-package-commands.mjs
       - name: Complete merge-base to head classification
         id: scope
         run: python3 scripts/docs_ci_gate.py classify

@@ -185,8 +185,8 @@ sudo apt-get install cdo
 # Install Python scientific stack
 pip install numpy scipy netCDF4 xarray
 
-# Setup Docker for WRF
-docker pull wrfcoin/wrf:latest
+# Build the WRF image from a checkout of wrfcoin/infra (no image is published)
+docker build -f infra/docker/Dockerfile.wrf -t wrfcoin/wrf:4.5.2 .
 ```
 
 3. **Database Setup**
@@ -521,7 +521,7 @@ MIT License. See LICENSE file for details.
 For technical support and questions:
 
 - Documentation: https://docs.wrfcoin.com/climate-integration
-- Issues: https://github.com/wrfcoin/platform/issues
+- Issues: https://github.com/wrfcoin/backend/issues
 - Discussion: https://discord.gg/wrfcoin
 - Email: support@wrfcoin.com
 

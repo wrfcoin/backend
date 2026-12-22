@@ -13,7 +13,7 @@ if (formatIdx !== -1) {
 const [filePath, variableArg] = args;
 
 if (!filePath || !variableArg) {
-  console.error('Usage: npx wrfcoin-grib-extract <file> <variable> [--format grib2|netcdf4]');
+  console.error('Usage: node scripts/wrfcoin-grib-extract.mjs <file> <variable> [--format grib2|netcdf4]');
   process.exit(1);
 }
 
