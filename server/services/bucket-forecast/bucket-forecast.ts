@@ -160,7 +160,7 @@ export function probsFitQuestion(q: BucketQuestion, probs: bigint[]): boolean {
 // Leaderboard: mean exact loss per settled forecast (lower first), compared by cross-multiplication.
 // ---------------------------------------------------------------------------------------------------
 
-export interface ScoredEntry { forecaster: string; loss: bigint; points: number }
+export interface ScoredEntry { forecaster: string; loss: bigint; points: number; day?: string }
 export interface LeaderRow { forecaster: string; forecasts: number; lossSum: bigint; pointsSum: number }
 
 export function rankLeaders(entries: ReadonlyArray<ScoredEntry>, minForecasts = LEADERBOARD_MIN_FORECASTS): LeaderRow[] {
@@ -178,6 +178,37 @@ export function rankLeaders(entries: ReadonlyArray<ScoredEntry>, minForecasts = 
     if (left !== right) return left < right ? -1 : 1;
     if (a.forecasts !== b.forecasts) return b.forecasts - a.forecasts;
     return a.forecaster < b.forecaster ? -1 : a.forecaster > b.forecaster ? 1 : 0;
+  });
+}
+
+/** With `order=recent`, a forecast counts half as much for each full RECENT_HALF_DAYS of its age. */
+export const RECENT_HALF_DAYS = 7;
+
+/**
+ * The same leaderboard with recent results counting more: weighted mean exact loss, lower first.
+ * Weights are whole numbers (powers of two), so the order is exact. A weight depends only on the
+ * question's day, never on the outcome, so an honest forecast still has the lowest expected loss.
+ */
+export function rankLeadersRecent(
+  entries: ReadonlyArray<ScoredEntry & { day: string }>, today: number, minForecasts = LEADERBOARD_MIN_FORECASTS,
+): LeaderRow[] {
+  const steps = (day: string) => Math.max(0, Math.floor((today - dayFromIso(day)!) / RECENT_HALF_DAYS));
+  const usable = entries.filter((e) => dayFromIso(e.day) !== null);
+  const oldest = usable.reduce((n, e) => Math.max(n, steps(e.day)), 0);
+  const rows = rankLeaders(usable, minForecasts);
+  const weighted = new Map(rows.map((r) => [r.forecaster, { loss: 0n, weight: 0n }]));
+  for (const e of usable) {
+    const w = weighted.get(e.forecaster);
+    if (!w) continue;
+    const weight = 1n << BigInt(oldest - steps(e.day));
+    w.loss += e.loss * weight;
+    w.weight += weight;
+  }
+  // rankLeaders already put ties in their usual order, and sort is stable.
+  return rows.sort((a, b) => {
+    const [x, y] = [weighted.get(a.forecaster)!, weighted.get(b.forecaster)!];
+    const [left, right] = [x.loss * y.weight, y.loss * x.weight];
+    return left < right ? -1 : left > right ? 1 : 0;
   });
 }
 

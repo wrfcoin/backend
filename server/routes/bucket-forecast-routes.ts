@@ -25,7 +25,7 @@ import type { Query } from '../services/forecast-verification/observed-verificat
 import {
   ADDRESS_RE, BUCKET_COUNT, BUCKET_WIDTH_FP, CLOSE_OFFSET_S, DISPLAY_UNIT, LEADERBOARD_MIN_FORECASTS, LEADERBOARD_WINDOWS,
   bucketForecastsEnabled, bucketLabels, dayIso, fpToC, fpToF, localDayAt, openStationEntries, parseForecastInput, probsFitQuestion,
-  rankLeaders, walletSchemes,
+  RECENT_HALF_DAYS, rankLeaders, rankLeadersRecent, walletSchemes,
 } from '../services/bucket-forecast/bucket-forecast.js';
 import { sqlBucketStore, type BucketStore, type Question } from '../services/bucket-forecast/bucket-forecast-store.js';
 
@@ -200,9 +200,12 @@ export function createBucketForecastRouter(deps: BucketForecastRouterDeps = {}):
   router.get('/leaderboard', handle(async (req, res, store) => {
     const window = Number(req.query.window ?? 7);
     if (!(LEADERBOARD_WINDOWS as readonly number[]).includes(window)) return fail(res, 400, 'VALIDATION_ERROR', `window must be one of ${LEADERBOARD_WINDOWS.join(', ')}`);
+    const order = req.query.order ?? 'all';
+    if (order !== 'all' && order !== 'recent') return fail(res, 400, 'VALIDATION_ERROR', 'order must be all or recent');
     const nowSec = Math.floor(now() / 1000);
     const toDay = Math.floor(nowSec / 86_400);
-    const rows = rankLeaders(await store.scoredSince(dayIso(toDay - window), dayIso(toDay)));
+    const scored = await store.scoredSince(dayIso(toDay - window), dayIso(toDay));
+    const rows = order === 'recent' ? rankLeadersRecent(scored, toDay) : rankLeaders(scored);
     const key = await getProfileKey();
     res.json({
       window, minForecasts: LEADERBOARD_MIN_FORECASTS,
@@ -211,6 +214,7 @@ export function createBucketForecastRouter(deps: BucketForecastRouterDeps = {}):
         // Display only: the order comes from the exact mean loss.
         meanPoints: Math.round(r.pointsSum / r.forecasts),
       })),
+      ...(order === 'recent' ? { order, recentHalfDays: RECENT_HALF_DAYS } : {}),
       note: POINTS_NOTE,
     });
   }));

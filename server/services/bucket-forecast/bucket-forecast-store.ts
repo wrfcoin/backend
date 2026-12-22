@@ -50,7 +50,7 @@ export interface BucketStore {
   /** Newest settled high of a window starting in [sinceStart, beforeStart). */
   latestHigh(stationId: string, sinceStart: number, beforeStart: number): Promise<bigint | null>;
   mine(forecaster: string, limit: number): Promise<StoredForecast[]>;
-  scoredSince(fromDay: string, toDay: string): Promise<Array<{ forecaster: string; loss: bigint; points: number }>>;
+  scoredSince(fromDay: string, toDay: string): Promise<Array<{ forecaster: string; loss: bigint; points: number; day: string }>>;
 }
 
 const big = (v: unknown): bigint | null => (v === null || v === undefined ? null : BigInt(String(v)));
@@ -183,10 +183,10 @@ export function sqlBucketStore(query: Query): BucketStore {
       }));
     },
     async scoredSince(fromDay, toDay) {
-      return (await query(`SELECT f.forecaster, f.loss, f.points FROM bucket_forecasts f
+      return (await query(`SELECT f.forecaster, f.loss, f.points, f.day::text AS day FROM bucket_forecasts f
         JOIN bucket_questions q ON q.station_id = f.station_id AND q.day = f.day
         WHERE q.status = 'settled' AND f.loss IS NOT NULL AND f.day >= $1::date AND f.day <= $2::date`, [fromDay, toDay])).rows
-        .map((r) => ({ forecaster: String(r.forecaster), loss: BigInt(String(r.loss)), points: Number(r.points) }));
+        .map((r) => ({ forecaster: String(r.forecaster), loss: BigInt(String(r.loss)), points: Number(r.points), day: isoDay(r.day) }));
     },
   };
   return store;
