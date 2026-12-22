@@ -76,7 +76,6 @@ const QUARANTINE = [
   { pattern: "/__tests__/sybil-detection-routes\\.test\\.ts$", category: "failing-on-main", file: "__tests__/sybil-detection-routes.test.ts", signature: "<no-signature>" },
   { pattern: "/__tests__/weather-ingest-edge-cases\\.test\\.ts$", category: "assertion-drift", file: "__tests__/weather-ingest-edge-cases.test.ts", signature: "expect(received)" },
   { pattern: "/__tests__/weather-streak\\.test\\.ts$", category: "failing-on-main", file: "__tests__/weather-streak.test.ts", signature: "<no-signature>" },
-  { pattern: "/__tests__/wormhole-bridge\\.test\\.ts$", category: "stale-module-ref", file: "__tests__/wormhole-bridge.test.ts", signature: "Cannot find module '@solana/web3.js'" },
   { pattern: "/__tests__/wormhole-transfer-routes\\.test\\.ts$", category: "failing-on-main", file: "__tests__/wormhole-transfer-routes.test.ts", signature: "<no-signature>" },
 
   // backend#907: server/__tests__/ suites, newly discovered by CI. 19 of 24
