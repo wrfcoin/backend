@@ -36,6 +36,7 @@ process.env.JWT_SECRET = SECRET; delete process.env.JWT_PUBLIC_KEY_PATH;
 const { authenticateJWT, requireRole, requirePermission } = require('../../server/middleware/auth');
 const { createRateLimiter } = require('../../shared/middleware/communication-middleware');
 const { resolveSyncActor } = require('../../server/services/state-sync-orchestration');
+const { simulateGovernanceAction, simulateRewardDistribution } = require('../../server/controllers/simulationController');
 const governance = require('../../server/routes/governance-routes').default;
 function token(roles: any, extra: any = {}) {
   return jwt.sign({ sub: ADDRESS, address: ADDRESS, id: 'test-A15-user', userId: 'test-A15-user',
@@ -48,6 +49,8 @@ function app() {
   a.get('/role/validator', authenticateJWT, requireRole(['validator']), (_q, s) => s.json({ ok: true }));
   a.get('/permission', authenticateJWT, requirePermission('private:read'), (_q, s) => s.json({ ok: true }));
   a.get('/limited', authenticateJWT, createRateLimiter({ max: 1, windowMs: 60000 }), (_q, s) => s.json({ ok: true }));
+  a.post('/simulate/governance', authenticateJWT, simulateGovernanceAction);
+  a.post('/simulate/reward', authenticateJWT, simulateRewardDistribution);
   a.use('/governance', governance); return a;
 }
 beforeEach(() => {
@@ -92,6 +95,37 @@ it('state sync keeps array admins and its existing wallet/operator contract', ()
 it.each(['notadmin', [1, null, { admin: true }]])('state sync safely treats malformed roles=%j as an observer', roles => {
   const actor = resolveSyncActor({ authorization: `Bearer ${token(roles)}` });
   expect(actor.role).toBe('observer'); expect(actor.permissions.has('sync:operate')).toBe(false);
+});
+const simulations = [
+  ['/simulate/governance', 'execute', { proposalId: 'proposal' }],
+  ['/simulate/governance', 'cancel', { proposalId: 'proposal' }],
+  ['/simulate/reward', 'setRate', { rewardType: 'weather_data', amount: 2 }],
+] as const;
+it.each(simulations)('simulation %s %s refuses malformed/absent/non-admin roles', async (endpoint, operation, params) => {
+  const a = app();
+  for (const roles of malformed) {
+    const res = await request(a).post(endpoint).set('authorization', `Bearer ${token(roles)}`).send({ operation, params, callerAddress: ADDRESS });
+    expect(res.status).toBe(200); expect(res.body.data.wouldSucceed).toBe(false);
+    expect(res.body.data.errorCodes).toContain('SIM_MISSING_ROLE');
+  }
+  const admin = await request(a).post(endpoint).set('authorization', `Bearer ${token(['admin'])}`).send({ operation, params, callerAddress: ADDRESS });
+  expect(admin.status).toBe(200); expect(admin.body.data.wouldSucceed).toBe(true);
+});
+const ordinarySimulations = [
+  ['/simulate/governance', 'createProposal', { title: 'test', description: 'test proposal' }, 'user'],
+  ['/simulate/reward', 'distribute', { recipientAddress: OTHER, amount: 2 }, 'operator'],
+] as const;
+it.each(ordinarySimulations)('simulation %s %s requires an allowed array role', async (endpoint, operation, params, ordinaryRole) => {
+  const a = app();
+  for (const roles of malformed) {
+    const res = await request(a).post(endpoint).set('authorization', `Bearer ${token(roles)}`).send({ operation, params, callerAddress: ADDRESS });
+    expect(res.status).toBe(200); expect(res.body.data.wouldSucceed).toBe(false);
+    expect(res.body.data.errorCodes).toContain('SIM_MISSING_ROLE');
+  }
+  for (const roles of [['admin'], [ordinaryRole]]) {
+    const res = await request(a).post(endpoint).set('authorization', `Bearer ${token(roles)}`).send({ operation, params, callerAddress: ADDRESS });
+    expect(res.status).toBe(200); expect(res.body.data.wouldSucceed).toBe(true);
+  }
 });
 const lifecycle = [
   ['activate', 'DEPOSIT'], ['finalize', 'VOTING'], ['execute', 'PASSED'], ['', 'DEPOSIT'],
