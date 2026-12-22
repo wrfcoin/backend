@@ -46,6 +46,7 @@
  * WRFCOIN_READER_TOKEN.
  */
 import type { ChainTailReader } from './chain-station-tail.js';
+import { displayHumidityAndDewpoint } from '../utils/display-values.js';
 import { CLOSE_WITHIN, cell, median } from './station-compare.js';
 import { nodeJobReadsPerMinute, processNodeReadClock, reserveNodeReads, type NodeReadClock } from './node-read-pacer.js';
 import { createChainTailReader, type Core4Fetch } from './chain-station-tail.js';
@@ -275,7 +276,7 @@ export function readingFromTailItem(item: Record<string, unknown> | undefined) {
   if (observedAt === null) return null;
   const v = item.values && typeof item.values === 'object' ? item.values as Record<string, unknown> : {};
   const t = finite(v.temperature_c);
-  const h = finite(v.humidity_percent);
+  const h = displayHumidityAndDewpoint(item).humidityPct;
   const p = finite(v.pressure_hpa);
   return {
     observedAt,
