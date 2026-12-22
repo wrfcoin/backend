@@ -5,6 +5,8 @@
  *                                              National Weather Service station over 30 days
  *   GET /api/stations/:alias/site-check        a private hint that the station's readings have
  *                                              started to look like a different place
+ *   GET /api/stations/:alias/reading-check     private advice when recent readings look like a
+ *                                              sensor needs attention
  *
  * Owner only. A comparison over time says things like "this station usually reads 3 degrees
  * warm", which is for the person who runs the station, not for the public page. The caller must
@@ -22,7 +24,9 @@
  *
  * compare/history: OFF unless STATION_COMPARE_HISTORY_ENABLED=true (needs migration 0046, see
  * services/station-compare-history.ts). site-check: OFF unless STATION_SITE_CHECK_ENABLED=true
- * (reads the same table, see services/station-site-check.ts).
+ * (reads the same table, see services/station-site-check.ts). reading-check: OFF unless
+ * STATION_READING_CHECK_ENABLED=true (newest chain readings, plus the same table when
+ * compare/history is on, see services/station-reading-check.ts).
  */
 import express from 'express';
 import { peekWalletSubject } from '../middleware/authMiddleware.js';
@@ -36,6 +40,8 @@ import {
   type Query,
 } from '../services/station-compare-history.js';
 import { BEFORE_DAYS, RECENT_DAYS, checkSite, stationSiteCheckEnabled } from '../services/station-site-check.js';
+import { SAMPLE_DAYS, checkReadings, stationReadingCheckEnabled } from '../services/station-reading-check.js';
+import { getDefaultChainTailReader, type ChainTailReader } from '../services/chain-station-tail.js';
 
 type DbExecutor = { execute: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> };
 
@@ -53,6 +59,9 @@ export function createStationOwnerInsightsRouter(deps: {
   isOperator?: (req: express.Request) => boolean;
   historyEnabled?: () => boolean;
   siteCheckEnabled?: () => boolean;
+  readingCheckEnabled?: () => boolean;
+  /** Newest chain readings; the process-wide cached reader the station page already uses. */
+  chainTail?: Pick<ChainTailReader, 'latest'>;
   limits?: { readPerIp?: number; windowMs?: number };
 } = {}): express.Router {
   const router = express.Router();
@@ -65,6 +74,8 @@ export function createStationOwnerInsightsRouter(deps: {
   const isOperator = deps.isOperator ?? ((req: express.Request) => hasOperatorToken(req));
   const historyEnabled = deps.historyEnabled ?? stationCompareHistoryEnabled;
   const siteCheckEnabled = deps.siteCheckEnabled ?? stationSiteCheckEnabled;
+  const readingCheckEnabled = deps.readingCheckEnabled ?? stationReadingCheckEnabled;
+  const chainTail = deps.chainTail ?? getDefaultChainTailReader();
   const readPerIp = createWindowCounter(deps.limits?.readPerIp ?? 60, deps.limits?.windowMs ?? 15 * 60_000, now);
 
   /**
@@ -122,6 +133,19 @@ export function createStationOwnerInsightsRouter(deps: {
     if (stationId === null) return;
     const samples = await readSamples(query, stationId, now(), BEFORE_DAYS + RECENT_DAYS + 1);
     res.json({ ...checkSite(samples, Math.floor(now() / 1000)), source: 'core4+nws' });
+  }));
+
+  router.get('/stations/:stationId/reading-check', failSafe(async (req, res) => {
+    const stationId = await ownedStation(req, res, readingCheckEnabled);
+    if (stationId === null) return;
+    const tail = await chainTail.latest(stationId);
+    if (tail.kind !== 'ok') throw new Error('chain readings unavailable');
+    // Without the hourly pairs (sampler off, or its table missing) the other checks still run, and
+    // the answer lists the ones that could not.
+    const samples = historyEnabled()
+      ? await readSamples(query, stationId, now(), SAMPLE_DAYS).catch(() => null)
+      : null;
+    res.json({ ...checkReadings(tail.items, samples, Math.floor(now() / 1000)), source: samples === null ? 'core4' : 'core4+nws' });
   }));
 
   return router;
