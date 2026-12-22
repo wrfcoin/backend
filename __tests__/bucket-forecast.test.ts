@@ -9,7 +9,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from '@jest/glo
 import { DAY_S, localDayStart, scoreBuckets } from '../server/services/forecast-score/bucket-score';
 import {
   BUCKET_COUNT, CLOSE_OFFSET_S, DEFAULT_WALLET_SCHEMES, LEADERBOARD_MIN_FORECASTS, SETTLE_DELAY_S, bucketLabels, dayFromIso, dayIso, floorTo, fpToF,
-  localDayAt, lonTenths, openStationEntries, parseForecastInput, questionAround, questionTimes, rankLeaders, walletSchemes,
+  localDayAt, lonTenths, openStationEntries, parseForecastInput, questionAround, questionTimes, rankLeaders, rankLeadersRecent, walletSchemes,
 } from '../server/services/bucket-forecast/bucket-forecast';
 import type { BucketStore, Question, StationDay, StoredForecast, OpenStation } from '../server/services/bucket-forecast/bucket-forecast-store';
 import { sqlBucketStore } from '../server/services/bucket-forecast/bucket-forecast-store';
@@ -94,6 +94,23 @@ describe('settings and pure logic', () => {
     const exact = rankLeaders([big(W1, x), big(W1, x), big(W1, x + 1n), big(W2, x), big(W2, x), big(W2, x)]);
     expect(exact.map((r) => r.forecaster)).toEqual([W2, W1]);
   });
+
+  it('recent order: results count half as much for each full week of age, exactly', () => {
+    const e = (forecaster: string, loss: bigint, age: number) => ({ forecaster, loss, points: 0, day: dayIso(D0 - age) });
+    const improving = [e(W1, 0n, 1), e(W1, 90n, 15), e(W1, 90n, 16)]; // plain mean 60; weighted (0*4 + 90 + 90) / 6 = 30
+    const fading = [e(W2, 60n, 1), e(W2, 0n, 15), e(W2, 0n, 16)]; //     plain mean 20; weighted 240 / 6 = 40
+    const entries = [...improving, ...fading, e(W3, 0n, 1), e(W3, 0n, 2)]; // W3 has too few to be ranked
+    expect(rankLeaders(entries).map((r) => r.forecaster)).toEqual([W2, W1]);
+    expect(rankLeadersRecent(entries, D0).map((r) => r.forecaster)).toEqual([W1, W2]);
+    // Day 6 still counts in full and day 7 counts half.
+    const edge = (age: number) => rankLeadersRecent([e(W1, 12n, age), e(W1, 0n, 7), e(W1, 0n, 7), e(W2, 5n, 0), e(W2, 5n, 0), e(W2, 5n, 0)], D0).map((r) => r.forecaster);
+    expect(edge(6)).toEqual([W2, W1]); // 24 / 4 = 6 > 5
+    expect(edge(7)).toEqual([W1, W2]); // 12 / 3 = 4 < 5
+    // Exact above 2^53, and equal results keep the usual tie order.
+    const x = 2n ** 55n;
+    expect(rankLeadersRecent([e(W1, x, 0), e(W1, x, 0), e(W1, x + 1n, 0), e(W2, x, 0), e(W2, x, 0), e(W2, x, 0)], D0).map((r) => r.forecaster)).toEqual([W2, W1]);
+    expect(rankLeadersRecent([e(W2, 5n, 0), e(W2, 5n, 0), e(W2, 5n, 0), e(W1, 5n, 0), e(W1, 5n, 0), e(W1, 5n, 0)], D0).map((r) => r.forecaster)).toEqual([W1, W2]);
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------
@@ -153,7 +170,7 @@ function memoryStore(stations: OpenStation[] = [ST]) {
       const out = [];
       for (const [key, f] of forecasts) {
         const d = key.split('|')[1];
-        if (f.score && d >= from && d <= to) out.push({ forecaster: f.forecaster, loss: f.score.loss, points: f.score.points });
+        if (f.score && d >= from && d <= to) out.push({ forecaster: f.forecaster, loss: f.score.loss, points: f.score.points, day: d });
       }
       return out;
     },
@@ -293,6 +310,12 @@ describe('routes', () => {
     expect(lb.body.leaders.map((l: any) => l.profileKey)).toEqual([W1, W2, W3].map((w) => `c_${w.slice(2, 26)}`));
     expect(lb.body.leaders[0]).toMatchObject({ rank: 1, forecasts: 3, meanPoints: 1_000_000 });
     expect(JSON.stringify(lb.body)).not.toMatch(/0x/);
+    expect(lb.body).not.toHaveProperty('order');
+    const recent = await request(app()).get('/api/bucket-forecasts/leaderboard?window=30&order=recent');
+    expect(recent.body).toMatchObject({ window: 30, order: 'recent', recentHalfDays: 7 });
+    expect(recent.body.leaders).toHaveLength(3);
+    expect(JSON.stringify(recent.body)).not.toMatch(/0x/);
+    expect((await request(app()).get('/api/bucket-forecasts/leaderboard?window=7&order=best')).status).toBe(400);
     expect((await request(app()).get('/api/bucket-forecasts/leaderboard?window=9')).status).toBe(400);
     expect((await request(app()).get('/api/bucket-forecasts/questions')).body.questions.find((x: any) => x.day === dayIso(D0 + 3))?.result ?? null).toBeNull();
   });
@@ -519,7 +542,7 @@ const PG_URL = process.env.BACKFILL_TEST_PG_URL;
       question: { status: 'settled', highFp: 50n, outcome: 4, closesAt: t.closesAt, loFp: -300n, widthFp: 100n, count: 8 } });
     expect(mine[0].submittedAt).toBe(t.closesAt - 5);
     const rows = await store.scoredSince(dayIso(D0 - 1), dayIso(D0));
-    expect(rows.sort((a, b) => (a.forecaster < b.forecaster ? -1 : 1))).toEqual(scores.map((s) => ({ forecaster: s.forecaster, loss: s.loss, points: s.points })));
+    expect(rows.sort((a, b) => (a.forecaster < b.forecaster ? -1 : 1))).toEqual(scores.map((s) => ({ forecaster: s.forecaster, loss: s.loss, points: s.points, day })));
 
     const s2 = localDayStart(LON, D0 - 2);
     const s1 = localDayStart(LON, D0 - 1);
