@@ -365,6 +365,13 @@
       "when": 1793600000000,
       "tag": "0051_weather_daily_release_cursor",
       "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "5",
+      "when": 1793700000000,
+      "tag": "0052_station_archive_consent",
+      "breakpoints": true
     }
   ]
 }

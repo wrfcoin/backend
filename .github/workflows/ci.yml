@@ -136,6 +136,8 @@ jobs:
           # missing URL a failure instead of a silent skip.
           MOBILE_STATION_PG_URL: postgresql://postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/backend_ci
           MOBILE_STATION_REQUIRE_PG: "1"
+          # The archive consent table suite uses BACKFILL_TEST_PG_URL; a missing URL fails instead of skipping.
+          STATION_ARCHIVE_REQUIRE_PG: "1"
         run: npm test -- --maxWorkers=2
       - name: Real-PostgreSQL achievement payout nonce and caps (must run)
         env:
