@@ -54,6 +54,13 @@ Reason codes:
 - `CAL_ISSUER_UNTRUSTED_ROOT`
 - `CAL_ARTIFACT_CLONED`
 
+## API Surfaces
+
+- `POST /api/calibration-attestations/verify`
+- `GET /api/calibration-attestations/status/:verificationId`
+- `GET /api/calibration-attestations/status/by-commit/:commitId`
+- `GET /api/indexer/calibration-attestations/verification-summaries`
+
 ## Trust Root Configuration
 
 ### Trust roots
