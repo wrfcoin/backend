@@ -166,7 +166,7 @@
     "minimatch@^9.0.0": "9.0.7",
     "minimatch@^3.0.0": "3.1.4",
     "nanoid@5.x": "5.1.16",
-    "protobufjs@7.x": "7.6.5",
+    "protobufjs@7.x": "7.6.6",
     "@apollo/server": {
       "@graphql-tools/utils": "12.1.0"
     },
