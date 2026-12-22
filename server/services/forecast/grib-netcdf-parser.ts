@@ -72,22 +72,27 @@ export class GribNetcdfParser {
     return this.extractGrid(jsonOutput, 'netcdf4', variable);
   }
 
+  async parseGrid(
+    filePath: string,
+    variable: Variable,
+    sourceFormat: 'grib2' | 'netcdf4'
+  ): Promise<ForecastGrid> {
+    switch (sourceFormat) {
+      case 'grib2':
+        return this.parseGrib2(filePath, variable);
+      case 'netcdf4':
+        return this.parseNetcdf4(filePath, variable);
+      default:
+        throw new Error(`Unsupported sourceFormat: ${sourceFormat}`);
+    }
+  }
+
   async extractVariableToJson(
     filePath: string,
     variable: Variable,
     sourceFormat: 'grib2' | 'netcdf4'
   ): Promise<Record<string, unknown>> {
-    let grid: ForecastGrid;
-    switch (sourceFormat) {
-      case 'grib2':
-        grid = await this.parseGrib2(filePath, variable);
-        break;
-      case 'netcdf4':
-        grid = await this.parseNetcdf4(filePath, variable);
-        break;
-      default:
-        throw new Error(`Unsupported sourceFormat: ${sourceFormat}`);
-    }
+    const grid = await this.parseGrid(filePath, variable, sourceFormat);
 
     return {
       sourceFormat: grid.sourceFormat,
@@ -119,6 +124,27 @@ export class GribNetcdfParser {
       }
     }
     return points;
+  }
+
+  /**
+   * One CSV line per grid cell. Latitude and longitude stay empty when the file
+   * doesn't give them for a regular lat/lon grid.
+   */
+  toCsv(grid: ForecastGrid): string {
+    const regular = grid.projection === 'latlon';
+    const lines = ['row,column,latitude,longitude,variable,value,units'];
+    grid.values.forEach((row, y) => {
+      row.forEach((value, x) => {
+        const latitude = regular ? grid.latitudes?.[y] : undefined;
+        const longitude = regular ? grid.longitudes?.[x] : undefined;
+        lines.push(
+          [y, x, latitude ?? '', longitude ?? '', grid.variable, value, grid.units]
+            .map(csvField)
+            .join(',')
+        );
+      });
+    });
+    return lines.join('\n');
   }
 
   gridIndexToLatLon(
@@ -292,6 +318,11 @@ export function detectSourceFormatFromExtension(filePath: string): 'grib2' | 'ne
     return 'netcdf4';
   }
   throw new Error(`Unable to detect source format from extension: ${ext}`);
+}
+
+function csvField(value: string | number): string {
+  const text = String(value);
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
 function toObject(value: unknown): Record<string, any> | null {
