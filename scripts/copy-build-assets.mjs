@@ -18,9 +18,7 @@ const runtimeSourceDirs = [
   'src',
   // Root-level `utils/` was missing, so CommonJS modules there got no `.cjs`
   // shim and ESM importers of them were unloadable in the build — the same
-  // defect class as #935's `error-response.js`, in two more places
-  // (automatedRegulatoryReportingController, automated-regulatory-reporting-service
-  // both import `utils/privacy-preserving-logger.js`).
+  // defect class as #935's `error-response.js`.
   'utils',
 ];
 // hsm-signer.ts loads this CommonJS implementation at runtime. The production
