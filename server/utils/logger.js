@@ -8,6 +8,7 @@
 const winston = require('winston');
 const path = require('path');
 const fs = require('fs');
+const { maskLogLine } = require('./mask-secret-text');
 const disableFileLogTransports =
   process.env.DISABLE_FILE_LOG_TRANSPORTS === 'true';
 const silentLogs = process.env.SILENT_LOGS === 'true';
@@ -27,12 +28,14 @@ const consoleFormat = winston.format.combine(
       `${timestamp} [${level}] ${message} ${
         Object.keys(meta).length ? JSON.stringify(meta) : ''
       }`
-  )
+  ),
+  maskLogLine
 );
 
 const fileFormat = winston.format.combine(
   winston.format.timestamp(),
-  winston.format.json()
+  winston.format.json(),
+  maskLogLine
 );
 
 function buildTransports(service = null) {
