@@ -109,6 +109,7 @@
     "/api/stations/:stationId/observations",
     "/api/stations/:stationId/ownership",
     "/api/stations/:stationId/quality",
+    "/api/stations/:stationId/reading-check",
     "/api/stations/:stationId/reward-trail",
     "/api/stations/:stationId/site-check",
     "/api/stations/:stationId/submissions",
