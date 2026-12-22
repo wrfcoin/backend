@@ -15,6 +15,7 @@ import fs from 'fs';
 import { AsyncLocalStorage } from 'async_hooks';
 import { trace, SpanContext, context as otelContext } from '@opentelemetry/api';
 import { recordLogMetric } from './metrics.js';
+import { maskLogLine } from './mask-secret-text.js';
 
 // Async context storage for request correlation
 export const asyncLocalStorage = new AsyncLocalStorage<Map<string, any>>();
@@ -560,7 +561,8 @@ const enhancedLogFormat = winston.format.printf(
 const consoleFormat = winston.format.combine(
   winston.format.colorize(),
   winston.format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss.SSS' }),
-  enhancedLogFormat
+  enhancedLogFormat,
+  maskLogLine
 );
 
 // File format with JSON structure and correlation tracking
@@ -574,7 +576,8 @@ const fileFormat = winston.format.combine(
       info.correlationId = getCorrelationId();
     }
     return JSON.stringify(maskSensitiveData(info));
-  })
+  }),
+  maskLogLine
 );
 
 // Performance-optimized format for high-volume logs
@@ -592,7 +595,8 @@ const performanceFormat = winston.format.combine(
       operation: info.operation,
       duration: info.duration,
     }));
-  })
+  }),
+  maskLogLine
 );
 
 // Security audit format with enhanced tracking
@@ -614,7 +618,8 @@ const securityFormat = winston.format.combine(
       success: info.success,
       riskScore: info.riskScore,
     }));
-  })
+  }),
+  maskLogLine
 );
 
 // Environment-specific configuration
