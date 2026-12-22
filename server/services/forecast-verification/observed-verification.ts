@@ -25,6 +25,7 @@
  * The job is OFF unless FORECAST_VERIFICATION_ENABLED=true and reads the node with WRFCOIN_READER_TOKEN.
  */
 import { FORECAST_VARIABLES, type ForecastVariable, type Core4Get, type Core4Response, type ForecastRecord } from '../forecast-commit-record.js';
+import { measuredItem } from '../../utils/measured-values.js';
 
 export type Query = (sql: string, params?: unknown[]) => Promise<{ rows: any[] }>;
 
@@ -149,7 +150,8 @@ export async function stationReadings(get: Core4Get, stationId: string, fromHeig
     if (calls >= maxCalls) throw new ChainReadError();
     const data = await must(get, `/transactions/contributions/${encodeURIComponent(stationId)}/observations`, { after, offset, limit: 100 });
     if (!Array.isArray(data.items)) throw new ChainReadError();
-    for (const item of data.items) {
+    for (const raw of data.items) {
+      const item = measuredItem(stationId, raw); // a phone's filler 0 is never truth
       const height = safeInt(item?.height);
       const observedAt = safeInt(item?.observed_at);
       if (height === null || observedAt === null || height < fromHeight || height > toHeight || typeof item.commit_id !== 'string') continue;

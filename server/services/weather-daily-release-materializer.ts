@@ -19,6 +19,7 @@
  *     finite temperature in `[MIN_TEMPERATURE_C, MAX_TEMPERATURE_C]`,
  *     `observed_at` inside UTC day D, and `block_timestamp <= D_end + grace` are
  *     counted.
+ *   - Phone filler is left out: a 0 C the phone did not measure (utils/measured-values.ts).
  *   - `MIN_DAY_CONTRIBUTORS` (5) counts distinct `owner_address` (not station_id
  *     alone) so one operator with 5 stations in a cell cannot defeat k-anonymity.
  *   - Sub-threshold cells are written as immutable all-NULL rows so they stay
@@ -26,6 +27,7 @@
  *     to 0.5 C and bucket counts down to multiples of 10.
  */
 import { nodeHttpFetch } from '../../shared/core4-node-http.js';
+import { isPhoneFiller } from '../utils/measured-values.js';
 import {
   DAY_CUTOFF_MARGIN_SECONDS,
   MAX_TEMPERATURE_C,
@@ -53,6 +55,8 @@ export interface ChainObservationItem {
   blockTimestampMs: number;
   observedAtMs: number;
   temperatureC: number;
+  /** A phone's temperature that was not measured (utils/measured-values.ts). */
+  phoneFiller?: boolean;
   provenanceClass: string | null;
   hasQuorum: boolean;
 }
@@ -193,6 +197,7 @@ function parseItem(raw: unknown): ChainObservationItem | null {
     blockTimestampMs,
     observedAtMs,
     temperatureC,
+    phoneFiller: isPhoneFiller(stationId, { values: { temperature_c: temperatureC }, phone_filler: r.phone_filler }),
     provenanceClass,
     hasQuorum,
   };
@@ -313,6 +318,8 @@ export function aggregateDailyReleases(
   for (const obs of observations) {
     if (obs.height > settledHeight) continue;
     if (obs.provenanceClass !== 'real' || !obs.hasQuorum) continue;
+    // Filtered here, not in parseItem: the reading still moves the scan cursor.
+    if (obs.phoneFiller) continue;
     if (!Number.isFinite(obs.temperatureC) || obs.temperatureC < MIN_TEMPERATURE_C || obs.temperatureC > MAX_TEMPERATURE_C) {
       continue;
     }

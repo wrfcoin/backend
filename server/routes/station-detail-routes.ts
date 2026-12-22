@@ -10,6 +10,7 @@ import {
 } from '../services/address-lifetime-earned.js';
 import { peekWalletSubject } from '../middleware/authMiddleware.js';
 import { displayHumidityAndDewpoint, plausibleDewpoint } from '../utils/display-values.js';
+import { measuredItem } from '../utils/measured-values.js';
 import { readUptime, stationUptimeEnabled } from '../services/station-uptime.js';
 import { hasOperatorOrReaderToken } from '../middleware/operator-token-auth.js';
 import { isStationAlias, resolveStationAlias, scrubRawId as scrubRawIdImpl } from '../utils/station-alias.js';
@@ -567,6 +568,7 @@ export function createStationDetailRouter(deps: {
           return send(res, {
             observations: window.items
               .slice(0, limit)
+              .map((item) => measuredItem(stationId, item))
               .map(res.locals.anonymous ? anonymousCore4Observation : core4Observation),
             source: 'core4',
             order: 'ascending-height',

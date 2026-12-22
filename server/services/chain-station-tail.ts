@@ -35,6 +35,7 @@
  */
 
 import { fetchCore4Json as defaultFetchCore4Json } from '../../shared/core4-route-client.js';
+import { measuredItem } from '../utils/measured-values.js';
 
 type Row = Record<string, unknown>;
 type Core4Result = { ok: boolean; status: number; payload: any };
@@ -173,7 +174,7 @@ export function createChainTailReader(deps: {
       }
       const window = parseWindow(upstream.payload);
       if (!window) throw new StopRead({ kind: 'mismatch' });
-      return window;
+      return { ...window, items: window.items.map((item) => measuredItem(stationId, item)) };
     }
 
     try {

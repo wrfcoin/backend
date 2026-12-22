@@ -38,6 +38,7 @@
 import express, { type Request, type RequestHandler, type Response } from 'express';
 import { isStationAlias, resolveStationAlias, scrubRawId as scrubRawIdImpl } from '../utils/station-alias.js';
 import { coarsenCoordinate as coarsenCoordinateImpl } from '../utils/anonymous-projection.js';
+import { measuredItem } from '../utils/measured-values.js';
 
 const scrubRawId = scrubRawIdImpl as <T>(value: T, rawId: string) => T;
 const coarsenCoordinate = coarsenCoordinateImpl as (value: unknown) => number | null;
@@ -312,7 +313,7 @@ export function createPublicStationHistoryRouter(deps: PublicStationHistoryDeps 
       }
       chainHeight = window.chainHeight;
       for (const item of window.items) {
-        const r = reading(item);
+        const r = reading(measuredItem(stationId, item));
         if (!r || r.height < params.fromHeight) continue;
         if (r.height > params.toHeight) { done = true; break; }
         observations.push(r);
