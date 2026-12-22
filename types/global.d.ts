@@ -59,18 +59,6 @@ declare module '@opentelemetry/auto-instrumentations-node' {
   export function getNodeAutoInstrumentations(config?: any): any[];
 }
 
-declare module 'merkletreejs' {
-  export default class MerkleTree {
-    constructor(leaves: Buffer[], hashFunction: (...args: any[]) => Buffer, options?: any);
-    getRoot(): Buffer;
-    getProof(leaf: Buffer): any[];
-    verify(proof: any[], leaf: Buffer, root: Buffer): boolean;
-    getHexRoot(): string;
-    getHexProof(leaf: Buffer): string[];
-    static verify(proof: any[], leaf: Buffer, root: Buffer, hashFunction: (...args: any[]) => Buffer): boolean;
-  }
-}
-
 declare module 'isomorphic-dompurify' {
   const DOMPurify: {
     sanitize(source: string, config?: any): string;
