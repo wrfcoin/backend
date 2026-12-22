@@ -532,6 +532,12 @@ function isFiniteNumber(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v);
 }
 
+/** Number('') is 0, so blank text must be refused before it is converted. */
+function parseCoordinate(v: unknown): unknown {
+  if (typeof v !== 'string') return v;
+  return v.trim() === '' ? undefined : Number(v);
+}
+
 /** The registration grid: 0.1 degree (~11 km), the public and phone grid. */
 export const REGISTRATION_COORDINATE_DECIMALS = 1;
 export function toRegistrationGrid(value: number): number {
@@ -558,8 +564,8 @@ export async function registerStation(
   const ownerAddress = normalizeOwnerAddress(rawOwnerAddress);
 
   const name = typeof input.name === 'string' ? input.name.trim() : '';
-  const inputLatitude = typeof input.latitude === 'string' ? Number(input.latitude) : input.latitude;
-  const inputLongitude = typeof input.longitude === 'string' ? Number(input.longitude) : input.longitude;
+  const inputLatitude = parseCoordinate(input.latitude);
+  const inputLongitude = parseCoordinate(input.longitude);
   const provider = typeof input.provider === 'string' && input.provider ? input.provider : 'ambient';
   const location = typeof input.location === 'string' && input.location.trim() ? input.location.trim() : null;
   const hardware = typeof input.hardware === 'string' ? input.hardware : null;

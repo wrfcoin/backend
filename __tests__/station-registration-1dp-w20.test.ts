@@ -82,6 +82,23 @@ describe('station registration at 0.1 degree (W20)', () => {
     expect(insert?.params[3]).toBe(10.1);
   });
 
+  it.each([
+    ['blank text', '', ''],
+    ['spaces', '  ', '  '],
+    ['blank latitude only', '', '20.9'],
+    ['blank longitude only', '10.1', ''],
+  ])('%s is refused', async (_label, latitude, longitude) => {
+    const { result, insert } = await register({ latitude, longitude });
+    expect(result.status).toBe(400);
+    expect(insert).toBeUndefined();
+  });
+
+  it('a typed zero is still a number', async () => {
+    for (const [latitude, longitude] of [[0, 32.5], ['51.5', '0']]) {
+      expect((await register({ latitude, longitude })).result.status).toBe(201);
+    }
+  });
+
   it('range validation still runs on the input, before rounding', async () => {
     for (const [latitude, longitude] of [[90.04, 0], [-90.04, 0], [0, 180.04], [0, -180.04], [91, 0]]) {
       const { result } = await register({ latitude, longitude });
