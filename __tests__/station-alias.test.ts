@@ -11,6 +11,9 @@ import express from 'express';
 import request from 'supertest';
 import postgres from 'postgres';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const {
   STATION_ALIAS_SQL,
@@ -422,5 +425,68 @@ describe('scrubRawId with very short ids', () => {
   test('the alias key is never scrubbed, even if its hex contains the id', () => {
     const alias = aliasOf('PWS-TEST-A'); // st_0e4f722514b9
     expect(scrub({ alias }, '0e4f72')).toEqual({ alias });
+  });
+});
+
+/**
+ * Station ids in this public repo must be invented. A real id can carry a person's name, so every word
+ * in an id-shaped string has to be on this list. Add a word only if it could not be anyone's name;
+ * use PWS-EXAMPLE-01 or PWS-TEST-01 when in doubt.
+ */
+const INVENTED_ID_WORDS = new Set([
+  'aaa alpha ambient another back basic bootstrap carbon commit davis doe duluth else email event',
+  'example existing family fine firstname fixture garden invalid jane janedoe legacy limited local',
+  'lon made mine mixed named non one other owned pending personal physics premium private privatename',
+  'public quant raw reader real reference review rooted secret shared sms soil some somebody someone',
+  'somewhere station status such sybil synthetic test theirs town validate weather wrf yard zed',
+].flatMap((line) => line.split(' ')));
+const DEVICE_WORDS = 'acurite|ambient|ecowitt|davis|netatmo|iris|station';
+
+/** The words of an id-shaped string that are not on the list. Numbers, short codes and hex are not names. */
+function nameLikeWords(id: string): string[] {
+  return id
+    .toLowerCase()
+    .split(/[-_]+/)
+    .filter((w) => /^[a-z]{3,}$/.test(w) && !/^[a-f]{12,}$/.test(w) && !INVENTED_ID_WORDS.has(w));
+}
+
+function nameLikeStationIds(text: string): string[] {
+  const found: string[] = [];
+  for (const [id] of text.matchAll(/\bPWS[-_][A-Za-z0-9_-]+/gi)) if (nameLikeWords(id.slice(4)).length) found.push(id);
+  // 'someone-acurite-1', "someone-town-station": the first word is where a name goes.
+  const quoted = new RegExp(`['"\`]((?!pws-)[a-z][a-z0-9]*(?:-[a-z0-9]+)*-(?:${DEVICE_WORDS})(?:-[a-z0-9]+)*)['"\`]`, 'gi');
+  for (const [, id] of text.matchAll(quoted)) if (nameLikeWords(id.split('-')[0]).length) found.push(id);
+  return found;
+}
+
+describe('station ids in the repo are invented', () => {
+  test('the check catches name-like ids and accepts invented ones', () => {
+    // Built from parts so this file passes its own check.
+    const name = ['zeb', 'ulon'].join('');
+    for (const bad of [`PWS-${name}-01`, `pws-duluth-${name}-ws5000`, `'${name}-acurite'`, `"${name}-duluth-station"`]) {
+      expect(nameLikeStationIds(`id: ${bad},`)).toHaveLength(1);
+    }
+    for (const ok of ['PWS-EXAMPLE-WS5000', 'pws-0123456789abcdef', 'pws-ffffffffffffffff', '"example-acurite"', '"test-station-1"']) {
+      expect(nameLikeStationIds(`id: ${ok},`)).toEqual([]);
+    }
+  });
+
+  test('no tracked file carries a name-like station id', () => {
+    const root = path.resolve(__dirname, '..');
+    const files = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+      .split('\0')
+      .filter((f) => /\.(ts|tsx|js|jsx|cjs|mjs|json|sql|ya?ml|md|sh|py|example)$/.test(f) && !f.endsWith('package-lock.json'));
+    expect(files.length).toBeGreaterThan(1000);
+    const offenders = files.flatMap((f) => {
+      let text: string;
+      try {
+        text = readFileSync(path.join(root, f), 'utf8');
+      } catch (error) {
+        if ((error as { code?: string }).code === 'ENOENT') return []; // deleted but not yet committed
+        throw error;
+      }
+      return nameLikeStationIds(text).map((id) => `${f}: ${id}`);
+    });
+    expect(offenders).toEqual([]);
   });
 });

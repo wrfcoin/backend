@@ -334,7 +334,7 @@ describe('GET /api/blockchain/blocks/:height', () => {
       { type: null },
       { type: null },
     ]);
-    expect(JSON.stringify(res.body.transactions)).not.toMatch(/0x7d29|0x1747|0xed36|PWS-|JON|STEVEN|n-secret|extra|sender|station_id/);
+    expect(JSON.stringify(res.body.transactions)).not.toMatch(/0x7d29|0x1747|0xed36|PWS-|EXAMPLE|n-secret|extra|sender|station_id/);
   });
 
   it('operator: raw transactions are unchanged', async () => {

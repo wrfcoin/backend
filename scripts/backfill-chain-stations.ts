@@ -1,7 +1,7 @@
 /**
  * Backfill `weather_stations` from the chain's station registry (backend#1250).
  *
- * Replaces the #788 stopgap `scripts/seed-jon-station.ts`, whose hard-coded
+ * Replaces the #788 single-station seed script, whose hard-coded
  * owner did not match the chain. The owner here is always read from the node's
  * canonical registration; the input file supplies only display name, location
  * label and coordinates (the chain read does not expose coordinates).

@@ -93,12 +93,12 @@ function chain(regs: Record<string, Partial<ChainStationRegistration> | null | E
   };
 }
 
-const JON = { stationId: 'PWS-TEST-A', name: 'Test A', location: 'Town, ST', latitude: 10.123456, longitude: -20.987654, stationType: 'WS-5000' };
+const STATION_A = { stationId: 'PWS-TEST-A', name: 'Test A', location: 'Town, ST', latitude: 10.123456, longitude: -20.987654, stationType: 'WS-5000' };
 
 describe('backend#1250 chain station backfill', () => {
   test('inserts a chain-registered station with the CHAIN owner, then is idempotent', async () => {
     const { pool, rows, writes } = tablePool();
-    const plan = await planBackfill([JON], chain({ 'PWS-TEST-A': {} }), pool);
+    const plan = await planBackfill([STATION_A], chain({ 'PWS-TEST-A': {} }), pool);
     expect(plan.map((p) => p.action)).toEqual(['insert']);
     const res = await applyBackfill(plan, pool);
     expect(res[0].written).toBe(true);
@@ -108,16 +108,16 @@ describe('backend#1250 chain station backfill', () => {
     expect(row.longitude).toBe(-21);
     expect(row.metadata).toMatchObject({ source: 'chain-backfill', provenanceClass: 'real', chainObservedAtHeight: 24380 });
 
-    const again = await planBackfill([JON], chain({ 'PWS-TEST-A': {} }), pool);
+    const again = await planBackfill([STATION_A], chain({ 'PWS-TEST-A': {} }), pool);
     expect(again.map((p) => p.action)).toEqual(['noop']);
     await applyBackfill(again, pool);
     expect(writes).toEqual(['insert PWS-TEST-A']);
   });
 
   test('refuses an input that tries to carry its own owner', async () => {
-    expect(validateInput({ ...JON, ownerAddress: OTHER_OWNER })).toMatch(/owner is read from the chain/);
+    expect(validateInput({ ...STATION_A, ownerAddress: OTHER_OWNER })).toMatch(/owner is read from the chain/);
     const { pool, writes } = tablePool();
-    const plan = await planBackfill([{ ...JON, ownerAddress: OTHER_OWNER }], chain({ 'PWS-TEST-A': {} }), pool);
+    const plan = await planBackfill([{ ...STATION_A, ownerAddress: OTHER_OWNER }], chain({ 'PWS-TEST-A': {} }), pool);
     expect(plan[0].action).toBe('refuse');
     await applyBackfill(plan, pool);
     expect(writes).toEqual([]);
@@ -131,7 +131,7 @@ describe('backend#1250 chain station backfill', () => {
     ['node error', new SafeDiagnosticError('node answered HTTP 503'), /unreadable: node answered HTTP 503/],
   ])('refuses when the chain says %s', async (_label, reg, reason) => {
     const { pool, writes } = tablePool();
-    const plan = await planBackfill([JON], chain({ 'PWS-TEST-A': reg as any }), pool);
+    const plan = await planBackfill([STATION_A], chain({ 'PWS-TEST-A': reg as any }), pool);
     expect(plan[0].action).toBe('refuse');
     expect(plan[0].reason).toMatch(reason);
     await applyBackfill(plan, pool);
@@ -142,7 +142,7 @@ describe('backend#1250 chain station backfill', () => {
     const { pool, rows, writes } = tablePool([
       { station_id: 'PWS-TEST-A', owner_address: OTHER_OWNER, latitude: null, longitude: null },
     ]);
-    const plan = await planBackfill([JON], chain({ 'PWS-TEST-A': {} }), pool);
+    const plan = await planBackfill([STATION_A], chain({ 'PWS-TEST-A': {} }), pool);
     expect(plan[0].action).toBe('refuse');
     expect(plan[0].reason).toMatch(/differs from chain owner/);
     expect(plan[0].reason).not.toContain(OTHER_OWNER); // redacted
@@ -155,7 +155,7 @@ describe('backend#1250 chain station backfill', () => {
     const { pool, rows } = tablePool([
       { station_id: 'PWS-TEST-A', owner_address: CHAIN_OWNER.toUpperCase().replace('0X', '0x'), latitude: null, longitude: null, name: 'kept' },
     ]);
-    const plan = await planBackfill([JON], chain({ 'PWS-TEST-A': {} }), pool);
+    const plan = await planBackfill([STATION_A], chain({ 'PWS-TEST-A': {} }), pool);
     expect(plan[0].action).toBe('fill-coordinates');
     const res = await applyBackfill(plan, pool);
     expect(res[0].written).toBe(true);
@@ -166,7 +166,7 @@ describe('backend#1250 chain station backfill', () => {
     const { pool, rows, writes } = tablePool([
       { station_id: 'PWS-TEST-A', owner_address: CHAIN_OWNER, latitude: 1.5, longitude: 2.5 },
     ]);
-    const plan = await planBackfill([JON], chain({ 'PWS-TEST-A': {} }), pool);
+    const plan = await planBackfill([STATION_A], chain({ 'PWS-TEST-A': {} }), pool);
     expect(plan[0].action).toBe('noop');
     await applyBackfill(plan, pool);
     expect(writes).toEqual([]);
@@ -175,7 +175,7 @@ describe('backend#1250 chain station backfill', () => {
 
   test('a row registered between plan and apply is not clobbered', async () => {
     const { pool, rows } = tablePool();
-    const plan = await planBackfill([JON], chain({ 'PWS-TEST-A': {} }), pool);
+    const plan = await planBackfill([STATION_A], chain({ 'PWS-TEST-A': {} }), pool);
     expect(plan[0].action).toBe('insert');
     rows.set('PWS-TEST-A', { station_id: 'PWS-TEST-A', owner_address: OTHER_OWNER, latitude: 9, longitude: 9 });
     const res = await applyBackfill(plan, pool);
@@ -184,25 +184,25 @@ describe('backend#1250 chain station backfill', () => {
   });
 
   test.each([
-    [{ ...JON, latitude: 91 }, /latitude/],
-    [{ ...JON, longitude: Number.NaN }, /longitude/],
-    [{ ...JON, latitude: 0, longitude: 0 }, /placeholder/],
-    [{ ...JON, stationId: 'bad id with spaces' }, /stationId/],
-    [{ ...JON, stationId: '../x' }, /stationId/],
-    [{ ...JON, name: '' }, /name/],
+    [{ ...STATION_A, latitude: 91 }, /latitude/],
+    [{ ...STATION_A, longitude: Number.NaN }, /longitude/],
+    [{ ...STATION_A, latitude: 0, longitude: 0 }, /placeholder/],
+    [{ ...STATION_A, stationId: 'bad id with spaces' }, /stationId/],
+    [{ ...STATION_A, stationId: '../x' }, /stationId/],
+    [{ ...STATION_A, name: '' }, /name/],
   ])('rejects invalid input %#', (input, reason) => {
     expect(validateInput(input)).toMatch(reason);
   });
 
   test('duplicate stationIds in one input are refused after the first', async () => {
     const { pool } = tablePool();
-    const plan = await planBackfill([JON, JON], chain({ 'PWS-TEST-A': {} }), pool);
+    const plan = await planBackfill([STATION_A, STATION_A], chain({ 'PWS-TEST-A': {} }), pool);
     expect(plan.map((p) => p.action)).toEqual(['insert', 'refuse']);
   });
 
   test('plan reasons never contain a full owner address or coordinates', async () => {
     const { pool } = tablePool();
-    const plan = await planBackfill([JON], chain({ 'PWS-TEST-A': {} }), pool);
+    const plan = await planBackfill([STATION_A], chain({ 'PWS-TEST-A': {} }), pool);
     const text = plan.map((p) => p.reason).join('\n');
     expect(text).not.toContain(CHAIN_OWNER);
     expect(text).not.toContain('10.12');

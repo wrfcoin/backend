@@ -21,7 +21,7 @@ export interface LiveWeatherData {
   uvIndex?: number;
   dewPoint?: number;         // Celsius
   feelsLike?: number;        // Celsius
-  source: 'bryan-acurite' | 'jon-ambient' | 'local-connector' | 'mock';
+  source: 'example-acurite' | 'example-ambient' | 'local-connector' | 'mock';
   stationName: string;
   location: {
     city: string;
@@ -107,7 +107,7 @@ async function fetchFromAcuRiteLocal(): Promise<LiveWeatherData | null> {
       windDirection: data.winddir ?? data.windDirection,
       rainfall: data.dailyrainin ? data.dailyrainin * 25.4 : data.rainfall,
       dewPoint: data.dewptf ? convertFahrenheitToCelsius(data.dewptf) : undefined,
-      source: 'bryan-acurite',
+      source: 'example-acurite',
       stationName: "the configured AcuRite Iris® (Local)",
       location: {
         city: 'Duluth, MN',
@@ -191,7 +191,7 @@ async function fetchFromAmbientWeather(): Promise<LiveWeatherData | null> {
       uvIndex: lastData.uv,
       dewPoint: lastData.dewPoint !== undefined ? convertFahrenheitToCelsius(lastData.dewPoint) : undefined,
       feelsLike: lastData.feelsLike !== undefined ? convertFahrenheitToCelsius(lastData.feelsLike) : undefined,
-      source: 'jon-ambient',
+      source: 'example-ambient',
       stationName: deviceData.info?.name || "the configured Ambient Weather WS-5000",
       location: {
         city: 'Duluth, MN',
@@ -401,12 +401,12 @@ export async function fetchLiveWeatherData(): Promise<LiveWeatherData> {
  * Get weather data from a specific source
  */
 export async function fetchWeatherDataFromSource(
-  source: 'bryan-acurite' | 'jon-ambient' | 'local-connector'
+  source: 'example-acurite' | 'example-ambient' | 'local-connector'
 ): Promise<LiveWeatherData | null> {
   switch (source) {
-    case 'bryan-acurite':
+    case 'example-acurite':
       return fetchFromAcuRiteLocal();
-    case 'jon-ambient':
+    case 'example-ambient':
       return fetchFromAmbientWeather();
     case 'local-connector':
       return fetchFromLocalConnector();
@@ -431,12 +431,12 @@ export async function getWeatherSourcesStatus(): Promise<{
   const sources = [
     {
       name: "the configured AcuRite Iris",
-      source: 'bryan-acurite' as const,
+      source: 'example-acurite' as const,
       configured: !!CONFIG.acurite.localIp,
     },
     {
       name: "the configured Ambient Weather WS-5000",
-      source: 'jon-ambient' as const,
+      source: 'example-ambient' as const,
       configured: !!(CONFIG.ambient.apiKey && CONFIG.ambient.appKey),
     },
     {

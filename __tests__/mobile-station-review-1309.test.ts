@@ -78,7 +78,7 @@ describe('P2-1 isReservedMobileStationId', () => {
   });
   it('reserves the real derived id and leaves other ids alone', () => {
     expect(isReservedMobileStationId(deriveMobileStationId(victim.address))).toBe(true);
-    for (const ok of ['pws-jon-abc123', 'mobile-1', 'mob_x', 'xmob-1', '', 'mo']) {
+    for (const ok of ['pws-jane-abc123', 'mobile-1', 'mob_x', 'xmob-1', '', 'mo']) {
       expect(isReservedMobileStationId(ok)).toBe(false);
     }
     expect(isReservedMobileStationId(undefined as any)).toBe(false);
