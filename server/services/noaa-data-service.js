@@ -16,6 +16,21 @@ const {
   redactCoordinateText,
 } = require('../utils/log-coordinates');
 
+// Columns that describe the station or the day rather than the weather.
+const ROW_DETAILS = new Set([
+  'STATION',
+  'NAME',
+  'DATE',
+  'LATITUDE',
+  'LONGITUDE',
+  'ELEVATION',
+]);
+
+function toNumber(text) {
+  const value = parseFloat(text);
+  return Number.isFinite(value) ? value : undefined;
+}
+
 class NOAADataService {
   constructor(apiToken = null) {
     this.baseURL = 'https://www.ncei.noaa.gov/access/services/data/v1';
@@ -192,7 +207,8 @@ class NOAADataService {
 
       // Build request parameters
       const params = {
-        dataset,
+        // This service's own name for the GHCND daily records.
+        dataset: dataset === 'GHCND' ? 'daily-summaries' : dataset,
         stations: stationIds,
         startDate: this.formatDate(startDate),
         endDate: this.formatDate(endDate),
@@ -371,61 +387,42 @@ class NOAADataService {
   /**
    * Parse historical data response from NOAA
    */
-  parseHistoricalData(rawData) {
-    if (!rawData.results || !Array.isArray(rawData.results)) {
-      return {
-        data: [],
-        count: 0,
-        metadata: rawData.metadata || {},
-      };
+  parseHistoricalData(rows) {
+    if (!Array.isArray(rows)) {
+      throw new Error('Unexpected answer from NOAA Data Service');
     }
 
-    const groupedData = {};
+    const stations = new Map();
 
-    // Group data by station and date
-    rawData.results.forEach(record => {
-      const stationId = record.station;
-      const date = record.date;
-
-      if (!groupedData[stationId]) {
-        groupedData[stationId] = {
-          stationId,
-          stationName: record.stationName || stationId,
-          latitude: record.latitude,
-          longitude: record.longitude,
-          elevation: record.elevation,
-          measurements: {},
-        };
+    // One row per station and day. Every value arrives as padded text.
+    rows.forEach(row => {
+      if (!stations.has(row.STATION)) {
+        stations.set(row.STATION, {
+          stationId: row.STATION,
+          stationName: row.NAME || row.STATION,
+          latitude: toNumber(row.LATITUDE),
+          longitude: toNumber(row.LONGITUDE),
+          elevation: toNumber(row.ELEVATION),
+          measurements: [],
+        });
       }
 
-      if (!groupedData[stationId].measurements[date]) {
-        groupedData[stationId].measurements[date] = {};
-      }
-
-      groupedData[stationId].measurements[date][record.datatype] = {
-        value: record.value,
-        attributes: record.attributes || '',
-        flags: record.fl_m || '',
-      };
+      const data = {};
+      Object.entries(row).forEach(([name, text]) => {
+        const value = toNumber(text);
+        if (!ROW_DETAILS.has(name) && value !== undefined) {
+          data[name] = { value };
+        }
+      });
+      stations.get(row.STATION).measurements.push({ date: row.DATE, data });
     });
 
-    // Convert to array format
-    const transformedData = Object.values(groupedData).map(station => ({
-      ...station,
-      measurements: Object.entries(station.measurements)
-        .map(([date, data]) => ({
-          date,
-          data,
-        }))
-        .sort((a, b) => new Date(a.date) - new Date(b.date)),
-    }));
+    const data = [...stations.values()];
+    data.forEach(station =>
+      station.measurements.sort((a, b) => a.date.localeCompare(b.date))
+    );
 
-    return {
-      data: transformedData,
-      count: transformedData.length,
-      metadata: rawData.metadata || {},
-      totalRecords: rawData.results.length,
-    };
+    return { data, count: data.length, totalRecords: rows.length };
   }
 
   /**
