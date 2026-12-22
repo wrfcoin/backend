@@ -1,4 +1,5 @@
 import type { IncomingMessage, Server as HttpServer } from 'http';
+import { performance } from 'perf_hooks';
 import jwt from 'jsonwebtoken';
 import { JWT_ISSUER, JWT_AUDIENCE } from '../auth/jwt-constants.js';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -20,6 +21,8 @@ interface ClientState {
   auth: AuthContext | null;
   subscriptions: Set<Channel>;
   missedPongs: number;
+  messageWindowStart: number;
+  messagesInWindow: number;
 }
 
 interface BlockEvent {
@@ -52,7 +55,17 @@ export interface RealtimeWebSocketHubStats {
 // is around 2 KiB; anything above this closes that one socket with 1009.
 const MAX_CLIENT_MESSAGE_BYTES = 16 * 1024;
 
+const DEFAULT_MESSAGES_PER_MINUTE = 100;
+const MESSAGE_WINDOW_MS = 60_000;
+
 const PUBLIC_CHANNELS = new Set([CHANNELS.BLOCKCHAIN, CHANNELS.BLOCKS, CHANNELS.GOVERNANCE]);
+
+function readMessagesPerMinute(): number {
+  const configured = Number(process.env.WS_MAX_MESSAGES_PER_MINUTE);
+  return Number.isInteger(configured) && configured > 0
+    ? configured
+    : DEFAULT_MESSAGES_PER_MINUTE;
+}
 
 function makeClientId(): string {
   return `ws_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`;
@@ -312,6 +325,8 @@ export function initializeRealtimeWebSocketServer(server: HttpServer): RealtimeW
     process.env.WS_MAX_BUFFERED_BYTES || String(1024 * 1024)
   );
 
+  const maxMessagesPerMinute = readMessagesPerMinute();
+
   const wss = new WebSocketServer({
     server,
     path: '/ws',
@@ -545,6 +560,8 @@ export function initializeRealtimeWebSocketServer(server: HttpServer): RealtimeW
       auth,
       subscriptions: new Set<Channel>(),
       missedPongs: 0,
+      messageWindowStart: performance.now(),
+      messagesInWindow: 0,
     };
 
     clients.set(ws, state);
@@ -564,6 +581,23 @@ export function initializeRealtimeWebSocketServer(server: HttpServer): RealtimeW
     });
 
     ws.on('message', raw => {
+      const now = performance.now();
+      if (now - state.messageWindowStart >= MESSAGE_WINDOW_MS) {
+        state.messageWindowStart = now;
+        state.messagesInWindow = 0;
+      }
+      state.messagesInWindow += 1;
+      if (state.messagesInWindow > maxMessagesPerMinute) {
+        // One notice per window, so the replies stay bounded too.
+        if (state.messagesInWindow === maxMessagesPerMinute + 1) {
+          send(ws, {
+            event: 'error',
+            payload: { message: 'Message limit reached, try again in a minute' },
+          });
+        }
+        return;
+      }
+
       let parsed: unknown;
       try {
         parsed = JSON.parse(raw.toString());
