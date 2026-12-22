@@ -49,6 +49,35 @@ describe('GribNetcdfParser', () => {
     });
   });
 
+  it('writes one CSV line per grid cell with its coordinates', async () => {
+    const grid = await parser.parseGrib2(path.join(fixturesDir, 'sample_gfs.json'), 'temperature');
+
+    expect(parser.toCsv(grid).split('\n')).toEqual([
+      'row,column,latitude,longitude,variable,value,units',
+      '0,0,40,-105,temperature,289.1,K',
+      '0,1,40,-104.5,temperature,289.4,K',
+      '0,2,40,-104,temperature,289.8,K',
+      '1,0,39.5,-105,temperature,288.7,K',
+      '1,1,39.5,-104.5,temperature,289,K',
+      '1,2,39.5,-104,temperature,289.3,K',
+    ]);
+  });
+
+  it('leaves CSV coordinates empty when the file has none, and quotes units', () => {
+    const csv = parser.toCsv({
+      sourceFormat: 'grib2',
+      variable: 'precipitation',
+      units: 'kg/m^2, 1 h',
+      width: 1,
+      height: 1,
+      projection: 'latlon',
+      values: [[0.4]],
+      metadata: {},
+    });
+
+    expect(csv.split('\n')[1]).toBe('0,0,,,precipitation,0.4,"kg/m^2, 1 h"');
+  });
+
   it('maps lat/lon indices for latlon projection', async () => {
     const fixturePath = path.join(fixturesDir, 'sample_gfs.json');
     const grid = await parser.parseGrib2(fixturePath, 'pressure');

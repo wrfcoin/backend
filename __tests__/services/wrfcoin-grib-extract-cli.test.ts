@@ -30,6 +30,23 @@ describe('wrfcoin-grib-extract CLI', () => {
     expect(parsed.sourceFormat).toBe('grib2');
   });
 
+  it('prints CSV with --csv', async () => {
+    const root = path.resolve(__dirname, '../..');
+    const { stdout } = await execFileAsync('npx', [
+      'tsx',
+      path.join(root, 'scripts', 'wrfcoin-grib-extract.mjs'),
+      path.join(root, '__tests__', 'fixtures', 'forecast', 'sample_gfs.json'),
+      'temperature',
+      '--csv',
+      '--format',
+      'grib2',
+    ]);
+
+    const lines = stdout.trim().split('\n');
+    expect(lines).toHaveLength(7);
+    expect(lines[1]).toBe('0,0,40,-105,temperature,289.1,K');
+  });
+
   it('fails fast on unsupported variable', async () => {
     const root = path.resolve(__dirname, '../..');
     const cliPath = path.join(root, 'scripts', 'wrfcoin-grib-extract.mjs');
