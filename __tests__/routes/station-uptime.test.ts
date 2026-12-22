@@ -10,7 +10,9 @@ import { newSamplerState, sampleStations } from '../../server/services/station-c
 import {
   PRESENCE_UPSERT_SQL,
   UPTIME_COUNTS_SQL,
+  readReportingGaps,
   readUptime,
+  reportingGaps,
   uptimeBounds,
   uptimeFromRow,
 } from '../../server/services/station-uptime.js';
@@ -18,6 +20,43 @@ import { stationAlias } from '../../server/utils/station-alias.js';
 
 const NOW_S = 1_790_000_000;
 const HOUR_MS = 3_600_000;
+
+describe('reportingGaps', () => {
+  const DAY0 = 1_789_948_800; // 00:00 UTC
+  const hours = (count: number, seen: (hour: number, i: number) => boolean) =>
+    Array.from({ length: count }, (_, i) => ({ hourS: DAY0 + i * 3600, seen: seen(i % 24, i) }));
+
+  it('counts gaps, the longest one and the one still open, in any row order', () => {
+    const silent = new Set([3, 4, 5, 9, 22, 23]);
+    const r = reportingGaps(hours(24, (h) => !silent.has(h)).reverse());
+    expect(r).toMatchObject({ status: 'ok', hoursSampled: 24, gapCount: 3, longestGapHours: 3, currentGapHours: 2 });
+    expect(reportingGaps([])).toEqual({ status: 'no_samples' });
+  });
+
+  it('does not join gaps across an hour nobody checked', () => {
+    const rows = hours(7, () => false).filter((_, i) => i !== 3);
+    expect(reportingGaps(rows)).toMatchObject({ gapCount: 2, longestGapHours: 3, currentGapHours: 3 });
+  });
+
+  it('names the hours a station is usually silent, only with enough days and a station that otherwise reports', () => {
+    const night = (h: number) => h < 9 || h > 11;
+    expect(reportingGaps(hours(24 * 7, night))).toMatchObject({ usuallyQuietHoursUtc: [9, 10, 11] });
+    expect(reportingGaps(hours(24 * 6, night))).toMatchObject({ usuallyQuietHoursUtc: [] });
+    // One reading in four days is still "usually silent"; one in three is not.
+    expect(reportingGaps(hours(24 * 8, (h, i) => h !== 9 || i < 48))).toMatchObject({ usuallyQuietHoursUtc: [9] });
+    expect(reportingGaps(hours(24 * 8, (h, i) => h !== 9 || i < 72))).toMatchObject({ usuallyQuietHoursUtc: [] });
+    // Mostly silent all day: no pattern to point at.
+    expect(reportingGaps(hours(24 * 10, (_h, i) => i % 5 === 0))).toMatchObject({ usuallyQuietHoursUtc: [] });
+  });
+
+  it('reads one station over 30 whole-hour days', async () => {
+    const query = jest.fn(async () => ({ rows: [{ hour_s: String(DAY0), reading_seen: true }, { hour_s: String(DAY0 + 3600), reading_seen: false }] }));
+    const r = await readReportingGaps(query as any, 'PWS-TEST-A', NOW_S * 1000);
+    expect(r).toMatchObject({ gapCount: 1, longestGapHours: 1, currentGapHours: 1 });
+    const b = uptimeBounds(NOW_S * 1000);
+    expect((query.mock.calls as any)[0][1]).toEqual(['PWS-TEST-A', b.start30, b.end]);
+  });
+});
 
 describe('uptimeFromRow', () => {
   it('turns the counts row into 7- and 30-day windows', () => {
@@ -340,6 +379,9 @@ const PG_URL = process.env.BACKFILL_TEST_PG_URL;
       const b = await readUptime(q, 'B', nowMs);
       expect(b.windows[0]).toMatchObject({ hoursSampled: 50, hoursWithReading: 0, hoursWithoutReading: 50 });
       expect((await readUptime(q, 'nobody', nowMs)).status).toBe('no_samples');
+      // The owner's gaps read the same rows, on the same window edges, in the same odd session time zone.
+      expect(await readReportingGaps(q, 'A', nowMs)).toMatchObject({ status: 'ok', hoursSampled: 4, gapCount: 0 });
+      expect(await readReportingGaps(q, 'B', nowMs)).toMatchObject({ hoursSampled: 50, gapCount: 1, longestGapHours: 50, currentGapHours: 50 });
     } finally {
       await client.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
       await client.end();

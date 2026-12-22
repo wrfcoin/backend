@@ -423,7 +423,7 @@ describe('GET /api/stations/:alias/compare/history', () => {
   const OTHER = '0x' + 'cd'.repeat(20);
   const now = () => NOW_S * 1000;
 
-  function app(over: { enabled?: boolean; wallet?: string | null; operator?: boolean; rows?: Record<string, unknown>[]; failSamples?: boolean; limit?: number } = {}) {
+  function app(over: { enabled?: boolean; wallet?: string | null; operator?: boolean; rows?: Record<string, unknown>[]; failSamples?: boolean; limit?: number; presence?: Record<string, unknown>[] | 'missing' } = {}) {
     const sql: string[] = [];
     const db = {
       execute: jest.fn(async (text: string, params: unknown[] = []) => {
@@ -432,6 +432,10 @@ describe('GET /api/stations/:alias/compare/history', () => {
         if (/FROM station_compare_samples/.test(text)) {
           if (over.failSamples) throw new Error(`relation missing for ${STATION}`);
           return { rows: over.rows ?? [] };
+        }
+        if (/FROM station_hourly_presence/.test(text)) {
+          if (over.presence === 'missing') throw new Error('relation missing');
+          return { rows: over.presence ?? [] };
         }
         // station alias resolution: the alias is the query parameter
         return { rows: params[0] === ALIAS ? [{ station_id: STATION }] : [] };
@@ -444,6 +448,7 @@ describe('GET /api/stations/:alias/compare/history', () => {
       walletOf: () => (over.wallet === undefined ? OWNER : over.wallet),
       isOperator: () => over.operator ?? false,
       historyEnabled: () => over.enabled ?? true,
+      uptimeEnabled: () => over.presence !== undefined,
       limits: over.limit ? { readPerIp: over.limit } : undefined,
     }));
     return { a, db, sql };
@@ -453,6 +458,26 @@ describe('GET /api/stations/:alias/compare/history', () => {
     observed_at: String(NOW_S - i * HOUR), temperature_c: 13, humidity_pct: 60, pressure_hpa: 1001,
     nws_station: 'KAAA', nws_temperature_c: 10, nws_humidity_pct: 66, nws_barometric_hpa: 1009,
   }));
+
+  it('adds reporting gaps for the owner only while the uptime switch is on', async () => {
+    const presence = [0, 1, 2].map((h) => ({ hour_s: String(1_789_999_200 - h * 3600), reading_seen: h === 2 }));
+    const on = app({ presence });
+    const r = await request(on.a).get(`/api/stations/${ALIAS}/compare/history`);
+    expect(r.status).toBe(200);
+    expect(r.body.reporting).toMatchObject({ status: 'ok', hoursSampled: 3, gapCount: 1, longestGapHours: 2, currentGapHours: 2 });
+    expect(JSON.stringify(r.body)).not.toContain(STATION);
+    // Off: same answer as before and no read of that table.
+    const off = app();
+    expect((await request(off.a).get(`/api/stations/${ALIAS}/compare/history`)).body).not.toHaveProperty('reporting');
+    expect(off.sql.join()).not.toMatch(/station_hourly_presence/);
+    // Its table missing: the comparison still answers.
+    const missing = await request(app({ presence: 'missing' }).a).get(`/api/stations/${ALIAS}/compare/history`);
+    expect(missing.status).toBe(200);
+    expect(missing.body).not.toHaveProperty('reporting');
+    const stranger = app({ presence, wallet: '0x' + '9'.repeat(40) });
+    expect((await request(stranger.a).get(`/api/stations/${ALIAS}/compare/history`)).status).toBe(403);
+    expect(stranger.sql.join()).not.toMatch(/station_hourly_presence/);
+  });
 
   it('is 404 and reads nothing while the feature is off', async () => {
     const { a, db } = app({ enabled: false });
