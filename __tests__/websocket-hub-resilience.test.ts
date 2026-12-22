@@ -239,4 +239,28 @@ describe('realtime websocket hub resilience', () => {
     await bystander.subscribed('blocks');
     await expectHubServes(port);
   }, 45_000);
+
+  it('stops answering a client over its message limit and keeps serving others', async () => {
+    const port = await startHub({ WS_MAX_MESSAGES_PER_MINUTE: '3' });
+    const busy = new Client(port);
+    const bystander = new Client(port);
+    await Promise.all([busy.connected(), bystander.connected()]);
+
+    for (let i = 0; i < 3; i += 1) {
+      busy.ws.send(JSON.stringify({ action: 'subscribe', channel: `weather:station-${i}` }));
+      await busy.subscribed(`weather:station-${i}`);
+    }
+    for (let i = 0; i < 5; i += 1) {
+      busy.ws.send(JSON.stringify({ action: 'subscribe', channel: 'blocks' }));
+    }
+
+    const notice = await busy.next(message => message.event === 'error', 'limit notice');
+    expect(notice.payload.message).toBe('Message limit reached, try again in a minute');
+    await expectHubServes(port);
+    expect(busy.inbox).toEqual([]);
+    expect(busy.ws.readyState).toBe(WebSocket.OPEN);
+
+    bystander.ws.send(JSON.stringify({ action: 'subscribe', channel: 'blocks' }));
+    await bystander.subscribed('blocks');
+  }, 45_000);
 });
