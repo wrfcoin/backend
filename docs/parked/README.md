@@ -13,6 +13,8 @@ The branch's last commit adds `docs/parked/<id>.md`, with what the feature did, 
 
 | ID | Feature | Branch | State | Lines | Loads files from |
 |---|---|---|---|---|---|
+| B17 | Station location check | `parked/B17-spatial-validation` | Mostly there | 1,060 | - |
+| B19 | Calibration certificate check | `parked/B19-calibration-verifier-routes` | Working but unconnected | 232 | - |
 | B21 | Old environmental sensor server | `parked/B21-environmental-sensor-server` | Old version | 720 | - |
 | B22 | Weather connectors in name only (Things Network, Helium, OGC, FOAM and others) | `parked/B22-named-sensor-connectors` | Skeleton | 997 | - |
 | B26 | Private climate data and transactions | `parked/B26-climate-privacy-controllers` | Skeleton | 4,306 | - |
