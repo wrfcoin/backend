@@ -66,29 +66,6 @@ jest.mock('../../../shared/route-durable-store', () => {
   return { routeDurableStore };
 });
 
-jest.mock('../../../shared/bridge-verification-orchestrator', () => {
-  class MockBridgeVerificationOrchestrator {
-    constructor() {
-      this.registerValidator = jest.fn();
-      this.getStatistics = jest.fn(() => ({
-        registeredValidators: 0,
-        activeValidators: 0,
-      }));
-    }
-  }
-
-  return {
-    BridgeVerificationOrchestrator: MockBridgeVerificationOrchestrator,
-  };
-});
-
-jest.mock('../../../shared/bridge-chain-adapters/index', () => ({
-  chainRegistry: {
-    getSupportedChains: () => ['ethereum', 'polygon'],
-    getAllChains: () => [],
-  },
-}));
-
 jest.mock('../../../server/utils/logger', () => ({
   crosschainLogger: {
     warn: jest.fn(),

@@ -90,19 +90,6 @@ describe("#977 — import-time timers do not hold the event loop open", () => {
     }
   });
 
-  it("cross-chain-htlc-manager: the expiration monitor is unref'd", async () => {
-    // Constructor-started, module-scope singleton (`export const htlcManager`).
-    // Reached the gate via shared/bridge-rollback-coordinator.ts, which imports
-    // it. Before this change the setInterval return was discarded entirely, so
-    // the handle could be neither unref'd nor cleared.
-    const timers = await timersCreatedByImporting('../shared/cross-chain-htlc-manager.js');
-
-    expect(timers.length).toBeGreaterThan(0);
-    for (const t of timers) {
-      expect(t.hasRef!()).toBe(false);
-    }
-  });
-
   // ---- second batch (#977 remainder) ----------------------------------------
 
   it("carbon-marketplace-service: both maintenance timers are unref'd", async () => {
