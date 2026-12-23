@@ -1,0 +1,5 @@
+gfs_2026122312_f000_world_land.grib2 (4582 bytes)
+One whole field of NOAA's Global Forecast System: land (1) or water (0), run of 23 December 2026, 12:00 UTC, forecast hour 0,
+1 degree grid of the whole world.
+Source: NOAA/NCEP, https://noaa-gfs-bdp-pds.s3.amazonaws.com. A work of the United States government, public domain.
+a4ade34802acec24c0786b02b2898d168ae770881752ec51c690f5a2b534eadd  gfs_2026122312_f000_world_land.grib2
