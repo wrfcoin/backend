@@ -516,6 +516,51 @@ export interface StationCalibrationView {
 
 export const STATION_HISTORY_LIMIT = 5;
 
+/** Reasons that end a certificate from then on. The others mean it could never be relied on. */
+const REVOKED_FROM_THEN_ON: readonly CalibrationRevocationReason[] = ['superseded', 'sensor_replaced', 'sensor_moved'];
+/** Every certificate needs a trust root's signature, so no station comes near this. */
+const LOOKUP_LIMIT = 200;
+
+export interface CalibrationAtView {
+  stationAlias: string;
+  at: string;
+  status: CalibrationCertificateStatus;
+  certificate: Pick<PublicCertificateView, 'cid' | 'artifactId' | 'reasonCodes' | 'issuer' | 'issuedAt' | 'expiresAt' | 'revocation'> | null;
+  checkedAt: string;
+}
+
+/**
+ * Was the station calibrated when a reading was taken? Judged by the newest certificate issued by then, as of
+ * then: one that ran out later still counts. The trust roots are today's, so a root that is no longer
+ * trusted takes its old certificates with it. It says nothing about whether there is a reading at that time.
+ */
+export async function stationCalibrationAt(ctx: CalibrationCertificateContext, stationAlias: string, at: Date): Promise<CalibrationAtView> {
+  const now = ctx.now ?? (() => new Date());
+  const rows = await ctx.store.certificatesForStation(stationAlias, LOOKUP_LIMIT);
+  const row = rows.find(r => Date.parse(r.issuedAt) <= at.getTime());
+  if (!row && rows.length === LOOKUP_LIMIT) throw new Error('too many certificates to look back that far');
+  const base = { stationAlias, at: at.toISOString(), checkedAt: now().toISOString() };
+  if (!row) return { ...base, status: 'none', certificate: null };
+  const revocation = (await ctx.store.revocationsFor([row.artifactId])).get(row.artifactId) ?? null;
+  const stillGoodThen = revocation !== null && REVOKED_FROM_THEN_ON.includes(revocation.reason) && at.getTime() < Date.parse(revocation.revokedAt);
+  const evaluation = await evaluateCalibrationCertificate(row.artifact, {
+    trustRoots: ctx.trustRoots(),
+    revokedCertificates: ctx.revokedCertificates?.() ?? calibrationRevocationsFromEnv(),
+    revoked: revocation !== null && !stillGoodThen,
+    now: () => at,
+  });
+  return {
+    ...base,
+    status: evaluation.status,
+    certificate: {
+      cid: row.cid, artifactId: row.artifactId, reasonCodes: evaluation.reasonCodes,
+      issuer: { issuerId: row.artifact.issuer.issuerId, trustRootId: evaluation.trustRootId },
+      issuedAt: row.issuedAt, expiresAt: row.expiresAt,
+      revocation: revocation ? { reason: revocation.reason, revokedAt: revocation.revokedAt } : null,
+    },
+  };
+}
+
 export async function stationCalibrationView(ctx: CalibrationCertificateContext, stationAlias: string): Promise<StationCalibrationView> {
   const now = ctx.now ?? (() => new Date());
   const roots = ctx.trustRoots();

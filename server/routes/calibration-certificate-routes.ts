@@ -5,13 +5,15 @@
  *                          signed JSON, so anyone can re-verify it), up to 5 older ones and the
  *                          configured trust-root public keys. `status` is calibrated | expired |
  *                          revoked | not_trusted | invalid | none, re-checked on every read.
+ *   GET  /station/:alias/at/:time   public: was it calibrated when a reading was taken? `time` is the
+ *                          reading's own time in Unix seconds, as the station page shows it.
  *   POST /                 submit a signed certificate (body = the artifact JSON). The trust root's
  *                          ed25519 signature is the authorization: nothing unsigned is stored.
  *   POST /revocations      submit a revocation signed by an active trust root.
  *
  * Default OFF: every path is 404 unless CALIBRATION_CERTIFICATES_ENABLED=true. Trust roots come only
  * from CALIBRATION_TRUST_ROOTS_JSON (public keys); with none configured, submissions answer 503
- * CAL_TRUST_ROOT_UNCONFIGURED and reads report no trust roots. The public edge admits the GET only;
+ * CAL_TRUST_ROOT_UNCONFIGURED and reads report no trust roots. The public edge admits the GETs only;
  * the two POSTs are reached from the operator's network with scripts/calibration-certificate.ts.
  *
  * Stations are named by their public alias (`st_` + 12 hex) only. A raw station id can carry a
@@ -23,6 +25,7 @@ import {
   calibrationCertificatesEnabled,
   calibrationTrustRoots,
   defaultCalibrationCertificateStore,
+  stationCalibrationAt,
   stationCalibrationView,
   submitCalibrationCertificate,
   submitCalibrationRevocation,
@@ -124,6 +127,24 @@ export function createCalibrationCertificateRouter(deps: CalibrationCertificateD
     if (!isStationAlias(alias)) return notFound(res);
     try {
       const view = await stationCalibrationView(ctx(), alias);
+      res.set('Cache-Control', 'public, max-age=60');
+      return res.json({ success: true, ...view });
+    } catch {
+      return res.status(503).json({ error: { code: 'CALIBRATION_UNAVAILABLE', message: 'Calibration records are not available right now.' } });
+    }
+  }));
+
+  router.get('/station/:alias/at/:time', readLimited(async (req, res) => {
+    const alias = String(req.params.alias ?? '');
+    if (!isStationAlias(alias)) return notFound(res);
+    const time = String(req.params.time ?? '');
+    const at = /^[0-9]{10}$/.test(time) ? new Date(Number(time) * 1000) : null;
+    // A reading's clock may run a few minutes ahead; anything later is not a reading yet.
+    if (at === null || at.getTime() > (deps.now?.() ?? new Date()).getTime() + 5 * 60_000) {
+      return res.status(400).json({ error: { code: 'INVALID_TIME', message: 'time must be the reading\'s time in Unix seconds, not in the future.' } });
+    }
+    try {
+      const view = await stationCalibrationAt(ctx(), alias, at);
       res.set('Cache-Control', 'public, max-age=60');
       return res.json({ success: true, ...view });
     } catch {

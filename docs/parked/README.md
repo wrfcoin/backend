@@ -18,7 +18,7 @@ The branch's last commit adds `docs/parked/<id>.md`, with what the feature did, 
 | B15 | Weather danger ratings | `parked/B15-weather-danger-ratings` | Working but unconnected | 564 | - | `server/services/area-warnings/` sends the official warnings for an area |
 | B17 | Station location check | `parked/B17-spatial-validation` | Mostly there | 1,060 | - | `server/services/station-site-check.ts` tells an owner when readings look like another place, or when the height they entered does not fit the pressure |
 | B18 | Data quality scores and reports | `parked/B18-data-quality-reports` | Mostly there | 11,955 | B02 | `server/services/station-uptime.ts` finds gaps, and `station-reading-check.ts` looks at the daily rhythm |
-| B19 | Calibration certificate check | `parked/B19-calibration-verifier-routes` | Working but unconnected | 232 | - | `server/routes/calibration-certificate-routes.ts`. The lookup by single reading was not carried over |
+| B19 | Calibration certificate check | `parked/B19-calibration-verifier-routes` | Working but unconnected | 232 | - | `server/routes/calibration-certificate-routes.ts`, also for the moment one reading was taken |
 | B20 | Old station connector and status tools | `parked/B20-old-station-connectors` | Old version | 1,621 | - | Station registration, the collector and the uptime page are live and better |
 | B21 | Old environmental sensor server | `parked/B21-environmental-sensor-server` | Old version | 720 | - | iot_sensor_networks_server.js and the USGS, soil and satellite readers are live |
 | B22 | Weather connectors in name only (Things Network, Helium, OGC, FOAM and others) | `parked/B22-named-sensor-connectors` | Skeleton | 997 | - | None |
