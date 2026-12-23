@@ -1314,27 +1314,39 @@ router.get('/parameters/:key', governanceGetLimiter, async (req: Request, res: R
 
 router.post('/delegate', authMiddleware.requireAuth, async (req: Request, res: Response) => {
   try {
-    const { delegate, amount } = req.body;
+    const { delegate, amount } = req.body ?? {};
     const delegator = req.user?.address || req.user?.id;
     if (!delegate || !delegator) {
       return res.status(400).json({ success: false, error: 'Missing required fields: delegate (and valid auth)' });
     }
-    if (delegate === delegator) {
+    if (typeof delegate !== 'string' || !/^\S{1,128}$/.test(delegate)) {
+      return res.status(400).json({ success: false, error: 'delegate must be one address' });
+    }
+    if (delegate.toLowerCase() === String(delegator).toLowerCase()) {
       return res.status(400).json({ success: false, error: 'Cannot delegate to yourself' });
     }
+    // Everything is checked before the current choice is touched. PostgreSQL's numeric would also take 'NaN'.
+    const amountText = String(amount || 0);
+    if (!/^\d{1,40}(\.\d{1,18})?$/.test(amountText)) {
+      return res.status(400).json({ success: false, error: 'amount must be a plain number, 0 or more' });
+    }
 
-    // Deactivate any existing delegation from this delegator
-    await db.update(delegationsTable).set({ active: false }).where(
-      and(eq(delegationsTable.delegator, delegator), eq(delegationsTable.active, true)),
-    );
-
-    const [delegation] = await db.insert(delegationsTable).values({
-      delegator,
-      delegate,
-      amount: String(amount || 0),
-      active: true,
-      createdAt: new Date(),
-    }).returning();
+    // One step: the old choice ends only if the new one is stored. The lock makes changes by the same
+    // delegator wait for each other, also before the unique index (migration 0055) exists.
+    const delegation = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('governance_delegate'), hashtext(${String(delegator)}))`);
+      await tx.update(delegationsTable).set({ active: false }).where(
+        and(eq(delegationsTable.delegator, delegator), eq(delegationsTable.active, true)),
+      );
+      const [created] = await tx.insert(delegationsTable).values({
+        delegator,
+        delegate,
+        amount: amountText,
+        active: true,
+        createdAt: new Date(),
+      }).returning();
+      return created;
+    });
 
     return res.status(201).json({
       success: true,

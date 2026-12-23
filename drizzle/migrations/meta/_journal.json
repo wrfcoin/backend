@@ -386,6 +386,13 @@
       "when": 1793900000000,
       "tag": "0054_sms_weather_readings",
       "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "5",
+      "when": 1794000000000,
+      "tag": "0055_one_active_delegation",
+      "breakpoints": true
     }
   ]
 }
