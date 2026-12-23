@@ -72,6 +72,8 @@ tags:
     description: Carbon credit tracking and trading
   - name: Capabilities
     description: Runtime feature capabilities
+  - name: Meshtastic
+    description: LoRa mesh network gateway
   - name: NFT
     description: NFT management
   - name: Computational
@@ -3784,6 +3786,269 @@ paths:
       responses:
         '200':
           description: Poll result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  # ── Meshtastic ────────────────────────────────────────────
+  /api/meshtastic/observation:
+    post:
+      tags: [Meshtastic]
+      summary: Submit LoRa mesh observation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                nodeId:
+                  type: string
+                data:
+                  type: object
+      responses:
+        '200':
+          description: Observation accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  /api/meshtastic/tx-chunk:
+    post:
+      tags: [Meshtastic]
+      summary: Submit transaction chunk via LoRa
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Chunk accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  /api/meshtastic/commands:
+    get:
+      tags: [Meshtastic]
+      summary: List available mesh commands
+      responses:
+        '200':
+          description: Commands retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  /api/meshtastic/health:
+    get:
+      tags: [Meshtastic]
+      summary: Meshtastic service health
+      responses:
+        '200':
+          description: Health status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  /api/meshtastic/register:
+    post:
+      tags: [Meshtastic]
+      summary: Register mesh node
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                nodeId:
+                  type: string
+                location:
+                  type: object
+      responses:
+        '200':
+          description: Node registered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  /api/meshtastic/register/message:
+    get:
+      tags: [Meshtastic]
+      summary: Get registration message
+      responses:
+        '200':
+          description: Message retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  /api/meshtastic/register/status/{nodeId}:
+    get:
+      tags: [Meshtastic]
+      summary: Get node registration status
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Registration status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  /api/meshtastic/gateways:
+    get:
+      tags: [Meshtastic]
+      summary: List mesh gateways
+      responses:
+        '200':
+          description: Gateways retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  /api/meshtastic/nodes:
+    get:
+      tags: [Meshtastic]
+      summary: List mesh nodes
+      responses:
+        '200':
+          description: Nodes retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  /api/meshtastic/observations:
+    get:
+      tags: [Meshtastic]
+      summary: List mesh observations
+      responses:
+        '200':
+          description: Observations retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  /api/meshtastic/observations/{observationId}:
+    get:
+      tags: [Meshtastic]
+      summary: Get observation by ID
+      parameters:
+        - name: observationId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Observation retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  /api/meshtastic/nodes/{nodeId}/validation-debug:
+    get:
+      tags: [Meshtastic]
+      summary: Get node validation debug info
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Debug info retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  /api/meshtastic/rewards/{nodeId}:
+    get:
+      tags: [Meshtastic]
+      summary: Get mesh node rewards
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Rewards retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  /api/meshtastic/rewards/summary:
+    get:
+      tags: [Meshtastic]
+      summary: Get rewards summary
+      responses:
+        '200':
+          description: Summary retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  /api/meshtastic/rewards/leaderboard:
+    get:
+      tags: [Meshtastic]
+      summary: Get rewards leaderboard
+      responses:
+        '200':
+          description: Leaderboard retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  /api/meshtastic/rewards/calculate-preview:
+    post:
+      tags: [Meshtastic]
+      summary: Preview reward calculation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Preview calculated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  /api/meshtastic/rewards/config:
+    get:
+      tags: [Meshtastic]
+      summary: Get reward configuration
+      responses:
+        '200':
+          description: Config retrieved
           content:
             application/json:
               schema:

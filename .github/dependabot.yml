@@ -53,6 +53,7 @@ updates:
           - "twilio"
           - "onnxruntime-node"
           - "node-vault"
+          - "cbor-x"
           - "dotenv"
           - "uuid"
           - "axios"
