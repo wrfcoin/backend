@@ -955,6 +955,34 @@ export async function registerStation(
     }
   }
 
+  // --- the same request again ---
+  // With no device to match on, a repeat (the first answer was lost, or a
+  // double click) would become a second station. Under the per-owner lock above,
+  // the station this owner created with the same details a moment ago is the answer.
+  if (!isAdminOverride && !requestedStationId && existing.rows.length === 0 && effectiveMac === null && !hardwarePubkey) {
+    const repeat = await pool.query(REPEATED_REQUEST_SQL, [
+      ownerAddress, name, provider, latitude, longitude, resolvedLocation, stationType, REPEATED_REQUEST_MINUTES,
+    ]);
+    const first = repeat.rows[0] as { station_id: string; metadata: Record<string, unknown> | null } | undefined;
+    if (first) {
+      const stored = first.metadata ?? {};
+      return {
+        status: 200,
+        body: {
+          success: true,
+          alreadyRegistered: true,
+          stationId: first.station_id,
+          ownerAddress,
+          provider,
+          ingestionStatus: stored.ingestionStatus ?? ingestionStatus,
+          ...(stored.pressure_kind ? { pressureKind: stored.pressure_kind } : {}),
+          elevation: { elevationMeters: stored.elevation_m ?? null, source: stored.elevation_source ?? null },
+          message: 'This station was already registered a moment ago; nothing new was added.',
+        },
+      };
+    }
+  }
+
   // Only keys this request actually establishes. The upsert MERGES this into
   // the existing row's metadata (new keys win), so a re-registration that
   // omits mac / hardware / hardwarePubkey / elevation / pressure_kind keeps
@@ -1140,6 +1168,21 @@ export async function registerStation(
     },
   };
 }
+
+/** How long an identical request without a device counts as the same one. */
+export const REPEATED_REQUEST_MINUTES = 10;
+
+/**
+ * The station this owner created with the same name, provider, place and hardware in the last $8
+ * minutes, when neither it nor the request names a device. Never another owner's.
+ */
+export const REPEATED_REQUEST_SQL = `SELECT station_id, metadata FROM weather_stations
+  WHERE lower(owner_address) = $1 AND is_active
+    AND name = $2 AND lower(metadata->>'provider') = $3
+    AND latitude = $4 AND longitude = $5 AND location = $6 AND station_type = $7
+    AND COALESCE(metadata->>'mac', '') = '' AND COALESCE(metadata->>'hardwarePubkey', '') = ''
+    AND created_at > now() - make_interval(mins => $8::int)
+  ORDER BY created_at DESC, station_id LIMIT 1`;
 
 /**
  * Metadata on re-registration (core4#3285). The existing metadata is MERGED
