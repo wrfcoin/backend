@@ -83,6 +83,7 @@ The branch's last commit adds `docs/parked/<id>.md`, with what the feature did, 
 | B87 | Bridge measurements, queue and gas prices | `parked/B87-bridge-measurements` | Working but unconnected | 1,748 | - | None |
 | B88 | Voting messages | `parked/B88-voting-messages` | Old version | 499 | - | `/api/notifications` |
 | B89 | Old integration tests | `parked/B89-old-integration-tests` | Old version | 7,316 | B83 | The tests in `__tests__/` |
+| B90 | Old GRIB and NetCDF reader | `parked/B90-old-grib-reader` | Mostly there | 488 | - | `shared/forecast/grib-point.ts` reads one value at a place from a GRIB2 file |
 
 ## Files that stay
 
