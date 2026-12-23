@@ -62,8 +62,7 @@ export function validateJwtSecret(
   const nodeEnv = env.NODE_ENV ?? 'development';
   // Treat testnet/staging like production: these environments are reachable by
   // untrusted users (e.g. the Tailscale-exposed testnet), so a weak/missing
-  // JWT_SECRET must fail-closed, not just warn. Mirrors the gate in
-  // shared/utils/oauth-state-validator.ts.
+  // JWT_SECRET must fail-closed, not just warn.
   const requiresStrongSecret =
     nodeEnv === 'production' ||
     nodeEnv === 'testnet' ||
