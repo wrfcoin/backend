@@ -153,7 +153,13 @@ class NOAAWeatherService {
 
     // Transform NOAA API errors to standard format
     if (error.response?.status === 404) {
-      throw new Error('Location not found in NOAA database');
+      const notFound = new Error('Location not found in NOAA database');
+      // Only when NOAA names one of these two problems it has no forecast for the place: a point it does not cover,
+      // or open water. Any other 404 (a station, a gap in one grid square) says nothing about the place.
+      if (/\/problems\/(InvalidPoint|MarineForecastNotSupported)$/.test(String(error.response.data?.type || ''))) {
+        notFound.code = 'NOAA_PLACE_NOT_COVERED';
+      }
+      throw notFound;
     } else if (error.response?.status === 500) {
       throw new Error('NOAA API server error');
     } else if (error.response?.status === 503) {

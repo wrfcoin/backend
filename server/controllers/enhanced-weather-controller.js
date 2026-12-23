@@ -279,6 +279,13 @@ class EnhancedWeatherController {
         status: 'success',
       });
     } catch (error) {
+      if (error.code === 'NOAA_PLACE_NOT_COVERED') {
+        return res.status(404).json({
+          error: true,
+          message: 'The National Weather Service has no forecast for this location',
+        });
+      }
+
       logger.error('Error getting weather forecast:', {
         error: error.message,
         location: this.logLocationOf(req),
