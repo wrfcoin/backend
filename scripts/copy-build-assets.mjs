@@ -9,6 +9,7 @@ const runtimeSourceDirs = [
   'blockchain',
   'config',
   'database',
+  'graphql',
   'middleware',
   'routes',
   'server',

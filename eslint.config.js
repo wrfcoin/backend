@@ -91,6 +91,8 @@ export default [
       'middleware/**/*.js',
       'api/**/*.ts',
       'api/**/*.js',
+      'graphql/**/*.ts',
+      'graphql/**/*.js',
       'microservices/**/*.ts',
       'microservices/**/*.js',
       'shared/**/*.ts',

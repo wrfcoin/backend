@@ -21,6 +21,7 @@
     "middleware/**/*.ts",
     "shared/**/*.ts",
     "blockchain/**/*.ts",
+    "graphql/**/*.ts",
     "routes/**/*.ts",
     "api/**/*.ts",
     "services/**/*.ts",

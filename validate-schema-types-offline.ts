@@ -284,6 +284,8 @@ class OfflineSchemaValidator {
     );
 
     const serviceFiles = [
+      'graphql/resolvers/weather-resolvers.ts',
+      'graphql/resolvers/user-resolvers.ts',
       'server/services/weather-data-service.ts',
       'database/db.ts',
     ];
