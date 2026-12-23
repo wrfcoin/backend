@@ -1,0 +1,6 @@
+gfs_2026122212_f006_small.grib2 (807 bytes)
+A small cut of a real forecast by NOAA's Global Forecast System: run of 22 December 2026, 12:00 UTC, forecast hour 6,
+1 degree grid, 37 to 40 N and 100 to 96 W. Four fields: surface pressure, surface temperature, and temperature and
+relative humidity 2 m above the ground.
+Source: NOAA/NCEP, https://nomads.ncep.noaa.gov (filter_gfs_1p00). A work of the United States government, public domain.
+SHA-256: 4bd4582f111a682cfeaf1c1a2ad1852f25214dad19aea0a725ca3b52ac0501fc
