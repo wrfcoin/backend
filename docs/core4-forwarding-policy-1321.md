@@ -60,7 +60,7 @@ preserving and documenting these, rather than converting their identity models:
 | `shared/rbac.ts`, `microservices/api-gateway/src/middleware/auth-middleware.ts` | Role hierarchies, including super-admin and intentionally parsed scalar/comma-separated roles. These are not canonical exact-admin overrides. |
 | `shared/middleware/object-authorization.ts` | Configurable privileged-role / action-policy lists with their own scalar/array normalization. No canonical admin credential is issued or lent by converting these policies. |
 | regulatory/audit routes | Delegate to their existing role middleware; canonical `auth.ts` delegates inherit its hardened array checks. |
-| Gateway auth service, websocket policies, upload limits, validation schemas and shared role/type definitions | Identity construction, supported-role lists or role configuration, not canonical admin predicates. |
+| `server/api-explorer.js`, gateway auth service, websocket policies, upload limits, validation schemas and shared role/type definitions | Demo output, identity construction, supported-role lists or role configuration, not canonical admin predicates. Explorer demo tokens do not supply a valid canonical admin JWT. |
 | `server/services/query-cache-security.ts` | Privileged-role matching selects encryption; it is not an authorization grant and defaults to encryption. |
 
 This scoped audit is not a security approval of the independent contracts.
