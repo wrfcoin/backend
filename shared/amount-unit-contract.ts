@@ -53,6 +53,17 @@ export function leaderboardEarningsUnits(available: boolean) {
   };
 }
 
+/** The `token_address` of a treasury row in the network's own coin. Totals count only these rows. */
+export const TREASURY_NATIVE_ASSET = 'WRF';
+
+/** A PostgreSQL numeric as text, every digit kept, with at least the 8 decimals the API always showed. */
+export function treasuryAmountText(value: unknown): string {
+  const text = String(value ?? '0');
+  if (!/^-?\d+(\.\d+)?$/.test(text)) throw new Error('unexpected treasury amount');
+  const [whole, fraction = ''] = text.split('.');
+  return `${whole}.${fraction.replace(/0+$/, '').padEnd(8, '0')}`;
+}
+
 /** Generic token-address ledger aggregates cannot establish a denomination or scale. */
 export function treasuryAmountUnits(fields: string[]) {
   return {

@@ -130,6 +130,7 @@ describe('GET /governance/treasury', () => {
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
     expect(res.body.data).toEqual({
+      asset: 'WRF',
       balance: '0.00000000',
       totalDeposits: '0.00000000',
       totalWithdrawals: '0.00000000',
@@ -146,7 +147,7 @@ describe('GET /governance/treasury', () => {
     ['/governance/treasury', ['balance', 'totalDeposits', 'totalWithdrawals']],
     ['/governance/analytics/treasury', ['balance', 'totalInflow', 'totalOutflow']],
   ])('does not declare generic ledger sums as WRF at %s', async (path, monetaryFields) => {
-    mockDbExecute.mockResolvedValueOnce([{ total_deposits: '1234.5', total_withdrawals: '23', total_inflow: '1234.5', total_outflow: '23', transaction_count: 2 }]);
+    mockDbExecute.mockResolvedValueOnce([{ balance: '1211.500000000000000000', total_in: '1234.5', total_out: '23', transaction_count: 2 }]);
     const { default: governanceRouter } = await import('../server/routes/governance-routes.js');
     const app = express();
     app.use('/governance', governanceRouter);
