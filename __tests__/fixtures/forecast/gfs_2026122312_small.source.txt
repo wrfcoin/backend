@@ -1,0 +1,7 @@
+gfs_2026122312_f006_small.grib2 (1286 bytes) and gfs_2026122312_f012_small.grib2 (1302 bytes)
+Small cuts of a real forecast by NOAA's Global Forecast System: run of 23 December 2026, 12:00 UTC, forecast hours 6 and 12,
+1 degree grid, 58 to 62 N and 4 to 8 E. Fields: surface temperature, temperature 2 m above the ground, wind 10 m above the
+ground (two parts) and precipitation. Hour 6 holds the amount for hours 0-6 twice, hour 12 holds 6-12 and 0-12.
+Source: NOAA/NCEP, https://nomads.ncep.noaa.gov (filter_gfs_1p00). A work of the United States government, public domain.
+218f701857d6ede97ed50a19728840aacb100da0b79f86888ab06fd2a1498d6c  gfs_2026122312_f006_small.grib2
+2f968d29b3f36f180947a200cff4e93ca090e07cc3c1fabf5001ddf6de957f53  gfs_2026122312_f012_small.grib2
