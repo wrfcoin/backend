@@ -32,6 +32,7 @@ const QUARANTINE = [
   { pattern: "/__tests__/header-injection-protection\\.test\\.ts$", category: "subject-unused", file: "__tests__/header-injection-protection.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
   { pattern: "/__tests__/routes/ai-ml-ensemble-routes\\.test\\.ts$", category: "subject-unused", file: "__tests__/routes/ai-ml-ensemble-routes.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
   { pattern: "/__tests__/routes/forecast-job-routes\\.test\\.ts$", category: "subject-unused", file: "__tests__/routes/forecast-job-routes.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
+  { pattern: "/__tests__/services/weather-data-cache-key\\.regression\\.test\\.ts$", category: "subject-unused", file: "__tests__/services/weather-data-cache-key.regression.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
 
   // backend#907: server/__tests__/ suites, newly discovered by CI. 19 of 24
   // pass green-by-default (incl. the faucet double-dispense #887 and reward

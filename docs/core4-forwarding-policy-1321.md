@@ -49,6 +49,7 @@ The canonical roles-array consumers also use this predicate (issue #1329, A15):
 | Consumer | Admin decision and preserved behavior |
 | --- | --- |
 | `server/middleware/auth.ts` role and permission middleware | Admin override requires the exact array member. Required-role membership also checks `Array.isArray`, so a string cannot bypass the predicate through the ordinary role branch. Explicit permissions and ordinary array roles retain their existing checks. |
+| `shared/middleware/communication-middleware.ts` | Default admin rate-limit exemption uses the predicate. String `roles=notadmin` or `roles=admin` cannot skip the limiter. |
 | Governance lifecycle update/activate/finalize/execute | Admin exception uses the verified roles array rather than scalar `role`. The existing creator exception, proposal-state checks and honest execution-unavailable 503 remain. No fixed-config proposal/NFT payload model change. |
 
 A repo-wide source audit also found separate contracts. The owner authorized
