@@ -2,11 +2,14 @@
  * The private list of stations whose owner's yes covers one day, for storage-providers `archive_station_job.py`.
  *
  *   npx tsx scripts/export-station-archive-approvals.ts --day YYYY-MM-DD --out /private/approved.json
+ *   npx tsx scripts/export-station-archive-approvals.ts --day YYYY-MM-DD --out -
  *
- * Run it right before each archive run. Every answer is checked again: signature, current notice, and the chain's
+ * DAY is one of the last 7 finished UTC days. Run it right before each archive run, and never keep a list for later: an
+ * owner may have said no since. Every answer is checked again: signature, current notice, and the chain's
  * owner and station state now. If the database or the chain cannot be read, no file is written and nothing may be
- * archived. The file holds raw station ids: it is created 0600, never overwrites, and must be deleted after the run.
- * Output is counts only.
+ * archived. The list holds raw station ids. A file is created 0600, never overwrites, and must be deleted after the run.
+ * With `-` the list goes to standard output and to no disk. Everything else that is said is counts only; with `-` it goes
+ * to standard error.
  *
  * Environment: DATABASE_URL, WRFCOIN_CHAIN_ID, WRFCOIN_NETWORK_ID and the backend's core4 Reader settings.
  * Exit codes: 0 = written (possibly with no station); 1 = nothing written.
@@ -17,8 +20,8 @@ import { readChainStation } from '../server/services/station-archive-chain.js';
 import { resolveWebsiteStationChain } from '../server/services/website-station-chain-registration.js';
 
 async function main(argv: string[]): Promise<number> {
-  const say = (line: string) => console.log(line);
   const [dayFlag, day, outFlag, out, ...rest] = argv;
+  const say = (line: string) => (out === '-' ? console.error(line) : console.log(line));
   const chain = resolveWebsiteStationChain();
   if (dayFlag !== '--day' || !day || outFlag !== '--out' || !out || rest.length || !chain || !process.env.DATABASE_URL) {
     say('usage: --day YYYY-MM-DD --out FILE, with DATABASE_URL, WRFCOIN_CHAIN_ID and WRFCOIN_NETWORK_ID set');
@@ -35,5 +38,5 @@ async function main(argv: string[]): Promise<number> {
 
 main(process.argv.slice(2)).then(
   (code) => { process.exitCode = code; },
-  () => { console.log('FAIL no list was written'); process.exitCode = 1; },
+  () => { console.error('FAIL no list was written'); process.exitCode = 1; },
 );

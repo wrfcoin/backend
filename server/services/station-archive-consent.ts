@@ -312,14 +312,18 @@ export interface Approvals {
  * The stations whose owner's yes covers `day`, checked again from scratch. Throws if the chain or the table cannot be
  * read: then nothing may be archived. A row that fails its checks leaves that station out.
  *
- * Only yesterday (UTC) has a list. A missed day stays out of the archive: a late run could no longer be sure of
- * everything that was true on that day. A yes also ends when the station's ownership counter has moved since, so days
- * that belonged to somebody else are never published, even if the station came back to the same owner.
+ * The last ARCHIVE_DAYS_BACK finished UTC days have a list, so a missed run can be made up for. Being late never adds a
+ * station: its latest answer must be a yes from before that day began, still in force now. A yes also ends when the
+ * station's ownership counter has moved since. Every transfer, freeze, deactivation and new registration moves it, and a
+ * recovery request cannot go away without moving it. So with the same counter the owner and the position were the same
+ * all that time, and a request that is still open is seen now.
  */
+export const ARCHIVE_DAYS_BACK = 7;
 export async function approvalsForDay(deps: ConsentDeps, day: string): Promise<Approvals> {
   if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(day) || Number.isNaN(Date.parse(`${day}T00:00:00Z`))
     || new Date(`${day}T00:00:00Z`).toISOString().slice(0, 10) !== day) throw new Error('bad day');
-  if (day !== new Date((deps.now() - 86_400) * 1000).toISOString().slice(0, 10)) throw new Error('only yesterday can be archived');
+  const daysBack = Math.floor(deps.now() / 86_400) - Date.parse(`${day}T00:00:00Z`) / 86_400_000;
+  if (!(daysBack >= 1 && daysBack <= ARCHIVE_DAYS_BACK)) throw new Error(`only the last ${ARCHIVE_DAYS_BACK} finished days can be archived`);
   const rules = deps.rules ?? DEFAULT_NOTICE_RULES;
   if (!noticeReady(rules)) throw new Error('the archive notice is not final');
   const stations: { alias: string; id: string }[] = [];
