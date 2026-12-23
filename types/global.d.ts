@@ -61,13 +61,6 @@ declare module 'isomorphic-dompurify' {
   export default DOMPurify;
 }
 
-declare module '@peculiar/webcrypto' {
-  export class Crypto {
-    subtle: SubtleCrypto;
-    getRandomValues<T extends ArrayBufferView>(array: T): T;
-  }
-}
-
 declare module 'geoip-lite' {
   interface GeoData {
     range: [number, number];
