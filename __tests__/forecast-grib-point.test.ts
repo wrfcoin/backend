@@ -13,6 +13,7 @@ import { PRESSURE_NOTE, parseGribPoint, readGribPoint, type GribPointQuery } fro
 
 const ROOT = path.resolve(__dirname, '..');
 const SAMPLE = path.join(ROOT, '__tests__/fixtures/forecast/gfs_2026122212_f006_small.grib2');
+const rainy = (step: string) => path.join(ROOT, `__tests__/fixtures/forecast/gfs_2026122312_${step}_small.grib2`);
 /** Started the way npm starts it: the file package.json names, run as a program through its own first line. */
 const CLI = path.join(ROOT, JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).bin['wrfcoin-grib-extract']);
 const at: GribPointQuery = { file: SAMPLE, variable: 'temperature', latitude: 38.3, longitude: -97.4 };
@@ -74,6 +75,61 @@ describe('the answer', () => {
   });
 });
 
+describe('wind', () => {
+  const part = (keys: object = {}, value = -3.456) => field({ shortName: '10u', level: 10, units: 'm s**-1', uvRelativeToGrid: 0, ...keys }, { value, unit: 'm s**-1' });
+
+  it('keeps the sign and does not mix up the two parts', () => {
+    const both = [part(), part({ shortName: '10v' }, 7)];
+    expect(parse(both, { variable: 'wind_east' })).toMatchObject({ value: -3.46, units: 'm/s', forecastHour: 6 });
+    expect(parse(both, { variable: 'wind_north' })).toMatchObject({ value: 7, units: 'm/s' });
+  });
+
+  it.each([1, undefined, 'not_found'])('refuses wind that may follow the grid of the file (%s)', (uvRelativeToGrid) => {
+    expect(() => parse([part({ uvRelativeToGrid })], { variable: 'wind_east' })).toThrow('not along the compass');
+  });
+});
+
+describe('precipitation', () => {
+  const amount = (stepRange: unknown, value = 2.5, keys: object = {}) =>
+    field({ shortName: 'tp', typeOfLevel: 'surface', level: 0, units: 'kg m**-2', stepRange, ...keys }, { value, unit: 'kg m**-2' });
+  const rain = (fields: unknown, query: Partial<GribPointQuery> = {}) => parse(fields, { variable: 'precipitation', ...query });
+
+  it('comes with the hours it covers', () => {
+    expect(rain([amount('6-9')])).toMatchObject({
+      value: 2.5, units: 'mm', forecastHour: 9, validTime: '2026-12-22T21:00:00Z',
+      period: { fromHour: 6, toHour: 9, from: '2026-12-22T18:00:00Z', to: '2026-12-22T21:00:00Z' },
+    });
+    expect(parse([field()])).not.toHaveProperty('period');
+  });
+
+  it('never chooses between two periods by itself', () => {
+    const two = [amount('6-12', 1), amount('0-12', 4)];
+    expect(() => rain(two)).toThrow('several periods (hours 6-12, 0-12)');
+    expect(rain(two, { fromHour: 6 })).toMatchObject({ value: 1, period: { fromHour: 6, toHour: 12 } });
+    expect(rain(two, { fromHour: 0 })).toMatchObject({ value: 4, period: { fromHour: 0, toHour: 12 } });
+    expect(() => rain(two, { fromHour: 3 })).toThrow('no amount that starts at hour 3. It has these hours: 6-12, 0-12.');
+  });
+
+  it('takes the same amount written twice as one, and refuses two different ones', () => {
+    expect(rain([amount('0-6'), amount('0-6')])).toMatchObject({ value: 2.5 });
+    expect(() => rain([amount('0-6'), amount('0-6', 2.6)])).toThrow('more than once');
+  });
+
+  it.each([
+    ['one hour, not a period', [amount('6')], 'over which hours'],
+    ['an empty period', [amount('6-6')], 'over which hours'],
+    ['a period that ends before it starts', [amount('9-6')], 'over which hours'],
+    ['no period', [amount(undefined)], 'over which hours'],
+    ['a period in minutes', [amount('0-360', 1, { stepUnits: 0 })], 'over which hours'],
+    ['metres of water', [amount('0-6', 1, { units: 'm' })], 'expected "kg m**-2"'],
+    ['less than nothing', [amount('0-6', -0.1)], 'below zero'],
+    ['two last hours', [amount('0-6'), amount('6-12')], 'several forecast hours (6, 12)'],
+    ['two model runs', [amount('0-6'), amount('0-6', 2.5, { dataTime: 1800 })], 'several model runs'],
+  ])('refuses: %s', (_name, fields, message) => {
+    expect(() => rain(fields)).toThrow(message as string);
+  });
+});
+
 describe('starting the program', () => {
   const program = (name: string, body: string) => {
     const file = path.join(dir, name);
@@ -117,6 +173,8 @@ describe('starting the program', () => {
     ['a latitude over 90', {}, { latitude: 90.1 }, 'Latitude'],
     ['a longitude that is not a number', {}, { longitude: NaN }, 'Latitude'],
     ['half an hour', {}, { forecastHour: 1.5 }, 'whole number'],
+    ['a first hour without precipitation', {}, { fromHour: 0 }, 'only for precipitation'],
+    ['a first hour below zero', {}, { variable: 'precipitation' as const, fromHour: -1 }, 'first hour is a whole number'],
     ['an unknown variable', {}, { variable: 'constructor' as any }, 'Choose one of'],
   ])('does not start the program for %s', async (_name, options, change, message) => {
     const mark = path.join(dir, 'started');
@@ -139,6 +197,28 @@ real('real program, real file', () => {
   ] as const)('reads %s, started the way package.json declares it', (variable, value, units) => {
     const out = JSON.parse(execFileSync(CLI, [SAMPLE, variable, '--at', '38.3,-97.4'], { encoding: 'utf8' }));
     expect(out).toMatchObject({ variable, value, units, runTime: '2026-12-22T12:00:00Z', forecastHour: 6, validTime: '2026-12-22T18:00:00Z', gridPoint: { latitude: 38, longitude: -97, distanceKm: 48.3 } });
+  });
+
+  it.each([
+    ['f012', ['wind_east'], -1.42, 'm/s', undefined],
+    ['f012', ['wind_north'], 3.06, 'm/s', undefined],
+    ['f012', ['precipitation', '--from', '6'], 7.06, 'mm', [6, 12]],
+    ['f012', ['precipitation', '--from', '0'], 14.31, 'mm', [0, 12]],
+    ['f006', ['precipitation'], 7.31, 'mm', [0, 6]],
+  ] as const)('reads %s %j from the run of 23 December', (step, args, value, units, hours) => {
+    const out = JSON.parse(execFileSync(CLI, [rainy(step), ...args, '--at', '59.1,6.1'], { encoding: 'utf8' }));
+    expect(out).toMatchObject({ value, units, runTime: '2026-12-23T12:00:00Z', gridPoint: { latitude: 59, longitude: 6, distanceKm: 12.5 } });
+    expect(out.period && [out.period.fromHour, out.period.toHour]).toEqual(hours);
+  });
+
+  it('does not choose between the two amounts NOAA writes for hour 12', async () => {
+    await expect(readGribPoint({ file: rainy('f012'), variable: 'precipitation', latitude: 59.1, longitude: 6.1 })).rejects.toThrow('hours 6-12, 0-12');
+  });
+
+  it('says plainly that it cannot read a triangular grid', async () => {
+    const triangles = path.join(dir, 'triangles.grib2');
+    execFileSync('grib_set', ['-s', 'gridType=unstructured_grid', SAMPLE, triangles]);
+    await expect(readGribPoint({ ...at, file: triangles })).rejects.toThrow('a grid this tool cannot read yet');
   });
 
   it('refuses a place outside the file, a missing hour, a cut file and another kind of file', async () => {
