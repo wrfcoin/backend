@@ -172,6 +172,14 @@
     "spec": "./storage-backends/s3-backend"
   },
   {
+    "file": "server/services/quality-reporting-service.cjs",
+    "spec": "../../db"
+  },
+  {
+    "file": "server/services/quality-reporting-service.js",
+    "spec": "../../db"
+  },
+  {
     "file": "server/storage-adapter.cjs",
     "spec": "./db-fixed"
   },
