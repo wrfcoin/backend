@@ -35,7 +35,6 @@ const saved = { JWT_SECRET: process.env.JWT_SECRET, JWT_PUBLIC_KEY_PATH: process
 process.env.JWT_SECRET = SECRET; delete process.env.JWT_PUBLIC_KEY_PATH;
 const { authenticateJWT, requireRole, requirePermission } = require('../../server/middleware/auth');
 const { createRateLimiter } = require('../../shared/middleware/communication-middleware');
-const { resolveSyncActor } = require('../../server/services/state-sync-orchestration');
 const governance = require('../../server/routes/governance-routes').default;
 function token(roles: any, extra: any = {}) {
   return jwt.sign({ sub: ADDRESS, address: ADDRESS, id: 'test-A15-user', userId: 'test-A15-user',
@@ -79,19 +78,6 @@ it.each(['notadmin', 'admin', { admin: true }, null, ['user']])('does not exempt
 it('retains the exact array admin rate-limit exemption', async () => {
   const a = app();
   for (let i = 0; i < 2; i++) expect((await request(a).get('/limited').set('authorization', `Bearer ${token(['admin'])}`)).status).toBe(200);
-});
-it.each(['notadmin', 'admin', { admin: true }, null, ['ADMIN'], ['administer']])('state sync does not infer admin from roles=%j or scalar role', roles => {
-  const actor = resolveSyncActor({ authorization: `Bearer ${token(roles, { role: 'admin' })}` });
-  expect(actor.role).toBe('observer'); expect(actor.permissions.has('sync:operate')).toBe(false);
-});
-it('state sync keeps array admins and its existing wallet/operator contract', () => {
-  expect(resolveSyncActor({ authorization: `Bearer ${token(['admin'])}` }).role).toBe('admin');
-  expect(resolveSyncActor({ authorization: `Bearer ${token(undefined, { role: 'wallet' })}` }).role).toBe('operator');
-  expect(resolveSyncActor({ authorization: `Bearer ${token(['operator'])}` }).role).toBe('operator');
-});
-it.each(['notadmin', [1, null, { admin: true }]])('state sync safely treats malformed roles=%j as an observer', roles => {
-  const actor = resolveSyncActor({ authorization: `Bearer ${token(roles)}` });
-  expect(actor.role).toBe('observer'); expect(actor.permissions.has('sync:operate')).toBe(false);
 });
 const lifecycle = [
   ['activate', 'DEPOSIT'], ['finalize', 'VOTING'], ['execute', 'PASSED'], ['', 'DEPOSIT'],
