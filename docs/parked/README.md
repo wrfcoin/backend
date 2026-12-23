@@ -72,6 +72,7 @@ The branch's last commit adds `docs/parked/<id>.md`, with what the feature did, 
 | B73 | Secret vault screens | `parked/B73-secret-vault-screens` (not published yet) | Skeleton | 3,470 | - | Secrets are handled in infra |
 | B74 | Old GraphQL server | `parked/B74-old-graphql-server` | Old version | 3,387 | - | The REST routes in `enhanced_unified_api_optimized.ts` |
 | B75 | Speed helpers and old performance dashboards | `parked/B75-old-speed-helpers` | Old version | 5,988 | - | `metrics.ts` with Prometheus and Grafana, and `create-redis.ts` |
+| B76 | Old request safety checks | `parked/B76-old-request-checks` | Old version | 10,268 | - | `helmet`, `shared/middleware/security-headers.js`, `rate-limit-redis.ts`, `middleware/input-validation.js` and `server/services/api-key-service.ts` |
 | B77 | Old database layer | `parked/B77-old-database-layer` | Old version | 3,392 | - | `server/db.ts` and `shared/schema.ts` |
 | B78 | Error handling kit | `parked/B78-error-handling-kit` | Old version | 2,976 | B77, B79 | `error-response.js` and `api-error.ts` |
 | B79 | Code examples and unused type files | `parked/B79-examples-and-type-files` | Old version | 6,609 | - | `server/services/noaa-data-service.js` reads NOAA data, and `middleware/rateLimiting.js` limits requests |
@@ -84,8 +85,9 @@ The branch's last commit adds `docs/parked/<id>.md`, with what the feature did, 
 | B88 | Voting messages | `parked/B88-voting-messages` | Old version | 499 | - | `/api/notifications` |
 | B89 | Old integration tests | `parked/B89-old-integration-tests` | Old version | 7,316 | B83 | The tests in `__tests__/` |
 | B90 | Old GRIB and NetCDF reader | `parked/B90-old-grib-reader` | Mostly there | 488 | - | `shared/forecast/grib-point.ts` reads one value at a place from a GRIB2 file |
-| B91 | Old chain inside the backend | `parked/B91-old-backend-chain` | Old version | 1,372 | - | The node of core4, through `shared/core4-route-client.js` |
+| B91 | Old chain inside the backend | `parked/B91-old-backend-chain` (not published yet) | Old version | 1,372 | - | The node of core4, through `shared/core4-route-client.js` |
 | B92 | Settings loader, feature switches and chain address manager | `parked/B92-settings-loader` | Working but unconnected | 1,997 | - | Each service reads its own environment variables |
+| B93 | Hardware signer stand-in | `parked/B93-hardware-signer-stand-in` (not published yet) | Skeleton | 112 | - | None |
 
 ## Files that stay
 
@@ -98,3 +100,4 @@ These belong to a parked feature, but other code still names them.
 | `shared/types/advanced-typescript-features.ts` | B79 | `blockchain-transaction-service.ts` uses it |
 | `shared/types/performance-optimization.ts` | B79 | `blockchain-transaction-service.ts` uses it |
 | `shared/types/runtime-validation.ts` | B79 | `blockchain-transaction-service.ts` uses it |
+| `server/services/sql-injection-detector.ts` | B76 | `scripts/database/database-security-tests.js` uses it |
