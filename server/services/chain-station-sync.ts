@@ -42,6 +42,7 @@ import {
 } from './chain-station-backfill.js';
 import { isReservedMobileStationId } from '../../shared/mobile-station-messages.js';
 import { cellCentreDegrees, toStorageGrid } from '../utils/coordinate-grid.js';
+import { recordPositionChecks } from './station-public-position.js';
 import {
   reconcileWebsiteStations,
   websiteStationChainRegistrationEnabled,
@@ -382,6 +383,8 @@ export interface SyncSummary {
   websiteOnChain?: number;
   websiteBlocked?: number;
   websiteFailed?: number;
+  /** False when the archive's position checks could not be written. Present only when the archive consent is switched on. */
+  positionChecksWritten?: boolean;
 }
 
 /**
@@ -394,6 +397,8 @@ export async function runStationSyncOnce(deps: {
   pool: BackfillPool;
   /** Also mark website stations `on_chain` (WEBSITE_STATION_CHAIN_REGISTRATION_ENABLED). */
   websiteStations?: boolean;
+  /** Also record which stations are on the 0.1 degree grid (STATION_ARCHIVE_CONSENT_ENABLED). */
+  positionChecks?: boolean;
 }): Promise<SyncSummary & { plan: BackfillPlanItem[]; results: ApplyResult[]; mobile: MobileSyncResult[] }> {
   const chain: unknown[] = await deps.listStations();
   // Whole-list validation BEFORE any database access: one malformed entry
@@ -401,6 +406,15 @@ export async function runStationSyncOnce(deps: {
   assertValidStationList(chain);
   const byId = new Map<string, ChainStationListEntry>();
   for (const entry of chain) byId.set(entry.station_id, entry);
+
+  // A missing table or a write error never fails the pass: the checks then grow old, and an old check allows nothing.
+  let positionChecksWritten = false;
+  if (deps.positionChecks) {
+    try {
+      await recordPositionChecks((sql, params) => deps.pool.query(sql, params), [...byId.values()], Math.floor(Date.now() / 1000));
+      positionChecksWritten = true;
+    } catch { /* reported in the summary */ }
+  }
 
   const inputs: unknown[] = [];
   const mobileEntries: ChainStationListEntry[] = [];
@@ -480,6 +494,7 @@ export async function runStationSyncOnce(deps: {
       ...mobile.filter((m) => m.outcome === 'refused').map((m) => idLabel(m.stationId)),
     ],
     ...(website ? { websiteOnChain: website.onChain, websiteBlocked: website.blocked, websiteFailed: website.failed } : {}),
+    ...(deps.positionChecks ? { positionChecksWritten } : {}),
   };
   return { ...summary, plan, results, mobile };
 }
@@ -560,9 +575,10 @@ export async function startChainStationSync(options: StartSyncOptions = {}): Pro
       labels,
       pool: activePool,
       websiteStations: websiteStationChainRegistrationEnabled(env),
+      positionChecks: env.STATION_ARCHIVE_CONSENT_ENABLED === 'true',
     })
       .then(({ plan: _plan, results: _results, mobile: _mobile, ...summary }) => {
-        if (summary.refused > 0 || summary.notWritten > 0 || summary.mobileRefused > 0 || (summary.websiteFailed ?? 0) > 0) {
+        if (summary.refused > 0 || summary.notWritten > 0 || summary.mobileRefused > 0 || (summary.websiteFailed ?? 0) > 0 || summary.positionChecksWritten === false) {
           logger.warn('Chain station sync pass refused or skipped stations', { ...summary });
         } else {
           logger.info('Chain station sync pass complete', { ...summary });

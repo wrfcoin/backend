@@ -9,6 +9,8 @@ import {
 } from '../server/services/station-archive-consent';
 import { exportApprovals, holdByAlias } from '../server/services/station-archive-approvals-export';
 import { readChainStation } from '../server/services/station-archive-chain';
+import { UPSERT_POSITIONS_SQL, isOnPublicGrid } from '../server/services/station-public-position';
+import { runStationSyncOnce } from '../server/services/chain-station-sync';
 import { createStationArchiveConsentRouter } from '../server/routes/station-archive-consent-routes';
 import { ALICE, BOB, CHAIN, FakeChain, MemoryPool, OTHER, PHONE, RULES, T0, WEBSITE, aliasOf, answer } from './helpers/station-archive-consent-fixtures';
 
@@ -134,9 +136,8 @@ describe('a stop', () => {
   it('works while the notice is a draft again, or not configured at all', async () => {
     await submit(PHONE, answer(ALICE, PHONE));
     await submit(OTHER, answer(BOB, OTHER));
-    const draftAgain: NoticeRules = { notices: { ...RULES.notices, draft: NOTICES.draft }, current: 'draft' };
     const broken: NoticeRules = { ...RULES, current: 'missing' };
-    expect(await submit(PHONE, stop(), draftAgain)).toMatchObject({ answer: 'no' });
+    expect(await submit(PHONE, stop(), DRAFT)).toMatchObject({ answer: 'no' });
     expect(await submit(OTHER, answer(BOB, OTHER, { answer: 'no', counter: 2 }), broken)).toMatchObject({ answer: 'no' });
     expect(await submit(PHONE, answer(ALICE, PHONE, { counter: 3 }), broken)).toMatchObject({ code: 'NOTICE_NOT_FINAL' });
   });
@@ -279,26 +280,108 @@ describe('the check before each run', () => {
   });
 });
 
-describe('the draft notice', () => {
-  it('is what the code ships, and no answer or run accepts it', async () => {
-    expect(CURRENT_NOTICE_VERSION).toBe('draft');
-    const body = answer(ALICE, PHONE, { noticeVersion: 'draft', noticeSha256: noticeSha256(NOTICES.draft.phone) });
-    expect(await submit(PHONE, body, DEFAULT_NOTICE_RULES)).toMatchObject({ code: 'NOTICE_NOT_FINAL' });
-    await expect(forDay(DAY, DEFAULT_NOTICE_RULES)).rejects.toThrow('not final');
-    expect(await submit(PHONE, body, { ...DEFAULT_NOTICE_RULES, allowDraft: true })).toMatchObject({ counter: 1 });
+describe('a station whose position on the chain is finer than 0.1 degree', () => {
+  const url = `/c/${aliasOf(PHONE)}`;
+  const app = () => express().use('/c', createStationArchiveConsentRouter({
+    pool, chain: () => CHAIN, readChainStation: chain.read, now: () => now, rules: RULES, walletOf: () => ALICE.address,
+  }));
+  beforeEach(() => { process.env.STATION_ARCHIVE_CONSENT_ENABLED = 'true'; });
+  afterEach(() => { delete process.env.STATION_ARCHIVE_CONSENT_ENABLED; });
+
+  it.each([
+    ['finer', { onGrid: false, checkedAt: null }, 'POSITION_TOO_EXACT', 'more exact than 0.1 degree'],
+    ['never checked', undefined, 'POSITION_NOT_CHECKED', 'have not been able to check'],
+    ['checked too long ago', { onGrid: true, checkedAt: T0 - 3601 }, 'POSITION_NOT_CHECKED', 'have not been able to check'],
+  ])('cannot say yes: %s', async (_name, position, code, reason) => {
+    if (position) pool.positions[PHONE] = position; else delete pool.positions[PHONE];
+    const page = (await request(app()).get(url)).body;
+    expect(page).toMatchObject({ canSayYes: false, cannotJoinBecause: expect.stringContaining(reason) });
+    expect(await submit(PHONE, answer(ALICE, PHONE))).toMatchObject({ code });
+    expect(pool.rows).toEqual([]);
+    expect(await submit(PHONE, answer(ALICE, PHONE, { answer: 'no' }))).toMatchObject({ answer: 'no' });
+  });
+
+  it('is left out of the archive run when that changes after the yes, and its owner can still stop', async () => {
+    await submit(PHONE, answer(ALICE, PHONE));
+    expect(await approved()).toEqual([PHONE]);
+    pool.positions[PHONE] = { onGrid: false, checkedAt: null };
+    expect(await forDay(DAY)).toMatchObject({ approvals: { stations: [] }, leftOut: { POSITION_TOO_EXACT: 1 } });
+    expect((await request(app()).get(url)).body).toMatchObject({ answer: 'yes', archiving: false, canSayYes: false });
+    expect(await submit(PHONE, answer(ALICE, PHONE, { answer: 'no', counter: 2 }))).toMatchObject({ answer: 'no' });
+  });
+
+  it('keeps the stop page when the checks cannot be read, and then archives nothing', async () => {
+    await submit(PHONE, answer(ALICE, PHONE));
+    pool.positionsDown = true;
+    expect((await request(app()).get(url)).body).toMatchObject({ answer: 'yes', archiving: false, canSayYes: false, sign: { counter: 2 } });
+    await expect(forDay(DAY)).rejects.toThrow();
+    expect(await submit(PHONE, answer(ALICE, PHONE, { answer: 'no', counter: 2 }))).toMatchObject({ answer: 'no' });
+  });
+
+  it('can say yes again once it is on the grid, and then sees no reason', async () => {
+    pool.positions[PHONE] = { onGrid: true, checkedAt: T0 - 3600 };
+    expect((await request(app()).get(url)).body).toMatchObject({ canSayYes: true, cannotJoinBecause: null });
+    expect(await submit(PHONE, answer(ALICE, PHONE))).toMatchObject({ answer: 'yes' });
+  });
+
+  it('knows the grid from the chain\'s own numbers', () => {
+    // Made up. The chain keeps whole 1e-7 degrees.
+    for (let tenths = -1800; tenths <= 1800; tenths += 1) expect(isOnPublicGrid(Math.trunc(tenths / 2) * 1e6 / 1e7, tenths * 1e6 / 1e7)).toBe(true);
+    for (const [lat, lon] of [[10.1000001, 20.5], [10.1, 20.4999999], [-10.15, 20.5], [10.1, -0.05]]) expect(isOnPublicGrid(lat, lon)).toBe(false);
+  });
+
+  it('is recorded by the chain sync as one true or false, only when switched on, and never stops the sync', async () => {
+    const entry = (station_id: string, latitude: number) => ({ station_id, owner_address: ALICE.address, provenance_class: 'real', is_active: true, latitude, longitude: 20.5 });
+    const calls: { sql: string; params: any[] }[] = [];
+    const run = (broken: boolean, positionChecks?: boolean) => runStationSyncOnce({
+      listStations: async () => [entry(WEBSITE, 10.1), entry(OTHER, 10.1234567)], labels: {}, positionChecks,
+      pool: { query: async (sql: string, params: any[] = []) => { if (broken) throw new Error('no such table'); calls.push({ sql, params }); return { rows: [] }; } } as any,
+    });
+    expect(await run(false)).not.toHaveProperty('positionChecksWritten');
+    expect(calls).toEqual([]);
+    expect(await run(false, true)).toMatchObject({ positionChecksWritten: true });
+    expect(calls).toEqual([{ sql: UPSERT_POSITIONS_SQL, params: [[WEBSITE, OTHER], [true, false], expect.any(Number)] }]);
+    expect(await run(true, true)).toMatchObject({ chainStations: 2, positionChecksWritten: false });
+  });
+});
+
+/** New wording that nobody has approved yet. */
+const DRAFT: NoticeRules = { notices: { ...RULES.notices, draft: NOTICES['1'] }, current: 'draft' };
+
+describe('a draft notice', () => {
+  it('is accepted by no answer and no run', async () => {
+    const body = answer(ALICE, PHONE, { noticeVersion: 'draft', noticeSha256: noticeSha256(NOTICES['1'].phone) });
+    expect(await submit(PHONE, body, DRAFT)).toMatchObject({ code: 'NOTICE_NOT_FINAL' });
+    await expect(forDay(DAY, DRAFT)).rejects.toThrow('not final');
+    expect(await submit(PHONE, body, { ...DRAFT, allowDraft: true })).toMatchObject({ counter: 1 });
   });
 
   it('cannot be used for a stop once a final notice exists', async () => {
-    const rules: NoticeRules = { notices: { ...RULES.notices, draft: NOTICES.draft }, current: '2' };
-    const body = answer(ALICE, PHONE, { answer: 'no', noticeVersion: 'draft', noticeSha256: noticeSha256(NOTICES.draft.phone) });
-    expect(await submit(PHONE, body, rules)).toMatchObject({ code: 'NOTICE_CHANGED' });
+    const body = answer(ALICE, PHONE, { answer: 'no', noticeVersion: 'draft', noticeSha256: noticeSha256(NOTICES['1'].phone) });
+    expect(await submit(PHONE, body, { ...DRAFT, current: '2' })).toMatchObject({ code: 'NOTICE_CHANGED' });
+  });
+});
+
+describe('the notice the code ships', () => {
+  it('is the approved text, word for word; other wording needs a new version and a new approval', () => {
+    expect(CURRENT_NOTICE_VERSION).toBe('1');
+    expect(Object.keys(NOTICES)).toEqual(['1']);
+    expect(noticeSha256(NOTICES['1'].phone)).toBe('6a315ba6aafccc2278c33faf67787e9e56c493e1723d8379ce830beeed51c98b');
+    expect(noticeSha256(NOTICES['1'].website)).toBe('9a8a817a87f3fc83c76e3cdecc4622009e970c31c1cdedd1feea69d68e3f54e7');
+  });
+
+  it('is accepted for a yes and by the archive run', async () => {
+    const body = answer(ALICE, PHONE, { noticeVersion: '1', noticeSha256: noticeSha256(NOTICES['1'].phone) });
+    expect(await submit(PHONE, body, DEFAULT_NOTICE_RULES)).toMatchObject({ answer: 'yes', counter: 1 });
+    expect(await approved(DAY, DEFAULT_NOTICE_RULES)).toEqual([PHONE]);
   });
 
   it('tells phone owners about the wallet address, and website owners only what is true for them', () => {
-    expect(NOTICES.draft.phone).toHaveLength(4);
-    expect(NOTICES.draft.phone[1]).toBe('Each file shows a station code, not your name. People can still link that code to you. For a phone station, anyone who knows your wallet address can work out the code.');
-    expect(NOTICES.draft.website[1]).toBe('Each file shows a station code, not your name. People can still link that code to you.');
-    expect(NOTICES.draft.website.filter((_, i) => i !== 1)).toEqual(NOTICES.draft.phone.filter((_, i) => i !== 1));
+    const { phone, website } = NOTICES['1'];
+    expect(phone).toHaveLength(4);
+    expect(phone[1]).toBe('Each file shows a station code, not your name. People can still link that code to you. For a phone station, anyone who knows your wallet address can work out the code.');
+    expect(website[1]).toBe('Each file shows a station code, not your name. People can still link that code to you.');
+    expect(website.filter((_, i) => i !== 1)).toEqual(phone.filter((_, i) => i !== 1));
   });
 });
 
@@ -427,7 +510,7 @@ describe('the route', () => {
   });
 
   it('offers nothing to sign while the notice is a draft', async () => {
-    const draft = app(DEFAULT_NOTICE_RULES);
+    const draft = app(DRAFT);
     expect((await request(draft).get(`/c/${aliasOf(PHONE)}`)).body.error.code).toBe('NOTICE_NOT_FINAL');
     expect((await request(draft).post(`/c/${aliasOf(PHONE)}`).send(answer(ALICE, PHONE))).body.error.code).toBe('NOTICE_NOT_FINAL');
   });

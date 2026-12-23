@@ -3,14 +3,15 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { INSERT_CONSENT_SQL, approvalsForDay, latestHold, placeHold, submitConsent } from '../server/services/station-archive-consent';
+import { recordPositionChecks } from '../server/services/station-public-position';
 import { ALICE, BOB, CHAIN, FakeChain, OTHER, PHONE, RULES, T0, answer } from './helpers/station-archive-consent-fixtures';
 
 const url = process.env.BACKFILL_TEST_PG_URL;
 if (process.env.STATION_ARCHIVE_REQUIRE_PG === '1' && !url) throw new Error('the archive consent PostgreSQL tests would have been skipped');
 const describePg = url ? describe : describe.skip;
 // Found by name: the number may change when the migration is merged.
-const file = readdirSync('drizzle/migrations').find((name) => name.endsWith('_station_archive_consent.sql'))!;
-const migration = readFileSync(`drizzle/migrations/${file}`, 'utf8');
+const migration = ['_station_archive_consent.sql', '_station_position_checks.sql']
+  .map((end) => readFileSync(`drizzle/migrations/${readdirSync('drizzle/migrations').find((name) => name.endsWith(end))!}`, 'utf8')).join('--> statement-breakpoint\n');
 
 describePg('station_archive_consents on PostgreSQL', () => {
   let admin: pg.Client;
@@ -36,7 +37,20 @@ describePg('station_archive_consents on PostgreSQL', () => {
     await admin?.query(`DROP DATABASE IF EXISTS "${database}"`);
     await admin?.end();
   });
-  beforeEach(async () => { await pool.query('TRUNCATE station_archive_consents, station_archive_holds'); });
+  const check = (stations: [string, number][], at: number) => recordPositionChecks((sql, params) => pool.query(sql, params),
+    stations.map(([station_id, latitude]) => ({ station_id, latitude, longitude: 20.5 })), at);
+  beforeEach(async () => {
+    await pool.query('TRUNCATE station_archive_consents, station_archive_holds, station_position_checks');
+    await check([[PHONE, 10.1], [OTHER, 10.1]], T0 + 2 * 86_400);
+  });
+
+  it('keeps one position check per station, the newest', async () => {
+    await check([[PHONE, 10.1234567]], T0);
+    expect((await pool.query('SELECT station_id, on_grid, checked_at FROM station_position_checks ORDER BY station_id')).rows).toEqual([
+      { station_id: PHONE, on_grid: false, checked_at: String(T0) }, { station_id: OTHER, on_grid: true, checked_at: String(T0 + 2 * 86_400) }]);
+    expect(await submitConsent(deps(), PHONE, answer(ALICE, PHONE))).toMatchObject({ code: 'POSITION_TOO_EXACT' });
+    expect(await submitConsent(deps(), OTHER, answer(BOB, OTHER))).toMatchObject({ counter: 1 });
+  });
 
   it('stores answers in order and approves only the latest yes', async () => {
     expect(await submitConsent(deps(), PHONE, answer(ALICE, PHONE))).toMatchObject({ counter: 1 });

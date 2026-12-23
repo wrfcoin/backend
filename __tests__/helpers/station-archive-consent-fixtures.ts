@@ -5,6 +5,8 @@ import {
   type ChainStation, type ConsentFields, type ConsentPool, type NoticeRules,
 } from '../../server/services/station-archive-consent';
 
+import { POSITION_SQL } from '../../server/services/station-public-position';
+
 export const CHAIN = { chainId: '4242', networkId: 'fixture' };
 export const PHONE = `mob-${'0123456789abcdef'.repeat(2)}`;
 export const WEBSITE = 'pws-0123456789abcdef';
@@ -48,10 +50,19 @@ export class MemoryPool implements ConsentPool {
   rows: Record<string, any>[] = [];
   holds: { station_id: string; placed_at: number }[] = [];
   stations: string[] = [PHONE, WEBSITE, OTHER];
+  /** Station id -> on the 0.1 degree grid? `checkedAt` null = checked just now, whatever the test's clock says. */
+  positions: Record<string, { onGrid: boolean; checkedAt: number | null }> = Object.fromEntries(
+    [PHONE, WEBSITE, OTHER].map((id) => [id, { onGrid: true, checkedAt: null }]));
+  positionsDown = false;
   down = false;
   query = async (sql: string, params: any[] = []) => {
     if (this.down) throw new Error(`connect failed for ${PHONE} ${ALICE.address}`);
     const latest = (id: string) => this.rows.filter((r) => r.station_id === id).sort((a, b) => b.counter - a.counter)[0];
+    if (sql === POSITION_SQL) {
+      if (this.positionsDown) throw new Error(`relation is missing for ${PHONE}`);
+      const p = this.positions[params[0]];
+      return { rows: p ? [{ on_grid: p.onGrid, checked_at: String(p.checkedAt ?? 9_999_999_999) }] : [] };
+    }
     if (sql === LATEST_CONSENT_SQL) return { rows: [latest(params[0])].filter(Boolean) };
     if (sql === ALL_LATEST_CONSENTS_SQL) return { rows: [...new Set(this.rows.map((r) => r.station_id))].map(latest) };
     if (sql === INSERT_CONSENT_SQL) {

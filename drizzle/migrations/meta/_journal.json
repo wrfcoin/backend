@@ -372,6 +372,13 @@
       "when": 1793700000000,
       "tag": "0052_station_archive_consent",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "5",
+      "when": 1793800000000,
+      "tag": "0053_station_position_checks",
+      "breakpoints": true
     }
   ]
 }

@@ -15,6 +15,7 @@
  *
  * Nothing here logs. Refusals carry a fixed code and text, never a station id or an address.
  */
+import { readPositionCheck, type PositionCheck } from './station-public-position.js';
 import { createHash } from 'node:crypto';
 import { isChainAddress } from '../../shared/mobile-station-messages.js';
 import { verifyEd25519SignatureBytes } from '../routes/wallet-auth-service.js';
@@ -39,15 +40,16 @@ const CHOICE = 'Nothing is archived unless you tell us yes; you can say no, or s
 /**
  * The notice texts by version. A change in wording is a new version, and only a yes to the current version counts.
  * Never remove a version that owners have seen: a stop may be signed with it.
- * `draft` is never accepted outside tests: the text is not final until the owner of the project has seen the page.
+ * Version 1 is the text the project owner approved on 2026-12-22. New wording that is not approved yet goes in as `draft`,
+ * which is never accepted outside tests.
  */
 export const NOTICES: Readonly<Record<string, NoticeSet>> = {
-  [DRAFT_NOTICE]: {
+  '1': {
     phone: [PERMANENT, `${CODE} For a phone station, anyone who knows your wallet address can work out the code.`, AREA, CHOICE],
     website: [PERMANENT, CODE, AREA, CHOICE],
   },
 };
-export const CURRENT_NOTICE_VERSION = DRAFT_NOTICE;
+export const CURRENT_NOTICE_VERSION = '1';
 
 export interface NoticeRules {
   notices: Readonly<Record<string, NoticeSet>>;
@@ -229,6 +231,22 @@ export interface ConsentDeps {
   rules?: NoticeRules;
 }
 
+export const positionOf = (deps: Pick<ConsentDeps, 'pool' | 'now'>, stationId: string): Promise<PositionCheck> =>
+  readPositionCheck((sql, params) => deps.pool.query(sql, params), stationId, deps.now());
+
+/** Why the station itself cannot join the archive now, in words for its owner. Null = it can. */
+export function whyNoYes(station: ChainStation | null, position: PositionCheck): Refusal | null {
+  if (!station) return refuse(503, 'CHAIN_UNAVAILABLE', 'This station cannot be checked right now. Please try again later.');
+  if (!station.inGoodStanding) return refuse(409, 'STATION_NOT_ACTIVE', 'This station is not active right now, so it cannot join the archive.');
+  if (position === 'finer') {
+    return refuse(409, 'POSITION_TOO_EXACT', 'This station\'s public position on the chain is more exact than 0.1 degree, so it cannot join the archive.');
+  }
+  if (position !== 'on-grid') {
+    return refuse(503, 'POSITION_NOT_CHECKED', 'We have not been able to check how exact this station\'s public position is, so it cannot join the archive yet. Please try again later.');
+  }
+  return null;
+}
+
 /** Check and store one signed answer. The station id comes from the server's own lookup, never from the body. */
 export async function submitConsent(deps: ConsentDeps, stationId: string, body: unknown): Promise<ConsentRecord | Refusal> {
   const b = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
@@ -264,10 +282,11 @@ export async function submitConsent(deps: ConsentDeps, stationId: string, body: 
     if (station?.ownerAddress !== record.ownerAddress) {
       return refuse(403, 'NOT_THE_OWNER', 'Only the wallet that owns this station can answer.');
     }
-    if (record.answer === 'yes' && !station.inGoodStanding) {
-      return refuse(409, 'STATION_NOT_ACTIVE', 'This station is not active right now, so it cannot join the archive.');
+    if (record.answer === 'yes') {
+      const why = whyNoYes(station, await positionOf(deps, stationId));
+      if (why) return why;
+      record.ownerNonce = station.ownerNonce;
     }
-    if (record.answer === 'yes') record.ownerNonce = station.ownerNonce;
   }
   const stored = await deps.pool.query(INSERT_CONSENT_SQL, [
     record.stationId, record.counter, record.chainId, record.networkId, record.ownerAddress, record.ownerPubkey,
@@ -321,7 +340,8 @@ export async function approvalsForDay(deps: ConsentDeps, day: string): Promise<A
     const station = await deps.readChainStation(record.stationId);
     if (station?.ownerAddress !== record.ownerAddress) { skip('NOT_THE_OWNER'); continue; }
     if (station.ownerNonce !== record.ownerNonce) { skip('STATION_CHANGED'); continue; }
-    if (!station.inGoodStanding) { skip('STATION_NOT_ACTIVE'); continue; }
+    const why = whyNoYes(station, await positionOf(deps, record.stationId));
+    if (why) { skip(why.code); continue; }
     stations.push({ alias: stationAlias(record.stationId), id: record.stationId });
   }
   stations.sort((a, b) => (a.alias < b.alias ? -1 : 1));
