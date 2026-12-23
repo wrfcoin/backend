@@ -171,11 +171,6 @@ export interface ChainStation {
   ownerNonce: number;
   /** Active, not frozen, not deactivated by its owner, and no ownership recovery pending. */
   inGoodStanding: boolean;
-  /**
-   * The chain can show that this station was registered exactly once, so its record of today is its whole history. False =
-   * not known: an older registration, which stays in the chain for good, may hold a finer position.
-   */
-  registeredOnce: boolean;
 }
 export type ReadChainStation = (stationId: string) => Promise<ChainStation | null>;
 
@@ -244,13 +239,10 @@ export function whyNoYes(station: ChainStation | null, position: PositionCheck):
   if (!station) return refuse(503, 'CHAIN_UNAVAILABLE', 'This station cannot be checked right now. Please try again later.');
   if (!station.inGoodStanding) return refuse(409, 'STATION_NOT_ACTIVE', 'This station is not active right now, so it cannot join the archive.');
   if (position === 'finer') {
-    return refuse(409, 'POSITION_TOO_EXACT', 'The chain holds a more exact position than 0.1 degree, or an elevation, for this station, so it cannot join the archive.');
+    return refuse(409, 'POSITION_TOO_EXACT', 'This station\'s public position on the chain is more exact than 0.1 degree, so it cannot join the archive.');
   }
   if (position !== 'on-grid') {
     return refuse(503, 'POSITION_NOT_CHECKED', 'We have not been able to check how exact this station\'s public position is, so it cannot join the archive yet. Please try again later.');
-  }
-  if (!station.registeredOnce) {
-    return refuse(409, 'HISTORY_NOT_CHECKED', 'We have not checked whether the chain\'s history holds an older, more exact position of this station, so it cannot join the archive yet.');
   }
   return null;
 }

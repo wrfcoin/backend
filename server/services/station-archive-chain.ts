@@ -3,31 +3,10 @@ import { fetchCore4Json as defaultFetch } from '../../shared/core4-route-client.
 import { core4ReaderHeaders } from '../utils/core4-reader-credential.js';
 import { addressRawHex } from '../routes/station-owner-routes.js';
 import type { ChainStation } from './station-archive-consent.js';
-import { resolveWebsiteStationChain, type WebsiteStationChain } from './website-station-chain-registration.js';
 
 type Core4Fetch = (path: string, options?: Record<string, unknown>) => Promise<{ ok: boolean; status: number; payload: any }>;
 
-/**
- * Chains on which every registration that took effect moved the station's counter: `station_registration_nonce` is in the
- * genesis schedule from block 2, and block 1 only records the genesis (core4 docs/testnet/GENESIS_888.md). Add a chain only
- * after checking the same for it.
- */
-const COUNTS_EVERY_REGISTRATION: readonly string[] = ['888/testnet'];
-
-/**
- * Every registration and every owner step moves the counter by one, and a station needs a registration first. So:
- *   1  is the registration and nothing else;
- *   2  with an approved device key is the registration and that approval: any owner change would have cleared the key.
- * Any other number may contain a second registration, and that is not known here.
- */
-function wasRegisteredOnce(chain: WebsiteStationChain | null, counter: number, submitterKey: unknown): boolean {
-  if (!chain || !COUNTS_EVERY_REGISTRATION.includes(`${chain.chainId}/${chain.networkId}`)) return false;
-  return counter === 1 || (counter === 2 && typeof submitterKey === 'string' && /^[0-9a-f]{64}$/.test(submitterKey));
-}
-
-export async function readChainStation(
-  stationId: string, fetchCore4Json: Core4Fetch = defaultFetch as Core4Fetch, chain: WebsiteStationChain | null = resolveWebsiteStationChain(),
-): Promise<ChainStation | null> {
+export async function readChainStation(stationId: string, fetchCore4Json: Core4Fetch = defaultFetch as Core4Fetch): Promise<ChainStation | null> {
   const fail = () => new Error('the chain did not report the station owner'); // no id, no upstream text
   let answer: { ok: boolean; status: number; payload: any };
   try {
@@ -48,6 +27,5 @@ export async function readChainStation(
     ownerAddress: `0x${raw}`,
     ownerNonce: ledger.owner_nonce,
     inGoodStanding: data.is_active && !ledger.owner_deactivated && ledger.frozen === null && ledger.pending_recovery === null,
-    registeredOnce: wasRegisteredOnce(chain, ledger.owner_nonce, ledger.submitter_pubkey),
   };
 }
