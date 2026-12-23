@@ -84,6 +84,8 @@ The branch's last commit adds `docs/parked/<id>.md`, with what the feature did, 
 | B88 | Voting messages | `parked/B88-voting-messages` | Old version | 499 | - | `/api/notifications` |
 | B89 | Old integration tests | `parked/B89-old-integration-tests` | Old version | 7,316 | B83 | The tests in `__tests__/` |
 | B90 | Old GRIB and NetCDF reader | `parked/B90-old-grib-reader` | Mostly there | 488 | - | `shared/forecast/grib-point.ts` reads one value at a place from a GRIB2 file |
+| B91 | Old chain inside the backend | `parked/B91-old-backend-chain` | Old version | 1,372 | - | The node of core4, through `shared/core4-route-client.js` |
+| B92 | Settings loader, feature switches and chain address manager | `parked/B92-settings-loader` | Working but unconnected | 1,997 | - | Each service reads its own environment variables |
 
 ## Files that stay
 
@@ -96,4 +98,3 @@ These belong to a parked feature, but other code still names them.
 | `shared/types/advanced-typescript-features.ts` | B79 | `blockchain-transaction-service.ts` uses it |
 | `shared/types/performance-optimization.ts` | B79 | `blockchain-transaction-service.ts` uses it |
 | `shared/types/runtime-validation.ts` | B79 | `blockchain-transaction-service.ts` uses it |
-| `shared/types/blockchain-types.ts` | B79 | Two files in `blockchain/` use it |
