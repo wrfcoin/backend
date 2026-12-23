@@ -5514,66 +5514,6 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
-  /api/wallet-auth/nonce/{address}:
-    get:
-      tags: [Wallet]
-      summary: Get wallet authentication nonce
-      parameters:
-        - name: address
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Nonce retrieved
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SuccessResponse'
-
-  /api/wallet-auth/verify:
-    post:
-      tags: [Wallet]
-      summary: Verify wallet signature
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                address:
-                  type: string
-                signature:
-                  type: string
-                nonce:
-                  type: string
-              required: [address, signature, nonce]
-      responses:
-        '200':
-          description: Verification result
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SuccessResponse'
-
-  /api/wallet-auth/wallets:
-    get:
-      tags: [Wallet]
-      summary: List authenticated wallets
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Wallets retrieved
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SuccessResponse'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-
   # ── Ingestion ─────────────────────────────────────────────
   /api/ingestion/nrcs-soil/stations:
     get:
@@ -6619,7 +6559,8 @@ paths:
   /api/wallet-auth/nonce/{address}:
     get:
       tags: [Wallet Auth]
-      summary: Get nonce for wallet authentication
+      summary: Get a nonce for a wallet that is already registered
+      description: The nonce is valid for 5 minutes. This never registers a wallet.
       parameters:
         - name: address
           in: path
@@ -6628,42 +6569,119 @@ paths:
             type: string
       responses:
         '200':
-          description: Authentication nonce
+          description: Nonce to sign
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SuccessResponse'
+                type: object
+                required: [success, nonce, message]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  nonce:
+                    type: string
+                  message:
+                    type: string
+        '404':
+          description: Wallet not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: false
+                  message:
+                    type: string
+        '429':
+          description: Too many attempts, try again later
 
   /api/wallet-auth/verify:
     post:
       tags: [Wallet Auth]
-      summary: Verify wallet signature and issue JWT
+      summary: Verify a signed nonce
+      description: Answers who the wallet is. It does not issue a token.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [address, signature, nonce]
+              required: [address, signature, message]
               properties:
                 address:
                   type: string
                 signature:
                   type: string
-                nonce:
+                message:
                   type: string
+                  description: The exact text that was signed, with the wallet address and the nonce
+                  example: "Wrfcoin Authentication\nWallet: <address>\nNonce: <nonce>"
       responses:
         '200':
-          description: Authentication successful
+          description: The signature is valid
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SuccessResponse'
+                type: object
+                required: [success, message, wallet, isWalletOnly]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  message:
+                    type: string
+                  wallet:
+                    type: object
+                  user:
+                    description: The linked user account, or null
+                  isWalletOnly:
+                    type: boolean
+        '400':
+          description: A field is missing, the nonce is missing or expired, or the message has the wrong form
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: false
+                  message:
+                    type: string
+        '401':
+          description: Invalid signature
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: false
+                  message:
+                    type: string
+        '404':
+          description: Wallet not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: false
+                  message:
+                    type: string
+        '429':
+          description: Too many attempts, try again later
 
   /api/wallet-auth/wallets:
     get:
       tags: [Wallet Auth]
-      summary: List authenticated wallets for current user
+      summary: List the wallets linked to the current user
       security:
         - BearerAuth: []
       responses:
@@ -6672,7 +6690,18 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SuccessResponse'
+                type: object
+                required: [success, wallets]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  wallets:
+                    type: array
+                    items:
+                      type: object
+        '401':
+          $ref: '#/components/responses/Unauthorized'
 
 components:
   securitySchemes:
