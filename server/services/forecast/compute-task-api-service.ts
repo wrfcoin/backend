@@ -37,6 +37,7 @@ interface ComputeTaskApiServiceOptions {
   onForecastCommit?: (
     payload: ForecastCommitPayload
   ) => Promise<ForecastCommitResult>;
+  /** Work to hand out. There is none by default. */
   seedTasks?: ComputeTask[];
   maxSessionsPerWallet?: number;
 }
@@ -67,8 +68,7 @@ export class ComputeTaskApiService {
       options.onForecastCommit || this.defaultForecastCommitHook;
     this.maxSessionsPerWallet = options.maxSessionsPerWallet || 2;
 
-    const initialTasks = options.seedTasks || createDefaultSeedTasks();
-    for (const task of initialTasks) {
+    for (const task of options.seedTasks || []) {
       this.tasks.set(task.id, { ...task });
     }
   }
@@ -238,8 +238,8 @@ export class ComputeTaskApiService {
       throw new ComputeTaskApiError('outputCid is required', 400);
     }
 
-    task.status = 'completed';
-    task.progress = 100;
+    // Nothing here opens or checks the result, so it is never called completed.
+    task.status = 'submitted';
     task.outputCid = outputCid;
     task.verificationReportCid = verificationReportCid;
     task.lastHeartbeatAt = new Date(this.now()).toISOString();
@@ -264,6 +264,8 @@ export class ComputeTaskApiService {
 
     return {
       ok: true,
+      status: 'submitted',
+      checked: false,
       forecastCommitQueued: forecastCommit.queued,
       receiptRef: forecastCommit.receiptRef,
     };
@@ -313,23 +315,17 @@ export class ComputeTaskApiService {
   private async defaultForecastCommitHook(
     payload: ForecastCommitPayload
   ): Promise<ForecastCommitResult> {
-    const endpoint =
-      process.env.CORE4_FORECAST_COMMIT_URL ||
-      'http://localhost:8556/api/pop/forecast-commit';
+    const endpoint = process.env.CORE4_FORECAST_COMMIT_URL;
+    if (!endpoint) return { queued: false };
     try {
       const response = await axios.post(endpoint, payload, {
         timeout: 5000,
       });
-      const receiptRef =
-        response.data?.receiptRef ||
-        response.data?.txId ||
-        `commit_${crypto.randomBytes(4).toString('hex')}`;
-      return {
-        queued: true,
-        receiptRef,
-      };
+      // Only the receiver's own receipt counts as accepted.
+      const receiptRef = response.data?.receiptRef || response.data?.txId;
+      return receiptRef ? { queued: true, receiptRef } : { queued: false };
     } catch {
-      // Non-blocking: task completion succeeds even if commit hook is temporarily unavailable.
+      // Non-blocking: the result is still taken in when this report fails.
       return {
         queued: false,
       };
@@ -377,40 +373,4 @@ function isTaskCompatible(
 
 function isWalletAddressFormat(value: string): boolean {
   return /^wrf[a-fA-F0-9]{40}$/.test(value) || /^0x[a-fA-F0-9]{40}$/.test(value);
-}
-
-function createDefaultSeedTasks(): ComputeTask[] {
-  const nowIso = new Date().toISOString();
-  return [
-    {
-      id: 'task_forecast_us_central',
-      kind: 'forecast.wrf',
-      domain: { north: 45, south: 30, west: -105, east: -88, region: 'us-central' },
-      forecastHours: 12,
-      reward: 2.5,
-      leaseSeconds: 600,
-      requiredCapabilities: {
-        gpu: false,
-        minMemoryGb: 8,
-        region: 'us-central',
-      },
-      status: 'available',
-      createdAt: nowIso,
-    },
-    {
-      id: 'task_forecast_us_west_gpu',
-      kind: 'forecast.wrf.highres',
-      domain: { north: 49, south: 31, west: -125, east: -110, region: 'us-west' },
-      forecastHours: 24,
-      reward: 5,
-      leaseSeconds: 900,
-      requiredCapabilities: {
-        gpu: true,
-        minMemoryGb: 16,
-        region: 'us-west',
-      },
-      status: 'available',
-      createdAt: nowIso,
-    },
-  ];
 }

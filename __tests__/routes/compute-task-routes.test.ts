@@ -2,12 +2,13 @@ import express from 'express';
 import request from 'supertest';
 import { createComputeTaskRouter } from '../../server/routes/compute-task-routes.js';
 import { ComputeTaskApiService } from '../../server/services/forecast/compute-task-api-service.js';
+import { sampleComputeTasks } from '../helpers/sample-compute-tasks';
 
 describe('compute-task routes', () => {
   function createApp() {
     const app = express();
     app.use(express.json());
-    const service = new ComputeTaskApiService();
+    const service = new ComputeTaskApiService({ seedTasks: sampleComputeTasks() });
     app.use('/api', createComputeTaskRouter(service));
     return app;
   }
@@ -36,6 +37,7 @@ describe('compute-task routes', () => {
     expect(available.status).toBe(200);
     expect(Array.isArray(available.body.tasks)).toBe(true);
     expect(available.body.tasks.length).toBeGreaterThan(0);
+    expect(JSON.stringify(available.body)).not.toContain('reward');
 
     const taskId = available.body.tasks[0].id;
 
@@ -64,7 +66,7 @@ describe('compute-task routes', () => {
         outputCid: 'bafyoutput',
       });
     expect(complete.status).toBe(200);
-    expect(complete.body.ok).toBe(true);
+    expect(complete.body).toMatchObject({ success: true, ok: true, status: 'submitted', checked: false });
   });
 
   it('rejects unauthenticated access to task endpoints', async () => {

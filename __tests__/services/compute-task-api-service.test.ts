@@ -1,6 +1,8 @@
 import {
   ComputeTaskApiService,
 } from '../../server/services/forecast/compute-task-api-service.js';
+import axios from 'axios';
+import { sampleComputeTasks } from '../helpers/sample-compute-tasks';
 
 describe('ComputeTaskApiService', () => {
   it('runs full register -> available -> claim -> heartbeat -> complete lifecycle', async () => {
@@ -11,6 +13,7 @@ describe('ComputeTaskApiService', () => {
     }));
 
     const service = new ComputeTaskApiService({
+      seedTasks: sampleComputeTasks(),
       now: () => now,
       onForecastCommit: commitHook,
     });
@@ -53,6 +56,7 @@ describe('ComputeTaskApiService', () => {
   it('requeues stalled claims after heartbeat timeout', () => {
     let now = new Date('2026-03-05T10:00:00Z').getTime();
     const service = new ComputeTaskApiService({
+      seedTasks: sampleComputeTasks(),
       now: () => now,
       heartbeatTimeoutMs: 5 * 60 * 1000,
     });
@@ -74,6 +78,7 @@ describe('ComputeTaskApiService', () => {
 
   it('enforces anti-hoarding active-claim limits', () => {
     const service = new ComputeTaskApiService({
+      seedTasks: sampleComputeTasks(),
       maxActiveClaimsPerNode: 1,
     });
 
@@ -94,6 +99,7 @@ describe('ComputeTaskApiService', () => {
 
   it('returns deterministic completion result when commit hook throws', async () => {
     const service = new ComputeTaskApiService({
+      seedTasks: sampleComputeTasks(),
       onForecastCommit: async () => {
         throw new Error('core4 unreachable');
       },
@@ -119,5 +125,54 @@ describe('ComputeTaskApiService', () => {
 
     expect(result.ok).toBe(true);
     expect(result.forecastCommitQueued).toBe(false);
+  });
+
+  describe('says only what is known', () => {
+    const WALLET = '0xcccccccccccccccccccccccccccccccccccccccc';
+    const CAPABLE = { gpu: true, memoryGb: 32, regions: ['us-west', 'us-central'] };
+    const savedUrl = process.env.CORE4_FORECAST_COMMIT_URL;
+    let post: jest.SpyInstance;
+
+    beforeEach(() => {
+      delete process.env.CORE4_FORECAST_COMMIT_URL;
+      post = jest.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: {} } as any);
+    });
+    afterEach(() => {
+      post.mockRestore();
+      if (savedUrl === undefined) delete process.env.CORE4_FORECAST_COMMIT_URL;
+      else process.env.CORE4_FORECAST_COMMIT_URL = savedUrl;
+    });
+
+    async function handIn() {
+      const service = new ComputeTaskApiService({ seedTasks: sampleComputeTasks() });
+      const node = service.registerNode(WALLET, CAPABLE);
+      const { id, leaseId } = service.claimTask(node, service.listAvailableTasks(node)[0].id);
+      return service.completeTask(node, id, leaseId!, 'any text at all');
+    }
+
+    it('has no tasks of its own', () => {
+      const service = new ComputeTaskApiService();
+      expect(service.listAvailableTasks(service.registerNode(WALLET, CAPABLE))).toEqual([]);
+    });
+
+    it('calls a handed-in result submitted and not checked, and reports it nowhere by default', async () => {
+      expect(await handIn()).toEqual({
+        ok: true,
+        status: 'submitted',
+        checked: false,
+        forecastCommitQueued: false,
+      });
+      expect(post).not.toHaveBeenCalled();
+    });
+
+    it('invents no receipt when the receiver gives none, and passes on a real one', async () => {
+      process.env.CORE4_FORECAST_COMMIT_URL = 'https://receiver.example/commit';
+      const without = await handIn();
+      expect(without.forecastCommitQueued).toBe(false);
+      expect(without.receiptRef).toBeUndefined();
+
+      post.mockResolvedValue({ status: 200, data: { txId: 'tx-1' } } as any);
+      expect(await handIn()).toMatchObject({ forecastCommitQueued: true, receiptRef: 'tx-1' });
+    });
   });
 });

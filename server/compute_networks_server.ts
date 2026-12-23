@@ -15,10 +15,10 @@ void initializeOTel().catch(() => {});
  * NOT_IMPLEMENTED via server/utils/honest-gap.js; the network table is a
  * design catalog (status: 'not_wired').
  *
- * The REAL routers mounted on this server are untouched and remain the only
- * working compute surface: satellite/USGS/NRCS ingestion, forecast
- * verification, forecast jobs (backend#47, /api/compute/forecast-jobs) and
- * the compute-node task lifecycle (backend#57, /api/compute/tasks/*).
+ * The routers mounted on this server: satellite/USGS/NRCS ingestion, forecast
+ * verification, forecast jobs (backend#47, /api/compute/forecast-jobs, refused
+ * until a runner is connected) and the compute-node task lifecycle (backend#57,
+ * /api/compute/tasks/*, no built-in tasks and results are not checked).
  */
 
 import express from 'express';
@@ -42,7 +42,7 @@ const ProductionCORSCleanup = require('../middleware/production-cors-cleanup').d
 const { sendNotWired, integrationNotice } = require('./utils/honest-gap.js');
 const COMPUTE_SEE = 'wrfcoin/backend#1118';
 const REAL_COMPUTE_ROUTES =
-  'POST /api/compute/forecast-jobs (backend#47) and /api/compute/tasks/* (backend#57) are the real, wired job surfaces on this server.';
+  'POST /api/compute/forecast-jobs (backend#47) refuses jobs until a forecast runner is connected, and /api/compute/tasks/* (backend#57) has no tasks to hand out yet.';
 
 // Utility function to safely extract error message from unknown error type
 // TypeScript Interface Definitions for Compute Networks
