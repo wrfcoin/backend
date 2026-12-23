@@ -1734,6 +1734,9 @@ async function startEnhancedUnifiedApiServer(): Promise<void> {
   // leaderboard-regions.ts is a helper module (region list/parseNear), not a
   // router — it's imported by this file, not mounted separately.
   safeMount('/api/weather/leaderboard',     './routes/weather-leaderboard-routes');
+  // 5-day forecast outside the United States from NOAA's GFS model, read from the world forecast job's files.
+  // OFF (404) unless WORLD_FORECAST_ENABLED=true and WORLD_FORECAST_DIR is set.
+  safeMount('/api/weather/world',           './routes/world-forecast-routes');
   safeMount('/api/earnings',                './routes/earnings-routes');
   // core4#3604 A4: public forecaster track record, fed by the chain-rewards indexer's forecast rows.
   safeMount('/api/forecasters',             './routes/forecasters-routes');

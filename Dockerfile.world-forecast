@@ -1,0 +1,28 @@
+# The world forecast job: fetches NOAA's GFS model twice a day and writes it to one folder for the API.
+# See shared/forecast/world-forecast-job.ts. Needs no packages from npm, no secrets, no database and no open port.
+#
+#   docker build -f Dockerfile.world-forecast -t wrfcoin-world-forecast .
+#   docker run --read-only --cap-drop ALL --security-opt no-new-privileges -e WORLD_FORECAST_JOB_ENABLED=true \
+#     -v <folder owned by user 1001>:/data wrfcoin-world-forecast
+#
+# Debian, because Alpine has ecCodes (grib_ls, grib_get_data) only in its testing branch.
+FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libeccodes-tools \
+    && rm -rf /var/lib/apt/lists/* \
+    && grib_ls -V && command -v grib_get_data
+
+WORKDIR /app
+RUN echo '{"type":"module"}' > package.json
+COPY shared/forecast/grib-point.ts shared/forecast/world-forecast-file.ts shared/forecast/world-forecast-job.ts ./shared/forecast/
+COPY scripts/world-forecast-job.mjs ./scripts/
+
+# The same user number as the API, which reads the folder.
+RUN mkdir /data && chown 1001:1001 /data
+USER 1001:1001
+ENV WORLD_FORECAST_DIR=/data WORLD_FORECAST_JOB_ENABLED=false
+VOLUME /data
+
+HEALTHCHECK --interval=10m --timeout=10s --start-period=30m --retries=3 CMD ["node", "scripts/world-forecast-job.mjs", "--check"]
+CMD ["node", "scripts/world-forecast-job.mjs"]
