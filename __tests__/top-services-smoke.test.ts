@@ -89,6 +89,7 @@ describe('SanctionsOrchestrationService — smoke', () => {
 // ---------------------------------------------------------------------------
 
 import {
+  InMemoryReputationRepository,
   ReputationScoringEngine,
   type ReputationSignal,
 } from '../server/services/reputation/reputation-scoring-engine.js';
@@ -98,7 +99,7 @@ describe('ReputationScoringEngine — smoke', () => {
   const TEST_ADDR = '0xTestAddress001';
 
   beforeEach(() => {
-    engine = new ReputationScoringEngine();
+    engine = new ReputationScoringEngine({ repository: new InMemoryReputationRepository() });
   });
 
   it('is constructable and exposes recordSignal / getScore / getRankings / getEvents', () => {

@@ -1,5 +1,8 @@
+import { signedIn } from './helpers/signed-in';
 import express from 'express';
 import request from 'supertest';
+
+jest.mock('../server/middleware/auth.js', () => require('./helpers/signed-in').authStandIn());
 import { createWeatherStreakRouter } from '../server/routes/weather-streak-routes.js';
 
 type Row = Record<string, unknown>;
@@ -16,6 +19,7 @@ function makeDb(responses: { rows: Row[] }[]) {
 function makeApp(db: { execute: jest.Mock }) {
   const app = express();
   app.use(express.json());
+  app.use(signedIn());
   app.use('/api/weather/streak', createWeatherStreakRouter(db as any));
   return app;
 }
@@ -137,4 +141,12 @@ describe('POST /api/weather/streak/mint-trigger', () => {
     expect(res.status).toBe(200);
     expect(res.body.recorded).toBe(true);
   });
+});
+
+it('refuses a visitor who is not signed in', async () => {
+  const app = express();
+  app.use(express.json());
+  app.use('/api/weather/streak', createWeatherStreakRouter(makeDb([]) as any));
+  const res = await request(app).get(`/api/weather/streak/${VALID_ADDR}`);
+  expect(res.status).toBe(401);
 });

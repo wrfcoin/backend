@@ -112,7 +112,7 @@ interface EnsembleRepository {
   saveStanding(standing: EnsembleModelAggregate): Promise<void>;
 }
 
-class InMemoryEnsembleRepository implements EnsembleRepository {
+export class InMemoryEnsembleRepository implements EnsembleRepository {
   private readonly submissions = new Map<string, EnsembleSubmissionRecord>();
   private readonly rounds = new Map<string, EnsembleRoundSummary>();
   private readonly scores: EnsembleScoreRecord[] = [];

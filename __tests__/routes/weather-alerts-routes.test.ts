@@ -1,7 +1,10 @@
+import { signedIn } from '../helpers/signed-in';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import request from 'supertest';
+
+jest.mock('../../server/middleware/auth.js', () => require('../helpers/signed-in').authStandIn());
 import { createWeatherAlertsRouter } from '../../server/routes/weather-alerts-routes.js';
 import { SevereWeatherResponseService } from '../../server/services/weather/severe-weather-response-service.js';
 
@@ -36,6 +39,7 @@ describe('weather-alerts routes', () => {
 
     const app = express();
     app.use(express.json());
+    app.use(signedIn());
     app.use('/api', createWeatherAlertsRouter(service));
 
     const firstPoll = await request(app)
@@ -92,6 +96,7 @@ describe('weather-alerts routes', () => {
 
     const app = express();
     app.use(express.json());
+    app.use(signedIn());
     app.use('/api', createWeatherAlertsRouter(service));
 
     const response = await request(app)
@@ -116,10 +121,19 @@ describe('weather-alerts routes', () => {
 
     const app = express();
     app.use(express.json());
+    app.use(signedIn());
     app.use('/api', createWeatherAlertsRouter(service));
 
     const response = await request(app).post('/api/weather/alerts/poll').send({});
     expect(response.status).toBe(502);
     expect(response.body.success).toBe(false);
   });
+});
+
+it('refuses a visitor who is not signed in', async () => {
+  const app = express();
+  app.use(express.json());
+  app.use('/api', createWeatherAlertsRouter());
+  const res = await request(app).post('/api/weather/alerts/poll').send({});
+  expect(res.status).toBe(401);
 });

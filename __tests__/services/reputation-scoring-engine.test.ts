@@ -1,10 +1,11 @@
-import { ReputationScoringEngine } from '../../server/services/reputation/reputation-scoring-engine.js';
+import { InMemoryReputationRepository, ReputationScoringEngine } from '../../server/services/reputation/reputation-scoring-engine.js';
 
 describe('ReputationScoringEngine', () => {
   it('computes score tiers and applies inactivity decay', async () => {
     const engine = new ReputationScoringEngine({
       inactivityGraceDays: 30,
       inactivityHalfLifeDays: 30,
+      repository: new InMemoryReputationRepository(),
     });
 
     const address = '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd';

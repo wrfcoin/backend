@@ -1,5 +1,8 @@
+import { signedIn } from './helpers/signed-in';
 import express from 'express';
 import request from 'supertest';
+
+jest.mock('../server/middleware/auth.js', () => require('./helpers/signed-in').authStandIn());
 
 // Mock physics-validation before importing the router
 const mockValidatePhysics = jest.fn();
@@ -15,11 +18,16 @@ jest.mock('../server/services/physics-validation.js', () => ({
   },
 }));
 
+const mockForward = jest.fn();
+jest.mock('../server/routes/weather-commit-reveal-routes.js', () => ({ createWeatherCommitRevealService: mockForward }));
+
 import { createSensorIngestRouter } from '../server/routes/sensor-ingest-routes.js';
 
 type Row = Record<string, unknown>;
 
-function makeDb(responses: { rows: Row[] }[]) {
+/** The route first looks up the caller's own wallet; `responses` answer the reads after that. */
+function makeDb(later: { rows: Row[] }[], ownWallet: string | null = VALID_ADDR) {
+  const responses = [{ rows: ownWallet ? [{ wallet_address: ownWallet }] : [] }, ...later];
   let call = 0;
   return {
     execute: jest.fn(async (_sql: string, _params?: unknown[]) => {
@@ -31,6 +39,7 @@ function makeDb(responses: { rows: Row[] }[]) {
 function makeApp(db: { execute: jest.Mock }) {
   const app = express();
   app.use(express.json());
+  app.use(signedIn());
   app.use('/api/sensors', createSensorIngestRouter(db as any));
   return app;
 }
@@ -51,13 +60,13 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockValidatePhysics.mockReturnValue([]);
   mockQualityScore.mockReturnValue(100);
+  mockForward.mockReturnValue({ commit: async () => ({}) });
 });
 
 describe('POST /api/sensors/reading', () => {
   it('accepts a valid reading with no violations', async () => {
     const db = makeDb([
       { rows: [{ '?column?': 1 }] }, // social_accounts exists
-      { rows: [{ id: 42 }] },         // users lookup
       { rows: [] },                   // INSERT
     ]);
     const app = makeApp(db);
@@ -82,7 +91,15 @@ describe('POST /api/sensors/reading', () => {
     const res = await request(app).post('/api/sensors/reading').send(VALID_BODY);
 
     expect(res.status).toBe(403);
+    expect(res.body.error).toMatch(/social account/);
     expect(mockValidatePhysics).not.toHaveBeenCalled();
+  });
+
+  it.each([['another wallet', '0x' + '11'.repeat(20)], ['no wallet', null]])('refuses a reading when the caller has %s', async (_what, own) => {
+    const db = makeDb([], own);
+    const res = await request(makeApp(db)).post('/api/sensors/reading').send(VALID_BODY);
+    expect(res.status).toBe(403);
+    expect(db.execute).toHaveBeenCalledTimes(1);
   });
 
   it('returns 400 for invalid walletAddress', async () => {
@@ -116,7 +133,6 @@ describe('POST /api/sensors/reading', () => {
 
     const db = makeDb([
       { rows: [{ '?column?': 1 }] }, // social_accounts
-      { rows: [] },                   // users not found → userId = null
       { rows: [] },                   // INSERT
     ]);
     const app = makeApp(db);
@@ -135,7 +151,6 @@ describe('POST /api/sensors/reading', () => {
   it('passes previousReading to validatePhysics for rate-of-change check', async () => {
     const db = makeDb([
       { rows: [{ '?column?': 1 }] },
-      { rows: [{ id: 7 }] },
       { rows: [] },
     ]);
     const app = makeApp(db);
@@ -153,20 +168,26 @@ describe('POST /api/sensors/reading', () => {
     );
   });
 
-  it('proceeds without user_id when user not found in users table', async () => {
-    const db = makeDb([
-      { rows: [{ '?column?': 1 }] }, // social_accounts exists
-      { rows: [] },                   // users not found
-      { rows: [] },                   // INSERT succeeds
-    ]);
-    const app = makeApp(db);
-
-    const res = await request(app).post('/api/sensors/reading').send(VALID_BODY);
+  it('stores the reading under the caller\'s own id', async () => {
+    const db = makeDb([{ rows: [{ '?column?': 1 }] }, { rows: [] }]); // social account, INSERT
+    const res = await request(makeApp(db)).post('/api/sensors/reading').send(VALID_BODY);
 
     expect(res.status).toBe(200);
-    expect(res.body.accepted).toBe(true);
-    // Third call (INSERT) should have null as first param (user_id)
-    expect(db.execute.mock.calls[2][1]![0]).toBeNull();
+    expect(db.execute.mock.calls[2][0]).toMatch(/INSERT INTO weather_submissions/);
+    expect(db.execute.mock.calls[2][1]!.slice(0, 2)).toEqual([1, VALID_ADDR]);
+  });
+
+  it.each([
+    ['is not set up', () => { throw new Error('not configured'); }],
+    ['is down', () => ({ commit: async () => { throw new Error('offline'); } })],
+  ])('answers when the chain connection %s', async (_what, forward) => {
+    const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockForward.mockImplementation(forward as never);
+    const db = makeDb([{ rows: [{ '?column?': 1 }] }, { rows: [] }]);
+    const res = await request(makeApp(db)).post('/api/sensors/reading').timeout(3000).send(VALID_BODY);
+    expect(res.status).toBe(200);
+    expect(log).toHaveBeenCalledTimes(1);
+    log.mockRestore();
   });
 
   it('returns 400 when required fields are missing', async () => {
@@ -180,4 +201,12 @@ describe('POST /api/sensors/reading', () => {
     expect(res.status).toBe(400);
     expect(db.execute).not.toHaveBeenCalled();
   });
+});
+
+it('refuses a visitor who is not signed in', async () => {
+  const app = express();
+  app.use(express.json());
+  app.use('/api/sensors', createSensorIngestRouter(makeDb([]) as any));
+  const res = await request(app).post('/api/sensors/reading').send({});
+  expect(res.status).toBe(401);
 });

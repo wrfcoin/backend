@@ -55,7 +55,7 @@ describe('RouteDurableStore OCC retries', () => {
   function makeDbStoreWithPersistMock(
     persistImpl: jest.Mock<Promise<void>, [RouteDurableState]>
   ): RouteDurableStore {
-    const store = new RouteDurableStore('/tmp/test-store-140.json', 'db');
+    const store = new RouteDurableStore('backend/data/test-store-140.json', 'db');
     (store as any).loadStateFromDb = jest
       .fn()
       .mockImplementation(async () => structuredClone(makeDefaultState()));

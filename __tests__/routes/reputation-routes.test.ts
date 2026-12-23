@@ -1,11 +1,17 @@
+import { signedIn } from '../helpers/signed-in';
 import express from 'express';
 import request from 'supertest';
+
+jest.mock('../../server/middleware/auth.js', () => require('../helpers/signed-in').authStandIn());
+// Without a database module the scoring engine keeps its records in memory.
+jest.mock('../../server/db.js', () => { throw new Error('no database in this test'); });
 import reputationRouter from '../../server/routes/reputationRoutes.js';
 
 describe('reputation routes', () => {
   it('records events, returns score and rankings', async () => {
     const app = express();
     app.use(express.json());
+    app.use(signedIn());
     app.use('/api/reputation', reputationRouter);
 
     const identity = '0x1234567890abcdef1234567890abcdef12345678';
@@ -39,4 +45,12 @@ describe('reputation routes', () => {
     expect(rankings.body.success).toBe(true);
     expect(Array.isArray(rankings.body.data)).toBe(true);
   });
+});
+
+it('refuses a visitor who is not signed in', async () => {
+  const app = express();
+  app.use(express.json());
+  app.use('/api/reputation', reputationRouter);
+  const res = await request(app).post('/api/reputation/events').send({});
+  expect(res.status).toBe(401);
 });

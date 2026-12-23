@@ -1,9 +1,10 @@
-import { EnsembleCompetitionService } from '../../server/services/aiml/ensemble-competition-service.js';
+import { EnsembleCompetitionService, InMemoryEnsembleRepository } from '../../server/services/aiml/ensemble-competition-service.js';
 
 describe('EnsembleCompetitionService', () => {
   it('scores closed rounds and ranks models by decayed skill', async () => {
     let now = Date.parse('2026-03-05T09:30:00Z');
     const service = new EnsembleCompetitionService({
+      repository: new InMemoryEnsembleRepository(),
       nowFn: () => new Date(now),
       halfLifeDays: 7,
       retirementThreshold: 0.4,
@@ -67,6 +68,7 @@ describe('EnsembleCompetitionService', () => {
   it('auto-scores when submission window already closed', async () => {
     const now = Date.parse('2026-03-05T15:00:00Z');
     const service = new EnsembleCompetitionService({
+      repository: new InMemoryEnsembleRepository(),
       nowFn: () => new Date(now),
     });
 

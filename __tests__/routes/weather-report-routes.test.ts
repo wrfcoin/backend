@@ -28,7 +28,7 @@ function getHandler(router: any, method: string, pathSuffix: string): Function {
       layer.route.path === pathSuffix &&
       layer.route.methods[method.toLowerCase()]
     ) {
-      return layer.route.stack[0].handle;
+      return layer.route.stack.at(-1).handle; // the handler itself, behind the rate limiter
     }
   }
   throw new Error(`No handler found for ${method} ${pathSuffix}`);

@@ -8,6 +8,7 @@
  * explicitly for triage with `npm run test:quarantined`.
  *
  * Categories:
+ *   subject-unused    — no entry point loads the code under test; the suite goes when that code goes
  *   assertion-drift   — real test-vs-code mismatch (expect(...) failed)
  *   failing-on-main   — fails at runtime/beforeAll on main (needs triage)
  *   stale-module-ref  — imports/mocks a module path that no longer exists
@@ -18,66 +19,31 @@
  *                       resolve the same specifier to different files (jest's
  *                       moduleFileExtensions puts .ts ahead of .js)
  *
+ * Swept again 2026-12-23, one suite at a time without a network: 34 of 54 came off the list.
+ *
  * Generated 2026-07-01 from a per-suite isolation sweep of all 271 suites
  * (209 pass / 61 fail / 1 hang). Do NOT hand-edit blindly — re-run the sweep.
  */
 
 /** @type {{pattern:string,category:string,file:string,signature:string}[]} */
 const QUARANTINE = [
-  { pattern: "/__tests__/abuse-risk-routes\\.test\\.ts$", category: "failing-on-main", file: "__tests__/abuse-risk-routes.test.ts", signature: "<no-signature>" },
-  { pattern: "/__tests__/api-key-auth-status-codes\\.test\\.ts$", category: "assertion-drift", file: "__tests__/api-key-auth-status-codes.test.ts", signature: "TypeError: expect(received).toMatch(expected)" },
-  { pattern: "/__tests__/core4-launch-health\\.test\\.ts$", category: "isolation-victim", file: "__tests__/core4-launch-health.test.ts", signature: "passes in isolation; fails in full run (leaked global fetch mock from a prior suite)" },
-  { pattern: "/__tests__/multi-chain-manager-health-race\\.test\\.ts$", category: "isolation-victim", file: "__tests__/multi-chain-manager-health-race.test.ts", signature: "passes in isolation; fails in full run (cross-suite state leak; race/timing)" },
-  { pattern: "/__tests__/environment-phase2-reports-routes\\.test\\.ts$", category: "failing-on-main", file: "__tests__/environment-phase2-reports-routes.test.ts", signature: "<no-signature>" },
+  { pattern: "/__tests__/api-key-auth-status-codes\\.test\\.ts$", category: "subject-unused", file: "__tests__/api-key-auth-status-codes.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
   { pattern: "/__tests__/gas-relay\\.test\\.ts$", category: "failing-on-main", file: "__tests__/gas-relay.test.ts", signature: "<no-signature>" },
-  { pattern: "/__tests__/header-injection-protection\\.test\\.ts$", category: "assertion-drift", file: "__tests__/header-injection-protection.test.ts", signature: "expect(received)" },
-  { pattern: "/__tests__/integration/core4-http-contract\\.integration\\.test\\.ts$", category: "assertion-drift", file: "__tests__/integration/core4-http-contract.integration.test.ts", signature: "expect(received)" },
-  { pattern: "/__tests__/integration/resilience-routes\\.test\\.ts$", category: "failing-on-main", file: "__tests__/integration/resilience-routes.test.ts", signature: "<no-signature>" },
-  { pattern: "/__tests__/launch-route-dist-guard\\.test\\.ts$", category: "assertion-drift", file: "__tests__/launch-route-dist-guard.test.ts", signature: "expect(received)" },
-  { pattern: "/__tests__/performance/backend-overflow-performance\\.test\\.ts$", category: "failing-on-main", file: "__tests__/performance/backend-overflow-performance.test.ts", signature: "TypeError: this.memoryCache.values is " },
-  { pattern: "/__tests__/policy-audit-routes\\.test\\.ts$", category: "failing-on-main", file: "__tests__/policy-audit-routes.test.ts", signature: "<no-signature>" },
-  { pattern: "/__tests__/route-durable-store-concurrency\\.test\\.ts$", category: "failing-on-main", file: "__tests__/route-durable-store-concurrency.test.ts", signature: "<no-signature>" },
-  { pattern: "/__tests__/route-durable-store-consistency\\.test\\.ts$", category: "failing-on-main", file: "__tests__/route-durable-store-consistency.test.ts", signature: "<no-signature>" },
-  { pattern: "/__tests__/routes/abuse-risk-routes\\.test\\.ts$", category: "failing-on-main", file: "__tests__/routes/abuse-risk-routes.test.ts", signature: "<no-signature>" },
-  { pattern: "/__tests__/routes/ai-ml-ensemble-routes\\.test\\.ts$", category: "failing-on-main", file: "__tests__/routes/ai-ml-ensemble-routes.test.ts", signature: "TypeError: Ca" },
-  { pattern: "/__tests__/routes/appeals-routes\\.test\\.ts$", category: "failing-on-main", file: "__tests__/routes/appeals-routes.test.ts", signature: "<no-signature>" },
-  { pattern: "/__tests__/routes/forecast-job-routes\\.test\\.ts$", category: "failing-on-main", file: "__tests__/routes/forecast-job-routes.test.ts", signature: "<no-signature>" },
-  { pattern: "/__tests__/routes/mining-routes\\.test\\.ts$", category: "failing-on-main", file: "__tests__/routes/mining-routes.test.ts", signature: "<no-signature>" },
-  { pattern: "/__tests__/routes/reputation-routes\\.test\\.ts$", category: "failing-on-main", file: "__tests__/routes/reputation-routes.test.ts", signature: "<no-signature>" },
-  { pattern: "/__tests__/routes/streak-routes\\.test\\.ts$", category: "failing-on-main", file: "__tests__/routes/streak-routes.test.ts", signature: "TypeError: (0 , streak_service_js_1.i" },
-  { pattern: "/__tests__/routes/sybil-detection-routes\\.test\\.ts$", category: "failing-on-main", file: "__tests__/routes/sybil-detection-routes.test.ts", signature: "<no-signature>" },
-  { pattern: "/__tests__/routes/weather-alerts-routes\\.test\\.ts$", category: "failing-on-main", file: "__tests__/routes/weather-alerts-routes.test.ts", signature: "<no-signature>" },
-  { pattern: "/__tests__/routes/weather-report-routes\\.test\\.ts$", category: "failing-on-main", file: "__tests__/routes/weather-report-routes.test.ts", signature: "<no-signature>" },
-  { pattern: "/__tests__/sanctions-orchestration-routes\\.test\\.ts$", category: "failing-on-main", file: "__tests__/sanctions-orchestration-routes.test.ts", signature: "<no-signature>" },
-  { pattern: "/__tests__/sanctions-parity-guardrail\\.test\\.ts$", category: "failing-on-main", file: "__tests__/sanctions-parity-guardrail.test.ts", signature: "<no-signature>" },
-  { pattern: "/__tests__/schema-integrity\\.test\\.ts$", category: "assertion-drift", file: "__tests__/schema-integrity.test.ts", signature: "expect(received)" },
-  { pattern: "/__tests__/security/api-endpoint-security\\.test\\.ts$", category: "assertion-drift", file: "__tests__/security/api-endpoint-security.test.ts", signature: "expect(received)" },
-  { pattern: "/__tests__/security/owasp-a01-broken-access\\.test\\.ts$", category: "assertion-drift", file: "__tests__/security/owasp-a01-broken-access.test.ts", signature: "expect(received)" },
-  { pattern: "/__tests__/security/owasp-a03-injection\\.test\\.ts$", category: "assertion-drift", file: "__tests__/security/owasp-a03-injection.test.ts", signature: "expect(received)" },
-  { pattern: "/__tests__/security/owasp-a07-auth-failures\\.test\\.ts$", category: "assertion-drift", file: "__tests__/security/owasp-a07-auth-failures.test.ts", signature: "expect(received)" },
-  { pattern: "/__tests__/security/rate-limiting\\.test\\.ts$", category: "assertion-drift", file: "__tests__/security/rate-limiting.test.ts", signature: "expect(received)" },
-  { pattern: "/__tests__/sensor-ingest\\.test\\.ts$", category: "failing-on-main", file: "__tests__/sensor-ingest.test.ts", signature: "<no-signature>" },
-  { pattern: "/__tests__/services/audit-monitoring-service\\.test\\.ts$", category: "stale-module-ref", file: "__tests__/services/audit-monitoring-service.test.ts", signature: "db import repointed to ../../server/db.js (#970 only appended .js to a path that never existed); still blocked — see kubo-rpc-client / assertion drift (#992)" },
-  { pattern: "/__tests__/services/audit-service\\.test\\.ts$", category: "stale-module-ref", file: "__tests__/services/audit-service.test.ts", signature: "db import repointed to ../../server/db.js (#970 only appended .js to a path that never existed); still blocked — see kubo-rpc-client / assertion drift (#992)" },
-  { pattern: "/__tests__/services/file-integrity-service\\.test\\.ts$", category: "stale-module-ref", file: "__tests__/services/file-integrity-service.test.ts", signature: "db import repointed to ../../server/db.js (#970 only appended .js to a path that never existed); still blocked — see kubo-rpc-client / assertion drift (#992)" },
-  { pattern: "/__tests__/services/file-permission-service\\.test\\.ts$", category: "stale-module-ref", file: "__tests__/services/file-permission-service.test.ts", signature: "db import repointed to ../../server/db.js (#970 only appended .js to a path that never existed); still blocked — see kubo-rpc-client / assertion drift (#992)" },
-  { pattern: "/__tests__/services/integrity-monitoring-service\\.test\\.ts$", category: "stale-module-ref", file: "__tests__/services/integrity-monitoring-service.test.ts", signature: "db import repointed to ../../server/db.js (#970 only appended .js to a path that never existed); still blocked — see kubo-rpc-client / assertion drift (#992)" },
-  { pattern: "/__tests__/services/weather-persistence-paths\\.test\\.ts$", category: "needs-postgres", file: "__tests__/services/weather-persistence-paths.test.ts", signature: "PostgresError: needs a live DB (password auth failed) — DB-integration, not green-by-default" },
-  { pattern: "/__tests__/services/weather-data-cache-key\\.regression\\.test\\.ts$", category: "assertion-drift", file: "__tests__/services/weather-data-cache-key.regression.test.ts", signature: "expect(received)" },
-  { pattern: "/__tests__/sybil-detection-routes\\.test\\.ts$", category: "failing-on-main", file: "__tests__/sybil-detection-routes.test.ts", signature: "<no-signature>" },
-  { pattern: "/__tests__/weather-ingest-edge-cases\\.test\\.ts$", category: "assertion-drift", file: "__tests__/weather-ingest-edge-cases.test.ts", signature: "expect(received)" },
-  { pattern: "/__tests__/weather-streak\\.test\\.ts$", category: "failing-on-main", file: "__tests__/weather-streak.test.ts", signature: "<no-signature>" },
-  { pattern: "/__tests__/wormhole-transfer-routes\\.test\\.ts$", category: "failing-on-main", file: "__tests__/wormhole-transfer-routes.test.ts", signature: "<no-signature>" },
+  { pattern: "/__tests__/header-injection-protection\\.test\\.ts$", category: "subject-unused", file: "__tests__/header-injection-protection.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
+  { pattern: "/__tests__/routes/ai-ml-ensemble-routes\\.test\\.ts$", category: "subject-unused", file: "__tests__/routes/ai-ml-ensemble-routes.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
+  { pattern: "/__tests__/routes/forecast-job-routes\\.test\\.ts$", category: "subject-unused", file: "__tests__/routes/forecast-job-routes.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
+  { pattern: "/__tests__/services/audit-monitoring-service\\.test\\.ts$", category: "subject-unused", file: "__tests__/services/audit-monitoring-service.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
+  { pattern: "/__tests__/services/audit-service\\.test\\.ts$", category: "subject-unused", file: "__tests__/services/audit-service.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
+  { pattern: "/__tests__/services/file-integrity-service\\.test\\.ts$", category: "subject-unused", file: "__tests__/services/file-integrity-service.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
+  { pattern: "/__tests__/services/file-permission-service\\.test\\.ts$", category: "subject-unused", file: "__tests__/services/file-permission-service.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
+  { pattern: "/__tests__/services/integrity-monitoring-service\\.test\\.ts$", category: "subject-unused", file: "__tests__/services/integrity-monitoring-service.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
+  { pattern: "/__tests__/services/weather-data-cache-key\\.regression\\.test\\.ts$", category: "subject-unused", file: "__tests__/services/weather-data-cache-key.regression.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
 
   // backend#907: server/__tests__/ suites, newly discovered by CI. 19 of 24
   // pass green-by-default (incl. the faucet double-dispense #887 and reward
   // double-claim #215 regression tests). The five remaining suites below are
   // still quarantined after triage — same policy as the top-level set above.
   // Patterns anchor on /server/__tests__/ so they don't touch top-level files.
-  { pattern: "/server/__tests__/oracle/climate-oracle-network-bls\\.test\\.ts$", category: "production-defect", file: "server/__tests__/oracle/climate-oracle-network-bls.test.ts", signature: "TypeError: blsShortSigs.hash is not a function — backend#1083" },
-  { pattern: "/server/__tests__/iso20022-climate\\.test\\.ts$", category: "failing-on-main", file: "server/__tests__/iso20022-climate.test.ts", signature: "<runtime/beforeAll error>" },
-  { pattern: "/server/__tests__/integration/simulation\\.test\\.ts$", category: "failing-on-main", file: "server/__tests__/integration/simulation.test.ts", signature: "<runtime/beforeAll error>" },
-  { pattern: "/server/__tests__/automated-regulatory-reporting\\.test\\.ts$", category: "failing-on-main", file: "server/__tests__/automated-regulatory-reporting.test.ts", signature: "<runtime/beforeAll error>" },
 
   // backend#1089 (residual of #907): the eight .js suites under server/__tests__/
   // that #907's .ts-only testMatch left dark. Now discovered; 2 of 8 are green
@@ -86,8 +52,7 @@ const QUARANTINE = [
   // NOT because they are stale, but because two of them are catching real
   // production defects that need their own fix PRs. Every entry is triaged on
   // first contact — the signature carries the verdict, not a placeholder.
-  { pattern: "/server/__tests__/error-handling\\.test\\.js$", category: "assertion-drift", file: "server/__tests__/error-handling.test.js", signature: "5 of the original 8 failures are now FIXED. backend#1089 fixed 4 (the RetryManager jitter defect, plus the file's own missing NetworkError/AuthorizationError imports which crashed 3 tests before they could assert); (3) was RESOLVED by that same PR's follow-on (circuitBreakerAction was write-only and named for a CircuitBreaker integration that never existed, so the field was deleted rather than patched). (4) is RESOLVED here, by owner ruling (2026-08-31): it was never a ServiceRegistry defect (bare executeServiceCall never retried; correctly returns 502 on the first NetworkError) — the real defect was one level up. error-coordination-service.js's crosschain-bridge and IoT-sensor coordinators both nested RetryManager.execute INSIDE the function passed to executeServiceCall, so the breaker saw one attempt per outer call regardless of how many retries happened underneath it; since CircuitBreaker.onSuccess() resets failureCount to 0, this made the breaker nearly unable to trip (measured on the bridge path: ~20 real failed requests to open, not the ~5 its own failureThreshold implies). The test is re-targeted at that real composition point instead of the executeServiceCall surface that never offered it, and asserts the correct semantics: the breaker's failureCount, and the dependency's actual request count, must equal the number of attempts, not the number of outer calls. Retry now composes OUTSIDE the breaker at both call sites, so the breaker opens after 5 real requests, ~4x sooner. The remaining two are unrelated STALE expectations, unchanged by this PR: (1) asserts classified.query === 'SELECT * FROM users', contradicting the Task 103.4 redaction that deliberately made the query non-enumerable (_internalQuery); (2) spies on console.error, but the codebase logs via winston since the Task 113 logging consolidation." },
-  { pattern: "/server/__tests__/routes/bridges-capability-readiness\\.test\\.js$", category: "stale-module-ref", file: "server/__tests__/routes/bridges-capability-readiness.test.js", signature: "STALE MOCK: the jest.mock factory for server/utils/metrics returns only serviceHealthGauge, but bridges.js has imported bridgeValidatorsActiveGauge since 1d28da8b. The real metrics.ts exports it — production is fine, the mock is not." },
+  { pattern: "/server/__tests__/error-handling\\.test\\.js$", category: "subject-unused", file: "server/__tests__/error-handling.test.js", signature: "5 of the original 8 failures are now FIXED. backend#1089 fixed 4 (the RetryManager jitter defect, plus the file's own missing NetworkError/AuthorizationError imports which crashed 3 tests before they could assert); (3) was RESOLVED by that same PR's follow-on (circuitBreakerAction was write-only and named for a CircuitBreaker integration that never existed, so the field was deleted rather than patched). (4) is RESOLVED here, by owner ruling (2026-08-31): it was never a ServiceRegistry defect (bare executeServiceCall never retried; correctly returns 502 on the first NetworkError) — the real defect was one level up. error-coordination-service.js's crosschain-bridge and IoT-sensor coordinators both nested RetryManager.execute INSIDE the function passed to executeServiceCall, so the breaker saw one attempt per outer call regardless of how many retries happened underneath it; since CircuitBreaker.onSuccess() resets failureCount to 0, this made the breaker nearly unable to trip (measured on the bridge path: ~20 real failed requests to open, not the ~5 its own failureThreshold implies). The test is re-targeted at that real composition point instead of the executeServiceCall surface that never offered it, and asserts the correct semantics: the breaker's failureCount, and the dependency's actual request count, must equal the number of attempts, not the number of outer calls. Retry now composes OUTSIDE the breaker at both call sites, so the breaker opens after 5 real requests, ~4x sooner. The remaining two are unrelated STALE expectations, unchanged by this PR: (1) asserts classified.query === 'SELECT * FROM users', contradicting the Task 103.4 redaction that deliberately made the query non-enumerable (_internalQuery); (2) spies on console.error, but the codebase logs via winston since the Task 113 logging consolidation." },
 ];
 
 const QUARANTINED_PATTERNS = QUARANTINE.map((e) => e.pattern);

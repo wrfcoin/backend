@@ -13,7 +13,7 @@ import { RouteDurableStore } from '../shared/route-durable-store.js';
 describe('RouteDurableStore – consistency state (issue #239)', () => {
   describe('initial state', () => {
     it('exposes healthy state with legacy-only readMode for file backend', () => {
-      const store = new RouteDurableStore('/tmp/test-store-239.json', 'file');
+      const store = new RouteDurableStore('backend/data/test-store-239.json', 'file');
       const s = store.getConsistencyState();
       expect(s.health).toBe('healthy');
       expect(s.readMode).toBe('legacy-only');
@@ -24,7 +24,7 @@ describe('RouteDurableStore – consistency state (issue #239)', () => {
     });
 
     it('exposes healthy state with dual-read readMode for db backend', () => {
-      const store = new RouteDurableStore('/tmp/test-store-239.json', 'db');
+      const store = new RouteDurableStore('backend/data/test-store-239.json', 'db');
       const s = store.getConsistencyState();
       expect(s.health).toBe('healthy');
       expect(s.readMode).toBe('dual-read');
@@ -33,7 +33,7 @@ describe('RouteDurableStore – consistency state (issue #239)', () => {
     });
 
     it('returns a defensive copy from getConsistencyState', () => {
-      const store = new RouteDurableStore('/tmp/test-store-239.json', 'file');
+      const store = new RouteDurableStore('backend/data/test-store-239.json', 'file');
       const s1 = store.getConsistencyState();
       const s2 = store.getConsistencyState();
       expect(s1).not.toBe(s2); // different object references
@@ -45,7 +45,7 @@ describe('RouteDurableStore – consistency state (issue #239)', () => {
     // Helper: create a db-mode store whose blob fallback works (no real DB needed).
     // We mock loadStateFromDb so ensureLoaded() doesn't actually hit the DB.
     function makeDbStoreWithPreloadedState() {
-      const store = new RouteDurableStore('/tmp/test-store-239.json', 'db');
+      const store = new RouteDurableStore('backend/data/test-store-239.json', 'db');
       const mockState = {
         governance: { proposals: {}, votes: {} },
         weather: { records: {} },
@@ -113,7 +113,7 @@ describe('RouteDurableStore – consistency state (issue #239)', () => {
 
   describe('runStartupIntegrityCheck', () => {
     it('sets readMode=legacy-only and health=healthy for file backend (no DB probe)', async () => {
-      const store = new RouteDurableStore('/tmp/test-store-239.json', 'file');
+      const store = new RouteDurableStore('backend/data/test-store-239.json', 'file');
       await store.runStartupIntegrityCheck();
       const s = store.getConsistencyState();
       expect(s.readMode).toBe('legacy-only');
@@ -122,7 +122,7 @@ describe('RouteDurableStore – consistency state (issue #239)', () => {
     });
 
     it('sets readMode=legacy-only and health=degraded when DB unreachable', async () => {
-      const store = new RouteDurableStore('/tmp/test-store-239.json', 'db');
+      const store = new RouteDurableStore('backend/data/test-store-239.json', 'db');
       (store as any).loadExecuteQuery = async () => {
         throw new Error('ECONNREFUSED');
       };
@@ -135,7 +135,7 @@ describe('RouteDurableStore – consistency state (issue #239)', () => {
     });
 
     it('sets readMode=normalized and migrationComplete=true on successful DB probe', async () => {
-      const store = new RouteDurableStore('/tmp/test-store-239.json', 'db');
+      const store = new RouteDurableStore('backend/data/test-store-239.json', 'db');
       // Mock successful DB operations
       (store as any).loadExecuteQuery = async () => jest.fn().mockResolvedValue({ rows: [] });
       (store as any).ensureDbInitialized = jest.fn().mockResolvedValue(undefined);
@@ -153,7 +153,7 @@ describe('RouteDurableStore – consistency state (issue #239)', () => {
     });
 
     it('is idempotent — second call does not lose state', async () => {
-      const store = new RouteDurableStore('/tmp/test-store-239.json', 'file');
+      const store = new RouteDurableStore('backend/data/test-store-239.json', 'file');
       await store.runStartupIntegrityCheck();
       await store.runStartupIntegrityCheck();
       const s = store.getConsistencyState();
@@ -164,7 +164,7 @@ describe('RouteDurableStore – consistency state (issue #239)', () => {
 
   describe('migrateToNormalizedTables idempotence', () => {
     it('second run does not throw and uses ON CONFLICT DO NOTHING semantics', async () => {
-      const store = new RouteDurableStore('/tmp/test-store-239.json', 'db');
+      const store = new RouteDurableStore('backend/data/test-store-239.json', 'db');
       (store as any).dbInitialized = true;
       (store as any).normalizedTablesReady = true;
       const mockQuery = jest.fn().mockResolvedValue({ rows: [] });
@@ -180,13 +180,13 @@ describe('RouteDurableStore – consistency state (issue #239)', () => {
     let store: RouteDurableStore;
 
     beforeEach(() => {
-      store = new RouteDurableStore('/tmp/test-store-compat-239.json', 'file');
+      store = new RouteDurableStore('backend/data/test-store-compat-239.json', 'file');
     });
 
     afterEach(async () => {
       // Clean up test file
       const fs = await import('node:fs/promises');
-      await fs.unlink('/tmp/test-store-compat-239.json').catch(() => {});
+      await fs.unlink('backend/data/test-store-compat-239.json').catch(() => {});
     });
 
     it('read() returns the default state (bridges.safety not halted) on a fresh store', async () => {
