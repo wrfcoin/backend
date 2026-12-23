@@ -1122,6 +1122,30 @@ describe('wallet-routes', () => {
       expect(res.body.complete).toBe(false);
     });
 
+    it.each([
+      ['no transactions list', { window_start_height: 70, total_in_window: 4 }],
+      ['transactions that are not a list', { transactions: { items: [] }, credit_events: [] }],
+      ['transactions null', { transactions: null }],
+      ['credit events that are not a list', { transactions: [], credit_events: 'none' }],
+      ['no data at all', undefined],
+    ])('a history answer with %s is unavailable, never an empty wallet', async (_name, data) => {
+      mockFetchCore4Json.mockResolvedValueOnce({ ok: true, status: 200, payload: { data } });
+      mockExtractCore4Data.mockImplementationOnce((payload: any) => payload.data);
+      const res = mockRes();
+      await getHandler(walletRoutes, 'GET', '/:address/transactions')(mockReq({ address: OWNER }, {}, {}, {}, { sub: OWNER }), res);
+      expect(res.statusCode).toBe(502);
+      expect(res.body).toMatchObject({ error: { code: 'CORE4_CONTRACT_MISMATCH' } });
+      expect(res.body).not.toHaveProperty('items');
+    });
+
+    it.each([['an older node', {}, 1], ['a current node', { credit_events: [] }, 2]])('an explicit empty list from %s is an empty wallet', async (_name, extra, schemaVersion) => {
+      mockFetchCore4Json.mockResolvedValueOnce({ ok: true, status: 200, payload: { data: { transactions: [], ...extra } } });
+      mockExtractCore4Data.mockImplementationOnce((payload: any) => payload.data);
+      const res = mockRes();
+      await getHandler(walletRoutes, 'GET', '/:address/transactions')(mockReq({ address: OWNER }, {}, {}, {}, { sub: OWNER }), res);
+      expect(res.body).toMatchObject({ schemaVersion, items: [], creditItems: [], totalInWindow: 0 });
+    });
+
     it('preserves sparse-page progress and excludes unsupported, pending, malformed or foreign income', async () => {
       const credit = { event_id: 'contribution:a', to: OWNER, amount_base_units: '1', kind: 'weather_reward', direction: 'received', settlement: 'paid' };
       mockFetchCore4Json.mockResolvedValueOnce({ ok: true, status: 200, payload: { data: {

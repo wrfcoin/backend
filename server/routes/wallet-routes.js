@@ -492,7 +492,15 @@ router.get('/:address/transactions', async (req, res) => {
     }
 
     const data = extractCore4Data(response.payload) || {};
-    const transactions = Array.isArray(data.transactions) ? data.transactions : [];
+    // A missing list is an unavailable history, never an empty wallet. Older nodes send no credit_events.
+    if (!Array.isArray(data.transactions) || (data.credit_events !== undefined && !Array.isArray(data.credit_events))) {
+      logger.error('Wallet history answer did not have the expected lists');
+      return res.status(502).json({
+        success: false,
+        error: { code: 'CORE4_CONTRACT_MISMATCH', message: 'The node answered without a transaction list, so the history is unavailable.' },
+      });
+    }
+    const transactions = data.transactions;
     const schemaVersion = Array.isArray(data.credit_events) ? 2 : 1;
     return res.json({
       schemaVersion,
