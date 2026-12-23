@@ -65,6 +65,18 @@ afterEach(() => {
 });
 
 describe("#977 — import-time timers do not hold the event loop open", () => {
+  it("prometheus-metrics: the 30s memory-metrics refresh is unref'd", async () => {
+    // Bare module-scope `setInterval`. Every module importing the metrics
+    // middleware inherits this handle.
+    const timers = await timersCreatedByImporting('../server/middleware/prometheus-metrics.js');
+
+    expect(timers.length).toBeGreaterThan(0);
+    for (const t of timers) {
+      expect(typeof t.hasRef).toBe('function');
+      expect(t.hasRef!()).toBe(false);
+    }
+  });
+
   it("redis-session-service: the session-cleanup interval is unref'd", async () => {
     // Started in the constructor, and the module exports a module-scope singleton
     // (`export const sessionService = new RedisSessionService()`), so importing

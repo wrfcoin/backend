@@ -31,6 +31,7 @@
     "hygiene:pre-deploy": "bash scripts/pre-deploy-cleanup.sh",
     "hygiene:pre-deploy-fix": "bash scripts/pre-deploy-cleanup.sh --fix",
     "docs:check-service-registry": "node scripts/check-server-service-registry.mjs",
+    "security:check-openforis-demo": "node scripts/check-openforis-demo-credentials.cjs",
     "lint": "eslint '**/*.{js,jsx,ts,tsx}' --ignore-pattern 'node_modules/**' --ignore-pattern 'dist/**'",
     "lint:fix": "eslint '**/*.{js,jsx,ts,tsx}' --ignore-pattern 'node_modules/**' --ignore-pattern 'dist/**' --fix",
     "type-check": "tsc --noEmit",

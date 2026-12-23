@@ -26,6 +26,7 @@ These are source entrypoints and their documented default ports. Availability de
 | USGS water ingestion | main-api (`/api/ingestion/usgs-water/*`) + compute (6000) | `routes/usgs-water-ingestion-routes.ts` |
 | NRCS soil ingestion | main-api (`/api/ingestion/nrcs-soil/*`) + compute (6000) | `routes/nrcs-soil-ingestion-routes.ts` |
 | SMS ingest (Twilio) | main-api (`/api/sms/ingest`) | `routes/sms-ingest-routes.ts` |
+| OpenForis API and monitoring | not mounted | `routes/openforis-routes.ts` |
 | IoTeX / W3bstream devices | main-api (`/api/iotex`) | `routes/iotex.js` |
 
 ---

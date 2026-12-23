@@ -464,6 +464,11 @@ jobs:
         run: |
           npx eslint . --ext .js,.ts --config .eslintrc.security.js || true
 
+      - name: Check OpenForis demo credentials in runtime paths
+        working-directory: backend
+        run: |
+          npm run security:check-openforis-demo
+
       - name: Check for hardcoded secrets
         run: |
           # Simple check for common secret patterns
