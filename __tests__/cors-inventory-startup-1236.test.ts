@@ -3,6 +3,8 @@
  *   - services/etl/pipeline_server.js (CORS_ORIGIN || [localhost]) — booted in
  *     the layout infra/docker/Dockerfile.etl builds, with the helper copied
  *     to the same relative path (infra companion adds that COPY).
+ *   - services/feedback-collection-service.ts (allowedOrigins || '*') —
+ *     applies CORS in its constructor, so construction is its startup.
  */
 import { spawn, type ChildProcess } from 'child_process';
 import * as fs from 'fs';
@@ -98,4 +100,47 @@ describe('ETL pipeline server in its Dockerfile.etl image layout', () => {
     const loopback = await fetch(`http://127.0.0.1:${port}/health`, { headers: { Origin: 'http://localhost:5000' } });
     expect(loopback.headers.get('access-control-allow-origin')).toBeNull();
   }, 30_000);
+});
+
+describe('feedback-collection OracleAPIService applies CORS at construction', () => {
+  const ORIGINAL = { ...process.env };
+  afterEach(() => {
+    process.env = { ...ORIGINAL };
+    jest.resetModules();
+  });
+
+  function construct(allowedOrigins?: string[]) {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { OracleAPIService } = require('../services/feedback-collection-service');
+    return new OracleAPIService({} as any, {
+      port: 0,
+      enableCORS: true,
+      allowedOrigins,
+      rateLimitWindowMs: 60_000,
+      rateLimitMax: 100,
+    } as any);
+  }
+
+  it.each([
+    ['no allowedOrigins and no CORS_ORIGIN', undefined, ''],
+    ['a loopback allowedOrigins entry', ['http://localhost:3000'], PUBLIC_ORIGIN],
+    ["a '*' allowedOrigins entry", ['*'], PUBLIC_ORIGIN],
+  ])('production refuses %s', (_label, allowed, cors) => {
+    process.env.NODE_ENV = 'production';
+    process.env.CORS_ORIGIN = cors;
+    expect(() => construct(allowed)).toThrow(/Refusing to start with NODE_ENV=production/);
+  });
+
+  it('production accepts CORS_ORIGIN or a valid explicit list', () => {
+    process.env.NODE_ENV = 'production';
+    process.env.CORS_ORIGIN = PUBLIC_ORIGIN;
+    expect(() => construct()).not.toThrow();
+    expect(() => construct(['https://feedback.example.org'])).not.toThrow();
+  });
+
+  it("development keeps the historical '*' default", () => {
+    process.env.NODE_ENV = 'development';
+    delete process.env.CORS_ORIGIN;
+    expect(() => construct()).not.toThrow();
+  });
 });
