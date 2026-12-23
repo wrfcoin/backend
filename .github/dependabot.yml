@@ -39,7 +39,9 @@ updates:
         dependency-type: production
         patterns:
           - "@noble/*"
+          - "@simplewebauthn/*"
           - "jose"
+          - "otplib"
           - "validator"
           - "isomorphic-dompurify"
           - "zod"

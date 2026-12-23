@@ -3,8 +3,15 @@
  *
  * Some modules validate configuration at **import time** — not in a constructor
  * a test could avoid calling, but in a module-scope or static-initializer
- * expression that runs the moment the file is required.
- * `shared/websocket/ws-auth-middleware.ts` is an example.
+ * expression that runs the moment the file is required. `server/services/
+ * sms-service.ts` is the clearest example:
+ *
+ *   class EncryptionUtil {
+ *     private static readonly KEY = (() => {
+ *       const encryptionKey = process.env.MFA_ENCRYPTION_KEY;
+ *       if (!encryptionKey || encryptionKey.length < 32) throw new Error(...);
+ *       return crypto.scryptSync(...);
+ *     })();
  *
  * A suite cannot mock its way past that: the throw happens while the hoisted
  * `import` is being resolved, before any test body or `beforeEach` runs. Setting
@@ -35,6 +42,15 @@ function defaultEnv(name, value) {
   process.env[name] = value;
   return true;
 }
+
+// `MFA_ENCRYPTION_KEY` must be >= 32 chars — it is fed to crypto.scryptSync at
+// import time by server/services/sms-service.ts (and the MFA service it was
+// copied from). 48 chars here, comfortably clear of the boundary so a future
+// tightening to 40 does not silently re-break the suites.
+defaultEnv(
+  'MFA_ENCRYPTION_KEY',
+  'test-only-not-a-real-key-mfa-encryption-000000000'
+);
 
 // `JWT_SECRET` is required at import time by
 // shared/websocket/ws-auth-middleware.ts.
