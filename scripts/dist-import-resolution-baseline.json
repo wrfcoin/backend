@@ -186,5 +186,13 @@
   {
     "file": "services/weather/weather-data-ingestion-orchestrator.js",
     "spec": "./weather-ingestion-validator"
+  },
+  {
+    "file": "utils/testing/smart-contract-testing.cjs",
+    "spec": "../../src/blockchain/smart_contract/security"
+  },
+  {
+    "file": "utils/testing/smart-contract-testing.js",
+    "spec": "../../src/blockchain/smart_contract/security"
   }
 ]
