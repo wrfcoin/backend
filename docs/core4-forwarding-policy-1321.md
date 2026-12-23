@@ -49,7 +49,6 @@ The canonical roles-array consumers also use this predicate (issue #1329, A15):
 | Consumer | Admin decision and preserved behavior |
 | --- | --- |
 | `server/middleware/auth.ts` role and permission middleware | Admin override requires the exact array member. Required-role membership also checks `Array.isArray`, so a string cannot bypass the predicate through the ordinary role branch. Explicit permissions and ordinary array roles retain their existing checks. |
-| `server/services/state-sync-orchestration.ts` | Only the verified session's exact roles-array member grants admin. Scalar `role=admin` and case-folded array members no longer grant admin. The prior code already excluded string `roles`; its wallet/operator/observer mapping remains, with non-string members safely ignored. |
 | `shared/middleware/communication-middleware.ts` | Default admin rate-limit exemption uses the predicate. String `roles=notadmin` or `roles=admin` cannot skip the limiter. |
 | Governance lifecycle update/activate/finalize/execute | Admin exception uses the verified roles array rather than scalar `role`. The existing creator exception, proposal-state checks and honest execution-unavailable 503 remain. No fixed-config proposal/NFT payload model change. |
 
@@ -63,7 +62,6 @@ preserving and documenting these, rather than converting their identity models:
 | `graphql/context.ts` | Verified-wallet address membership in the configured admin-address allowlist; no role-array input. No configured values inspected. |
 | `shared/middleware/object-authorization.ts`, `server/services/identity-governance-service.ts` | Configurable privileged-role / action-policy lists with their own scalar/array normalization. No canonical admin credential is issued or lent by converting these policies. |
 | regulatory/audit routes | Delegate to their existing role middleware; canonical `auth.ts` delegates inherit its hardened array checks. |
-| `server/services/state-sync-orchestration.ts` permission mapping | Consumes an already resolved `SyncRole` enum, not raw JWT roles; exact admin/operator comparisons remain. |
 | `server/api-explorer.js`, gateway auth service, websocket policies, upload limits, validation schemas and shared role/type definitions | Demo output, identity construction, supported-role lists or role configuration, not canonical admin predicates. Explorer demo tokens do not supply a valid canonical admin JWT. |
 | `server/services/query-cache-security.ts` | Privileged-role matching selects encryption; it is not an authorization grant and defaults to encryption. |
 
