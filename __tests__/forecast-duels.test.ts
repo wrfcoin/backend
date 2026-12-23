@@ -25,6 +25,13 @@ const bearer = (address: string) => `Bearer ${jwt.sign({ sub: address, address, 
   process.env.JWT_SECRET as string, { algorithm: 'HS256', issuer: JWT_ISSUER, audience: JWT_AUDIENCE, expiresIn: 600 })}`;
 const reply = (status: number, payload: unknown) => ({ ok: status >= 200 && status < 300, status, payload });
 
+const record = (forecaster: string, temp: number) => {
+  const issued = TARGET / 1000 - 6 * 3600;
+  const data = JSON.stringify({ horizon_hours: 6, issued_at: issued, model_id: 'persistence-trend/v1', station_id: STATION, valid_at: TARGET / 1000, values: { temperature_c: temp } });
+  const nonce = `kit-${forecaster.slice(2, 10)}-${issued}`;
+  return { commitId: forecastCommitId(data, nonce, STATION, issued), nonce, timestamp: issued, data };
+};
+
 describe('rules', () => {
   it('a duel is a known-shape station alias and a target hour 7 h to 7 days out, never a stake', () => {
     expect(parseCreate({ stationAlias: ALIAS, targetAt: new Date(TARGET).toISOString(), opponent: B.toUpperCase().replace('0X', '0x'), stakeAmount: 100 }, NOW))
@@ -94,6 +101,48 @@ describe('/api/duels routes', () => {
   });
 });
 
+describe('a record is accepted from the target hour on', () => {
+  const saved = process.env.FORECAST_DUELS_ENABLED;
+  afterAll(() => { if (saved === undefined) delete process.env.FORECAST_DUELS_ENABLED; else process.env.FORECAST_DUELS_ENABLED = saved; });
+  const id = '00000000-0000-4000-8000-000000000000';
+  const mine = record(A, 4.5);
+  /** One matched duel in which A has linked a forecast that is already revealed on chain. */
+  const start = () => {
+    process.env.FORECAST_DUELS_ENABLED = 'true';
+    const clock = { now: TARGET - HOUR };
+    const entry: Record<string, unknown> = { duel_id: id, address: A, commit_id: mine.commitId, linked_at: new Date(NOW), entry_status: 'linked' };
+    const duel = { id, station_alias: ALIAS, target_at: new Date(TARGET), lock_at: new Date(TARGET - 6 * HOUR), creator_address: A, opponent_address: B, status: 'matched' };
+    let nodeReads = 0;
+    const query: Query = async (sql, params = []) => {
+      if (/^UPDATE forecast_duel_entries SET record_ok = true/.test(sql)) { Object.assign(entry, { record_ok: true, model_id: params[2], forecast_values: params[3] }); return { rows: [] }; }
+      return { rows: /FROM forecast_duel_entries/.test(sql) ? [entry] : [duel] };
+    };
+    const get: Core4Get = async () => { nodeReads += 1; return reply(200, { commit_id: mine.commitId, station_id: STATION, contribution_type: 'forecast', status: 'reward_finalized' }); };
+    const a = express();
+    a.use('/api/duels', createDuelRouter({ query, get, now: () => clock.now, rateLimit: (_q, _s, next) => next() }));
+    return { a, clock, reads: () => nodeReads, hand: () => request(a).post(`/api/duels/${id}/record`).send(mine) };
+  };
+
+  it.each([['an hour', HOUR], ['a millisecond', 1]])('%s before: refused with the time to come back, and nothing is shown', async (_what, early) => {
+    const { a, clock, hand, reads } = start();
+    clock.now = TARGET - early;
+    const res = await hand();
+    expect([res.status, res.body.error.code]).toEqual([409, 'BEFORE_TARGET']);
+    expect(res.body.error.message).toContain('2026-11-02 22:00 UTC');
+    expect(reads()).toBe(0);
+    expect((await request(a).get(`/api/duels/${id}`)).body.duel.creator).toMatchObject({ recordVerified: false, forecast: null, modelId: null });
+  });
+
+  it.each([['exactly at', 0], ['an hour after', HOUR]])('%s the target hour: accepted, also after an earlier refusal', async (_what, late) => {
+    const { clock, hand } = start();
+    expect((await hand()).status).toBe(409);
+    clock.now = TARGET + late;
+    const res = await hand();
+    expect(res.status).toBe(200);
+    expect(res.body.duel.creator).toMatchObject({ recordVerified: true, forecast: { temperature_c: 4.5 } });
+  });
+});
+
 describe('capabilities: duels', () => {
   const saved = process.env.FORECAST_DUELS_ENABLED;
   afterAll(() => { if (saved === undefined) delete process.env.FORECAST_DUELS_ENABLED; else process.env.FORECAST_DUELS_ENABLED = saved; });
@@ -136,13 +185,6 @@ const PG_URL = process.env.BACKFILL_TEST_PG_URL;
     await sql.end({ timeout: 5 });
   });
 
-  const record = (forecaster: string, temp: number) => {
-    const issued = TARGET / 1000 - 6 * 3600;
-    const data = JSON.stringify({ horizon_hours: 6, issued_at: issued, model_id: 'persistence-trend/v1', station_id: STATION, valid_at: TARGET / 1000, values: { temperature_c: temp } });
-    const nonce = `kit-${forecaster.slice(2, 10)}-${issued}`;
-    return { commitId: forecastCommitId(data, nonce, STATION, issued), nonce, timestamp: issued, data };
-  };
-
   it('open, accept, link before the lock, record after the reveal, judged by the chain reward', async () => {
     process.env.FORECAST_DUELS_ENABLED = 'true';
     const rA = record(A, 4.5);
@@ -174,11 +216,12 @@ const PG_URL = process.env.BACKFILL_TEST_PG_URL;
     expect((await request(a).post(`/api/duels/${id}/forecast`).set('Authorization', bearer(A)).send({ commitId: rA.commitId })).status).toBe(200);
     expect((await request(a).post(`/api/duels/${id}/forecast`).set('Authorization', bearer(A)).send({ commitId: rB.commitId })).body.error.code).toBe('ALREADY_LINKED');
     expect((await request(a).post(`/api/duels/${id}/forecast`).set('Authorization', bearer(B)).send({ commitId: rB.commitId })).status).toBe(200);
-    // Records before the reveal are refused.
+    // Records before the target hour, and before the reveal, are refused.
+    expect((await request(a).post(`/api/duels/${id}/record`).send(rA)).body.error.code).toBe('BEFORE_TARGET');
+    now = TARGET + HOUR;
     expect((await request(a).post(`/api/duels/${id}/record`).send(rA)).body.error.code).toBe('NOT_REVEALED');
 
     // After the target: both revealed; the chain paid A more (A's oracle receipt scored higher).
-    now = TARGET + HOUR;
     chain[rA.commitId] = { status: 'reward_finalized', amount: '700000', finalized: true, address: A };
     chain[rB.commitId] = { status: 'reward_finalized', amount: '100000', finalized: false, address: B };
     expect((await request(a).post(`/api/duels/${id}/record`).send({ ...rA, data: `${rA.data}\n` })).body.duel.creator).toMatchObject({ recordVerified: true, forecast: { temperature_c: 4.5 } });

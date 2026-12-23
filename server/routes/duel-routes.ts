@@ -7,7 +7,7 @@
  *   POST /api/duels                 open { stationAlias, targetAt, opponent? }              (wallet JWT)
  *   POST /api/duels/:id/accept      take the other side                                      (wallet JWT)
  *   POST /api/duels/:id/forecast    link your forecast commit before the lock { commitId }   (wallet JWT)
- *   POST /api/duels/:id/record      hand in a linked commit's record after the reveal        (no login:
+ *   POST /api/duels/:id/record      hand in a linked commit's record from the target hour on (no login:
  *                                   { commitId, nonce, timestamp, data }                       it proves itself)
  *
  * No stakes, no escrow, no payout: the chain's own forecast reward judges (services/forecast-duels.ts).
