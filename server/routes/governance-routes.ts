@@ -69,6 +69,9 @@ import { verifiedGovernanceVote } from '../utils/governance-vote-signature.js';
 
 const router = Router();
 
+/** A delegation's amount is what the delegator typed. Nothing checks it against a balance, so it is never power. */
+const UNVERIFIED_AMOUNT = 'not_verified';
+
 async function getDelegationsForDelegator(address: string) {
   const rows = await db
     .select()
@@ -83,7 +86,8 @@ async function getDelegationsForDelegator(address: string) {
 
   return rows.map((delegation) => ({
     ...delegation,
-    votingPower: parseFloat(delegation.amount ?? '0'),
+    votingPower: 0,
+    amountStatus: UNVERIFIED_AMOUNT,
   }));
 }
 
@@ -890,13 +894,13 @@ router.get('/voting-power', async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, error: 'Missing required query parameter: address' });
     }
 
-    // Base voting power from delegations received
+    // Amounts delegated to this address: shown, not counted (see UNVERIFIED_AMOUNT)
     const [delegatedData] = await db
       .select({ totalAmount: sum(delegationsTable.amount) })
       .from(delegationsTable)
       .where(and(eq(delegationsTable.delegate, address), eq(delegationsTable.active, true)));
 
-    const delegatedPower = parseInt(delegatedData?.totalAmount ?? '0') || 0;
+    const delegatedPower = 0;
 
     // Participation bonus: votes cast
     const [participationData] = await db
@@ -910,7 +914,10 @@ router.get('/voting-power', async (req: Request, res: Response) => {
 
     return res.json({
       success: true,
-      data: { address, delegatedPower, participationBonus, totalPower },
+      data: {
+        address, delegatedPower, participationBonus, totalPower,
+        unverifiedDelegatedAmount: delegatedData?.totalAmount ?? '0', delegatedAmountStatus: UNVERIFIED_AMOUNT,
+      },
     });
   } catch (error) {
     logger.error('Error computing voting power', { error });
@@ -1026,6 +1033,7 @@ router.get('/analytics/delegates', async (_req: Request, res: Response) => {
     const delegates = Array.from(delegateMap.entries()).map(([address, data]) => ({
       address,
       totalDelegated: data.totalAmount.toFixed(8),
+      amountStatus: UNVERIFIED_AMOUNT,
       delegatorCount: data.delegatorCount,
     }));
 

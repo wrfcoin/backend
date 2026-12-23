@@ -202,7 +202,9 @@ describe('GET /governance/delegations', () => {
       expect.objectContaining({
         delegator: '0xAbC',
         delegate: '0xDef',
-        votingPower: 25,
+        amount: '25',
+        votingPower: 0,
+        amountStatus: 'not_verified',
       }),
     ]);
   });
@@ -225,7 +227,9 @@ describe('GET /governance/delegations', () => {
       expect.objectContaining({
         delegator: '0xAbC',
         delegate: '0xDef',
-        votingPower: 5.5,
+        amount: '5.5',
+        votingPower: 0,
+        amountStatus: 'not_verified',
       }),
     );
   });
