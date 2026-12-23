@@ -4,6 +4,7 @@
  */
 
 import {
+  REPEATED_REQUEST_SQL,
   registerStation,
   listRegisteredStations,
   listStationCredentials,
@@ -231,13 +232,14 @@ describe('registerStation', () => {
       expect(result.body.ingestionStatus).toBe('pending');
       expect(typeof result.body.message).toBe('string');
 
-      // Lock + ownership SELECT + #589 cap COUNT + the station upsert — NO
-      // credential upsert (we don't store keys for unwired providers).
-      expect(calls.length).toBe(4);
+      // Lock + ownership SELECT + repeated-request SELECT + #589 cap COUNT + the station
+      // upsert — NO credential upsert (we don't store keys for unwired providers).
+      expect(calls.length).toBe(5);
       expect(calls[0].sql).toContain('pg_advisory_xact_lock');
       expect(calls[1].sql).toContain('SELECT owner_address FROM weather_stations');
-      expect(calls[2].sql).toContain('COUNT(*)');
-      expect(calls[3].sql).toContain('INSERT INTO weather_stations');
+      expect(calls[2].sql).toBe(REPEATED_REQUEST_SQL);
+      expect(calls[3].sql).toContain('COUNT(*)');
+      expect(calls[4].sql).toContain('INSERT INTO weather_stations');
       expect(calls.some((c) => c.sql.includes('station_provider_credentials'))).toBe(false);
 
       // The supplied key must NOT be stored anywhere.
@@ -245,7 +247,7 @@ describe('registerStation', () => {
       expect(allParams).not.toContain('should-be-ignored');
 
       // The metadata column records the pending ingestion status honestly.
-      const stationParams = calls[3].params.map(String).join('|');
+      const stationParams = calls[4].params.map(String).join('|');
       expect(stationParams).toContain('"ingestionStatus":"pending"');
     }
   );
