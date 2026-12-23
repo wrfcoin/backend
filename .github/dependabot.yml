@@ -23,6 +23,7 @@ updates:
         dependency-type: production
         patterns:
           - "@aws-sdk/*"
+          - "@neondatabase/*"
         update-types:
           - minor
           - patch
