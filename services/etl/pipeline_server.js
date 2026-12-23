@@ -164,7 +164,7 @@ app.get('/pipelines', (req, res) => {
  */
 app.post('/extract', async (req, res) => {
   // TODO(#225): Implement real extraction from configured weather data sources
-  // (sensor APIs, NOAA feeds, station databases via weather_station_connector.js).
+  // (sensor APIs, NOAA feeds, station databases).
   // This endpoint must NOT return fabricated record counts.
   const err = new Error(
     'ETL /extract is not implemented: data source not configured. ' +
