@@ -20,7 +20,7 @@ export const PAGES: ReadonlySet<string> = new Set([
   'home', 'mainnet', 'downloads', 'legal', 'get-started', 'onboarding', 'wallet', 'wallet-passkey', 'connect-station', 'earn',
   'explore', 'explore-item', 'search', 'map', 'coverage', 'station', 'nodes', 'status', 'proof', 'faucet-grants',
   'forecast', 'forecast-new', 'forecast-check', 'forecast-skill', 'forecast-daily-high', 'forecasters', 'forecaster',
-  'competitions', 'challenges', 'duels', 'leaderboard', 'contributor', 'governance',
+  'competitions', 'challenges', 'duels', 'leaderboard', 'contributor', 'governance', 'useful-work',
   // Steps of connecting a station: how many reached each one that day.
   'connect-step-wallet', 'connect-step-keys', 'connect-step-done',
 ]);

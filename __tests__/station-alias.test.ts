@@ -434,7 +434,7 @@ describe('scrubRawId with very short ids', () => {
  * use PWS-EXAMPLE-01 or PWS-TEST-01 when in doubt.
  */
 const INVENTED_ID_WORDS = new Set([
-  'aaa alpha ambient another back basic bootstrap carbon commit davis doe duluth else email event',
+  'aaa alpha ambient another back basic bootstrap carbon commit connect davis doe duluth else email event',
   'example existing family fine firstname fixture garden invalid jane janedoe legacy limited local',
   'lon made mine mixed named non one other owned pending personal physics premium private privatename',
   'public quant raw reader real reference review rooted secret shared sms soil some somebody someone',
