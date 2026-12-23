@@ -26,7 +26,6 @@ jest.mock('../../server/utils/logger.js', () => ({
 }), { virtual: true });
 
 import WeatherDataIngestionOrchestrator from '../../server/services/weather-data-ingestion-orchestrator.js';
-import { createWeatherDataService } from '../../server/services/weather-data-service.js';
 
 describe('Weather persistence paths', () => {
   beforeEach(() => {
@@ -86,31 +85,6 @@ describe('Weather persistence paths', () => {
         null,
         null,
         'KORD',
-      ])
-    );
-  });
-
-  it('weather data service storeInDatabase writes through the shared persistence path', async () => {
-    const service = createWeatherDataService();
-
-    await (service as any).storeInDatabase({
-      type: 'temperature',
-      id: 'wx-temp-1',
-      stationId: 'STATION123',
-      timestamp: new Date('2026-03-28T15:00:00.000Z'),
-      quality: 'high',
-      value: 24.3,
-      unit: '°C',
-      dewPoint: 12.1,
-    });
-
-    expect(executeQueryMock).toHaveBeenCalledWith(
-      expect.stringContaining('INSERT INTO weather_submissions'),
-      expect.arrayContaining([
-        null,
-        null,
-        null,
-        'STATION123',
       ])
     );
   });

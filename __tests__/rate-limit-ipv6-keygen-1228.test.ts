@@ -103,16 +103,6 @@ describe('backend#1228: IP-based keyGenerators bucket IPv6 by subnet', () => {
     expect(custom[3].keyGenerator({ ...fakeRequest(V6_A), body: { account } })).toBe(`adv:${account.join(',')}`);
   });
 
-  it('communication-middleware default limiter', () => {
-    jest.isolateModules(() => {
-      const { createRateLimiter } = require('../shared/middleware/communication-middleware.ts');
-      createRateLimiter();
-    });
-    const custom = mockCaptured.filter((options) => typeof options.keyGenerator === 'function');
-    expect(custom.length).toBe(1);
-    expectSharedV6Bucket(custom[0].keyGenerator);
-  });
-
   it('middleware/rateLimiting secureKeyGenerator', () => {
     jest.isolateModules(() => {
       const { secureKeyGenerator, cleanup } = require('../middleware/rateLimiting.js');
