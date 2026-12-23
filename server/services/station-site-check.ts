@@ -23,6 +23,12 @@
  * side. Only pairs against one and the same NWS station are used, because the offset depends on
  * the reference too.
  *
+ * A third hint is not about a change: the height the owner entered does not fit the pressure. The NWS altimeter
+ * setting and the station's pressure together give a height in the standard atmosphere (pressureHeightM). It
+ * is compared with an ENTERED height only: one looked up on a map belongs to a rounded position. A
+ * station registered as sending sea-level pressure is not judged, and when the kind is not known the pressure
+ * must also be far from a sea-level one.
+ *
  * This is a hint, not a finding. It does not say when a change began: `recentFrom` is only where
  * the newer window starts. It goes to the owner only (station-owner-insights-routes.ts), is never
  * shown publicly, and feeds no reward, verification or public status.
@@ -54,6 +60,10 @@ export const MIN_SHIFT = { pressure_log_ratio: 0.003, temperature_c: 4 } as cons
 export const SCATTER_FACTOR = { pressure_log_ratio: 3, temperature_c: 2 } as const;
 /** Share of recent pairs that must sit on the new side (past the halfway point of the change). */
 export const MIN_SHARE_ON_NEW_SIDE = 0.75;
+/** An entered height is mentioned when it is off by more than this, or by HEIGHT_TOLERANCE_SHARE of it if that is more. */
+export const HEIGHT_TOLERANCE_M = 100;
+/** Far above the NWS station, warm or cold air makes the standard atmosphere wrong by several percent. */
+export const HEIGHT_TOLERANCE_SHARE = 0.1;
 const DAY_S = 86_400;
 const MAD_TO_SIGMA = 1.4826;
 const SEA_LEVEL_HPA = 1013.25;
@@ -73,6 +83,12 @@ export type SiteFlag =
       kind: 'temperature_pattern_changed';
       /** Change in (ours - reference), degrees C: positive means this station now reads warmer than before. */
       shiftC: number;
+    }
+  | {
+      kind: 'entered_height_does_not_fit';
+      /** Both rounded to 10 m. */
+      enteredHeightM: number;
+      pressureHeightM: number;
     };
 
 export type SiteCheckResult =
@@ -129,8 +145,42 @@ export function lastingStep(before: Timed[], recent: Timed[], minShift: number, 
   return { shift };
 }
 
+/** The height the owner entered at registration, metres, and what the station's pressure is, when registered. */
+export interface EnteredHeight { heightM: number; pressureKind: 'absolute' | 'relative' | null }
+
+/** Three registration fields as text (weather_stations.metadata); null when the owner entered no height. */
+export function enteredHeightFromRow(row: Record<string, unknown> | undefined): EnteredHeight | null {
+  const raw = row?.elevation_m;
+  if (row?.elevation_source !== 'operator_override' || typeof raw !== 'string' || raw.trim() === '' || !Number.isFinite(Number(raw))) return null;
+  const kind = row.pressure_kind;
+  return { heightM: Number(raw), pressureKind: kind === 'absolute' || kind === 'relative' ? kind : null };
+}
+
+const ATMOSPHERE_EXPONENT = 0.190263;
+/** Height at which the standard atmosphere has this pressure under this altimeter setting (both hPa). */
+export function pressureHeightM(stationHpa: number, altimeterHpa: number): number {
+  return (altimeterHpa ** ATMOSPHERE_EXPONENT - stationHpa ** ATMOSPHERE_EXPONENT) / (SEA_LEVEL_HPA ** ATMOSPHERE_EXPONENT * (0.0065 / 288.15));
+}
+
+/** Pure: does the entered height disagree, day after day, with the height the pressure stands for? */
+function heightFlag(recent: CompareSample[], entered: EnteredHeight): SiteFlag | null {
+  if (entered.pressureKind === 'relative') return null;
+  const heights = recent.flatMap(s => (
+    typeof s.pressureHpa === 'number' && typeof s.nwsBarometricHpa === 'number' && s.pressureHpa > 0 && s.nwsBarometricHpa > 0
+      ? [{ at: s.observedAt, m: pressureHeightM(s.pressureHpa, s.nwsBarometricHpa) }] : []));
+  if (heights.length < MIN_RECENT_PAIRS || new Set(heights.map(h => Math.floor(h.at / DAY_S))).size < MIN_RECENT_DAYS) return null;
+  const usual = median(heights.map(h => h.m));
+  // Sea-level pressure from a station of unknown kind: it says nothing about the height.
+  if (entered.pressureKind === null && Math.abs(usual) <= HEIGHT_TOLERANCE_M) return null;
+  const tolerance = Math.max(HEIGHT_TOLERANCE_M, HEIGHT_TOLERANCE_SHARE * Math.max(Math.abs(entered.heightM), Math.abs(usual)));
+  const off = (m: number) => (usual > entered.heightM ? m - entered.heightM : entered.heightM - m) > tolerance;
+  if (!off(usual) || heights.filter(h => off(h.m)).length / heights.length < MIN_SHARE_ON_NEW_SIDE) return null;
+  const round10 = (m: number) => Math.round(m / 10) * 10 + 0;
+  return { kind: 'entered_height_does_not_fit', enteredHeightM: round10(entered.heightM), pressureHeightM: round10(usual) };
+}
+
 /** Pure: the site check over one station's samples (any order). */
-export function checkSite(samples: CompareSample[], nowS: number): SiteCheckResult {
+export function checkSite(samples: CompareSample[], nowS: number, entered: EnteredHeight | null = null): SiteCheckResult {
   const recentFrom = nowS - RECENT_DAYS * DAY_S;
   const beforeFrom = recentFrom - BEFORE_DAYS * DAY_S;
   const windowed = samples.filter(s => s.observedAt >= beforeFrom && s.observedAt <= nowS);
@@ -166,6 +216,8 @@ export function checkSite(samples: CompareSample[], nowS: number): SiteCheckResu
   }
   const temperature = lastingStep(temperatureGap(before), temperatureGap(recent), MIN_SHIFT.temperature_c, SCATTER_FACTOR.temperature_c);
   if (temperature) flags.push({ kind: 'temperature_pattern_changed', shiftC: round1(temperature.shift) });
+  const height = entered && heightFlag(recent, entered);
+  if (height) flags.push(height);
 
   return {
     status: 'ok',

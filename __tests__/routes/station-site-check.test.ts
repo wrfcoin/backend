@@ -6,7 +6,7 @@ import express from 'express';
 import request from 'supertest';
 import { describe, expect, it, jest } from '@jest/globals';
 import { createStationOwnerInsightsRouter } from '../../server/routes/station-owner-insights-routes.js';
-import { BEFORE_DAYS, RECENT_DAYS, checkSite, lastingStep, type Timed } from '../../server/services/station-site-check.js';
+import { BEFORE_DAYS, RECENT_DAYS, checkSite, enteredHeightFromRow, lastingStep, pressureHeightM, type EnteredHeight, type Timed } from '../../server/services/station-site-check.js';
 import type { CompareSample } from '../../server/services/station-compare-history.js';
 import { stationAlias } from '../../server/utils/station-alias.js';
 
@@ -151,18 +151,71 @@ describe('checkSite', () => {
   });
 });
 
+describe('the entered height against the pressure', () => {
+  // Published standard atmosphere: 954.61 hPa at 500 m, 898.75 at 1000 m, 794.95 at 2000 m.
+  it.each([[1013.25, 0], [954.61, 500], [898.75, 1000], [794.95, 2000]])('%s hPa stands for %s m', (hpa, metres) => {
+    expect(Math.abs(pressureHeightM(hpa, 1013.25) - metres)).toBeLessThan(2);
+  });
+  // A steady station at 500 m; the reference in series() is 1010 hPa.
+  const at500 = series(() => ({ p: 951.5 }));
+  const flags = (heightM: number, pressureKind: EnteredHeight['pressureKind'] = 'absolute', samples = at500) => {
+    const r = checkSite(samples, NOW_S, { heightM, pressureKind });
+    return r.status === 'ok' ? r.flags : r.status;
+  };
+
+  it('is mentioned when it is far off, either way, with both heights to 10 m', () => {
+    expect(flags(152)).toEqual([{ kind: 'entered_height_does_not_fit', enteredHeightM: 150, pressureHeightM: 500 }]);
+    expect(flags(1640)).toEqual([{ kind: 'entered_height_does_not_fit', enteredHeightM: 1640, pressureHeightM: 500 }]);
+  });
+  it('is left alone when it fits, when a sensor is a few hPa off, and when none was entered', () => {
+    for (const h of [500, 420, 590]) expect(flags(h)).toEqual([]);
+    expect(checkSite(at500, NOW_S)).toMatchObject({ status: 'ok', flags: [] });
+  });
+  it('gets more room high up, where warm or cold air shifts the pressure height', () => {
+    const at2000 = series(() => ({ p: 792.2 }));
+    expect(flags(1850, 'absolute', at2000)).toEqual([]);
+    expect(flags(1700, 'absolute', at2000)).toHaveLength(1);
+  });
+  it('is not judged by sea-level pressure', () => {
+    const seaLevel = series(() => ({ p: 1011 }));
+    expect(flags(800, 'relative', seaLevel)).toEqual([]);
+    expect(flags(800, null, seaLevel)).toEqual([]);
+    expect(flags(800, 'absolute', seaLevel)).toHaveLength(1);
+    // A kind that is not known, with a pressure that fits neither sea level nor the entered height.
+    expect(flags(150, null)).toHaveLength(1);
+    expect(flags(150, 'relative')).toEqual([]);
+  });
+  it('needs enough recent pairs that agree', () => {
+    expect(flags(150, 'absolute', series(h => ({ p: h < recentHours && h % 8 !== 0 ? null : 951.5 })))).toEqual([]);
+    // Readings that jump about: four in ten recent ones fit the entered height.
+    expect(flags(150, 'absolute', series(h => ({ p: h % 10 < 4 ? 992 : 951.5 })))).toEqual([]);
+  });
+  it('reads only a height the owner entered', () => {
+    const row = { elevation_m: '152.4', elevation_source: 'operator_override', pressure_kind: 'absolute' };
+    expect(enteredHeightFromRow(row)).toEqual({ heightM: 152.4, pressureKind: 'absolute' });
+    expect(enteredHeightFromRow({ ...row, pressure_kind: 'other' })).toEqual({ heightM: 152.4, pressureKind: null });
+    for (const bad of [undefined, { ...row, elevation_source: 'usgs_epqs_dem' }, { ...row, elevation_m: null }, { ...row, elevation_m: '' }, { ...row, elevation_m: 'high' }]) {
+      expect(enteredHeightFromRow(bad)).toBeNull();
+    }
+  });
+});
+
 describe('GET /api/stations/:alias/site-check', () => {
   const STATION = 'made-up-station-1';
   const ALIAS = stationAlias(STATION);
   const OWNER = '0x' + 'ab'.repeat(20);
   const now = () => NOW_S * 1000;
 
-  function app(over: { enabled?: boolean; wallet?: string | null; samples?: CompareSample[] } = {}) {
+  function app(over: { enabled?: boolean; wallet?: string | null; samples?: CompareSample[]; height?: Record<string, unknown> | 'fails' } = {}) {
     const sql: string[] = [];
     const db = {
       execute: jest.fn(async (text: string, params: unknown[] = []) => {
         sql.push(text);
         if (/owner_address/.test(text)) return { rows: params[0] === STATION ? [{ owner_address: OWNER }] : [] };
+        if (/elevation_m/.test(text)) {
+          if (over.height === 'fails') throw new Error('no such column');
+          return { rows: params[0] === STATION && over.height ? [over.height] : [] };
+        }
         if (/FROM station_compare_samples/.test(text)) {
           return { rows: (over.samples ?? []).map(s => ({
             observed_at: String(s.observedAt), temperature_c: s.temperatureC, humidity_pct: s.humidityPct, pressure_hpa: s.pressureHpa,
@@ -202,6 +255,16 @@ describe('GET /api/stations/:alias/site-check', () => {
     expect(text).not.toMatch(/latitude|longitude|owner_address|wallet/i);
   });
 
+  it('tells the owner about an entered height that does not fit, and answers without it when it cannot be read', async () => {
+    const samples = series(() => ({ p: 951.5 }));
+    const height = { elevation_m: '152.4', elevation_source: 'operator_override', pressure_kind: 'absolute' };
+    const r = await request(app({ samples, height }).a).get(`/api/stations/${ALIAS}/site-check`);
+    expect(r.body.flags).toEqual([{ kind: 'entered_height_does_not_fit', enteredHeightM: 150, pressureHeightM: 500 }]);
+    expect(JSON.stringify(r.body)).not.toContain('152');
+    const broken = await request(app({ samples, height: 'fails' }).a).get(`/api/stations/${ALIAS}/site-check`);
+    expect([broken.status, broken.body.status, broken.body.flags]).toEqual([200, 'ok', []]);
+  });
+
   it('refuses a visitor (401) and another wallet (403) without reading any sample', async () => {
     const samples = series(h => ({ p: h < recentHours ? 996 : 1002 }));
     const anon = app({ wallet: null, samples });
@@ -210,7 +273,7 @@ describe('GET /api/stations/:alias/site-check', () => {
     const r = await request(other.a).get(`/api/stations/${ALIAS}/site-check`);
     expect(r.status).toBe(403);
     expect(r.body.flags).toBeUndefined();
-    for (const used of [anon.sql, other.sql]) expect(used.some(q => /station_compare_samples/.test(q))).toBe(false);
+    for (const used of [anon.sql, other.sql]) expect(used.some(q => /station_compare_samples|elevation_m/.test(q))).toBe(false);
   });
 
   it('says not enough data honestly', async () => {

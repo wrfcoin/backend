@@ -6,7 +6,8 @@
  *                                              (with `reporting`: gaps and usually quiet hours, when
  *                                              STATION_UPTIME_ENABLED=true)
  *   GET /api/stations/:alias/site-check        a private hint that the station's readings have
- *                                              started to look like a different place
+ *                                              started to look like a different place, or that
+ *                                              the height they entered does not fit its pressure
  *   GET /api/stations/:alias/reading-check     private advice when recent readings look like a
  *                                              sensor needs attention
  *
@@ -41,7 +42,7 @@ import {
   summarizeHistory,
   type Query,
 } from '../services/station-compare-history.js';
-import { BEFORE_DAYS, RECENT_DAYS, checkSite, stationSiteCheckEnabled } from '../services/station-site-check.js';
+import { BEFORE_DAYS, RECENT_DAYS, checkSite, enteredHeightFromRow, stationSiteCheckEnabled } from '../services/station-site-check.js';
 import { SAMPLE_DAYS, checkReadings, stationReadingCheckEnabled } from '../services/station-reading-check.js';
 import { getDefaultChainTailReader, type ChainTailReader } from '../services/chain-station-tail.js';
 import { readReportingGaps, stationUptimeEnabled } from '../services/station-uptime.js';
@@ -49,6 +50,10 @@ import { readReportingGaps, stationUptimeEnabled } from '../services/station-upt
 type DbExecutor = { execute: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> };
 
 export const STATION_OWNER_SQL = 'SELECT lower(trim(owner_address)) AS owner_address FROM weather_stations WHERE station_id = $1 LIMIT 1';
+
+/** Only the three fields the site check needs; the rest of the metadata is never read here. */
+export const STATION_HEIGHT_SQL = `SELECT metadata->>'elevation_m' AS elevation_m, metadata->>'elevation_source' AS elevation_source,
+  metadata->>'pressure_kind' AS pressure_kind FROM weather_stations WHERE station_id = $1 LIMIT 1`;
 
 type Problem = { status: number; code: string; message: string };
 const NOT_FOUND: Problem = { status: 404, code: 'NOT_FOUND', message: 'not found' };
@@ -139,7 +144,9 @@ export function createStationOwnerInsightsRouter(deps: {
     const stationId = await ownedStation(req, res, siteCheckEnabled);
     if (stationId === null) return;
     const samples = await readSamples(query, stationId, now(), BEFORE_DAYS + RECENT_DAYS + 1);
-    res.json({ ...checkSite(samples, Math.floor(now() / 1000)), source: 'core4+nws' });
+    // Without it the other hints still answer.
+    const height = await query(STATION_HEIGHT_SQL, [stationId]).then(r => enteredHeightFromRow(r.rows[0]), () => null);
+    res.json({ ...checkSite(samples, Math.floor(now() / 1000), height), source: 'core4+nws' });
   }));
 
   router.get('/stations/:stationId/reading-check', failSafe(async (req, res) => {
