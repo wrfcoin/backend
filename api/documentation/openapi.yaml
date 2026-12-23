@@ -130,8 +130,6 @@ tags:
     description: Platform alignment and performance KPIs
   - name: OpenForis
     description: OpenForis survey and field data collection
-  - name: Incident Automation
-    description: Automated incident detection and response
   - name: Wallet Auth
     description: Wallet-based authentication and JWT issuance
 
@@ -6877,64 +6875,6 @@ paths:
       responses:
         '201':
           description: Record submitted
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SuccessResponse'
-
-  # Incident Automation — Issue #393
-  /api/incident-automation/incidents:
-    get:
-      tags: [Incident Automation]
-      summary: List automated incidents
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Incident list
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SuccessResponse'
-    post:
-      tags: [Incident Automation]
-      summary: Create a synthetic incident
-      security:
-        - BearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                type:
-                  type: string
-                severity:
-                  type: string
-      responses:
-        '201':
-          description: Incident created
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SuccessResponse'
-
-  /api/incident-automation/incidents/{id}/resolve:
-    post:
-      tags: [Incident Automation]
-      summary: Resolve an incident
-      security:
-        - BearerAuth: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Incident resolved
           content:
             application/json:
               schema:
