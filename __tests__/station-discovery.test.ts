@@ -211,7 +211,7 @@ describe('station discovery + provisioning endpoints', () => {
           headers: { 'content-type': 'application/json' },
           body: {
             model: 'GW1100A',
-            mac: 'EC:01:AA:BB:CC:01',
+            mac: '02:00:00:00:00:01',
             firmware: 'v3.1.0',
           },
         });
@@ -404,7 +404,7 @@ describe('station discovery + provisioning endpoints', () => {
         ownerAddress: '0x1234567890123456789012345678901234567890',
         pollingIntervalSeconds: 90,
         model: 'GW1100A',
-        macAddress: 'EC:01:AA:BB:CC:01',
+        macAddress: '02:00:00:00:00:01',
         firmwareVersion: 'v3.1.0',
         connection: {
           host: '10.0.0.40',
