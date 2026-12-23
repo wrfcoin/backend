@@ -55,7 +55,7 @@ import {
   delegations as delegationsTable,
 } from '../../shared/governance-schema.js';
 import { treasuryConsolidated } from '../../shared/schema-governance-consolidated.js';
-import { treasuryAmountUnits } from '../../shared/amount-unit-contract.js';
+import { TREASURY_NATIVE_ASSET, treasuryAmountText, treasuryAmountUnits } from '../../shared/amount-unit-contract.js';
 
 import { core4OperatorHeaders, configuredAddress, adminBodyOrConfig, auditedAdminWrite, sendAdminPolicyError } from '../utils/core4-admin-policy.js';
 import { core4ContributorHeaders, sendContributorCredentialUnavailable, CONTRIBUTOR_UNCONFIGURED } from '../utils/core4-contributor-credential.js';
@@ -776,26 +776,38 @@ router.get('/proposals/:id/votes', async (req: Request, res: Response) => {
 
 // --- Treasury endpoints ---
 
+/**
+ * Executed treasury movements of the native asset. Amounts are added and subtracted by PostgreSQL and come
+ * back as text: a JavaScript number cannot hold every numeric(36,18). Other assets are not in the totals.
+ */
+async function treasuryTotals() {
+  const [row] = await db.execute(sql`
+    SELECT COALESCE(SUM(amount), 0)::text AS balance,
+      COALESCE(SUM(amount) FILTER (WHERE amount > 0), 0)::text AS total_in,
+      COALESCE(-SUM(amount) FILTER (WHERE amount < 0), 0)::text AS total_out,
+      COUNT(*)::int AS transaction_count
+    FROM treasury_consolidated
+    WHERE transaction_type = 'treasury_transaction' AND approval_status = 'executed' AND token_address = ${TREASURY_NATIVE_ASSET}`,
+  );
+  return {
+    balance: treasuryAmountText(row?.balance),
+    totalIn: treasuryAmountText(row?.total_in),
+    totalOut: treasuryAmountText(row?.total_out),
+    transactionCount: Number(row?.transaction_count ?? 0),
+  };
+}
+
 router.get('/treasury', async (_req: Request, res: Response) => {
   try {
-    const [summary] = await db.execute(sql`
-      SELECT
-        COALESCE(SUM(CASE WHEN transaction_type = 'treasury_transaction' AND approval_status = 'executed' AND amount > 0 THEN amount::numeric ELSE 0 END), 0) AS total_deposits,
-        COALESCE(SUM(CASE WHEN transaction_type = 'treasury_transaction' AND approval_status = 'executed' AND amount < 0 THEN ABS(amount::numeric) ELSE 0 END), 0) AS total_withdrawals,
-        COALESCE(COUNT(*) FILTER (WHERE transaction_type = 'treasury_transaction' AND approval_status = 'executed'), 0) AS transaction_count
-      FROM treasury_consolidated`,
-    );
-
-    const totalDeposits = Number(summary?.total_deposits ?? 0);
-    const totalWithdrawals = Number(summary?.total_withdrawals ?? 0);
-    const transactionCount = Number(summary?.transaction_count ?? 0);
+    const { balance, totalIn, totalOut, transactionCount } = await treasuryTotals();
 
     return res.json({
       success: true,
       data: {
-        balance: (totalDeposits - totalWithdrawals).toFixed(8),
-        totalDeposits: totalDeposits.toFixed(8),
-        totalWithdrawals: totalWithdrawals.toFixed(8),
+        asset: TREASURY_NATIVE_ASSET,
+        balance,
+        totalDeposits: totalIn,
+        totalWithdrawals: totalOut,
         transactionCount,
         amountUnits: treasuryAmountUnits(['balance', 'totalDeposits', 'totalWithdrawals']),
       },
@@ -974,24 +986,15 @@ router.get('/analytics/participation', async (_req: Request, res: Response) => {
 
 router.get('/analytics/treasury', async (_req: Request, res: Response) => {
   try {
-    const [analytics] = await db.execute(sql`
-      SELECT
-        COALESCE(SUM(CASE WHEN transaction_type = 'treasury_transaction' AND approval_status = 'executed' AND amount > 0 THEN amount::numeric ELSE 0 END), 0) AS total_inflow,
-        COALESCE(SUM(CASE WHEN transaction_type = 'treasury_transaction' AND approval_status = 'executed' AND amount < 0 THEN ABS(amount::numeric) ELSE 0 END), 0) AS total_outflow,
-        COALESCE(COUNT(*) FILTER (WHERE transaction_type = 'treasury_transaction' AND approval_status = 'executed'), 0) AS transaction_count
-      FROM treasury_consolidated
-    `);
-
-    const totalIn = Number(analytics?.total_inflow ?? 0);
-    const totalOut = Number(analytics?.total_outflow ?? 0);
-    const transactionCount = Number(analytics?.transaction_count ?? 0);
+    const { balance, totalIn, totalOut, transactionCount } = await treasuryTotals();
 
     return res.json({
       success: true,
       data: {
-        balance: (totalIn - totalOut).toFixed(8),
-        totalInflow: totalIn.toFixed(8),
-        totalOutflow: totalOut.toFixed(8),
+        asset: TREASURY_NATIVE_ASSET,
+        balance,
+        totalInflow: totalIn,
+        totalOutflow: totalOut,
         transactionCount,
         amountUnits: treasuryAmountUnits(['balance', 'totalInflow', 'totalOutflow']),
       },
