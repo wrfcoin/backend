@@ -7,9 +7,7 @@
 
 // Mock the DB connection before any other import to avoid ESM parse errors.
 jest.mock('../database/connection', () => ({
-  db: {
-    execute: jest.fn().mockResolvedValue({ rows: [] }),
-  },
+  executeQuery: jest.fn().mockResolvedValue({ rows: [] }),
 }));
 
 import { parseSmsBody } from '../server/routes/sms-ingest-routes.js';
@@ -110,7 +108,7 @@ describe('POST /api/sms/ingest — Twilio signature validation', () => {
   });
 
   it('accepts a valid Twilio-signed request and returns TwiML', async () => {
-    const params = { From: '+15550001234', Body: 'T:22 H:60' };
+    const params = { From: '+15550001234', Body: 'T:22 H:60', MessageSid: `SM${'0b'.repeat(16)}` };
     const sig = buildSignature(params);
 
     const res = await request(app)
@@ -119,9 +117,7 @@ describe('POST /api/sms/ingest — Twilio signature validation', () => {
       .set('x-twilio-signature', sig)
       .send(params);
 
-    // Signature passed — response must not be 403 or 503.
-    expect(res.status).not.toBe(403);
-    expect(res.status).not.toBe(503);
+    expect(res.status).toBe(200);
     // Should return TwiML XML
     expect(res.type).toMatch(/xml/);
   });
