@@ -13,14 +13,20 @@ The branch's last commit adds `docs/parked/<id>.md`, with what the feature did, 
 
 | ID | Feature | Branch | State | Lines | Loads files from | What is in use instead |
 |---|---|---|---|---|---|---|
+| B02 | Is my station reading right? | `parked/B02-reading-anomaly-engines` | Working but unconnected | 3,714 | - | `server/services/station-reading-check.ts` finds impossible dew points, jumps and stuck values |
+| B12 | Import past NOAA weather | `parked/B12-past-weather-import` | Old version | 5,000 | B02, B06, B18, B77 | `noaa-data-service.js` and `noaa-nws-api-service.js` read NOAA data |
+| B15 | Weather danger ratings | `parked/B15-weather-danger-ratings` | Working but unconnected | 564 | - | `server/services/area-warnings/` sends the official warnings for an area |
 | B17 | Station location check | `parked/B17-spatial-validation` | Mostly there | 1,060 | - | `server/services/station-site-check.ts` tells an owner when readings look like another place. The hint about height was not carried over |
+| B18 | Data quality scores and reports | `parked/B18-data-quality-reports` | Mostly there | 11,955 | B02 | `server/services/station-uptime.ts` finds gaps, and `station-reading-check.ts` looks at the daily rhythm |
 | B19 | Calibration certificate check | `parked/B19-calibration-verifier-routes` | Working but unconnected | 232 | - | `server/routes/calibration-certificate-routes.ts`. The lookup by single reading was not carried over |
+| B20 | Old station connector and status tools | `parked/B20-old-station-connectors` | Old version | 1,621 | - | Station registration, the collector and the uptime page are live and better |
 | B21 | Old environmental sensor server | `parked/B21-environmental-sensor-server` | Old version | 720 | - | iot_sensor_networks_server.js and the USGS, soil and satellite readers are live |
 | B22 | Weather connectors in name only (Things Network, Helium, OGC, FOAM and others) | `parked/B22-named-sensor-connectors` | Skeleton | 997 | - | None |
 | B23 | Forest monitoring (OpenForis) | `parked/B23-forest-monitoring` | Skeleton | 10,621 | - | None |
 | B26 | Private climate data and transactions | `parked/B26-climate-privacy-controllers` | Skeleton | 4,306 | - | The real private transfers work is in core4 |
 | B27 | Climate finance reports and bank payments | `parked/B27-climate-finance-reports` | Skeleton | 8,996 | - | None |
 | B28 | Carbon assets, risk and emergency paperwork | `parked/B28-carbon-paperwork-tools` | Skeleton | 4,433 | - | Real alerts and runbooks are in infra |
+| B31 | Messages to your own web address (webhooks) | `parked/B31-webhook-routes` (not published yet) | Mostly there | 270 | - | `server/services/payout-notify/` sends payout messages by browser push and ntfy |
 | B33 | Encrypted database backups | `parked/B33-database-backup-server` | Mostly there | 428 | - | The backups and restore drills in infra |
 | B39 | Computing marketplace prototype | `parked/B39-compute-marketplace-prototype` | Skeleton | 3,765 | - | None |
 | B40 | Old reward formulas | `parked/B40-old-reward-formulas` | Old version | 1,569 | B11 | The chain sets and pays rewards. The earnings page is live |
