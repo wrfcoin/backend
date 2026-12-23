@@ -140,14 +140,6 @@
     "spec": "../../performance/dashboard-metrics.js"
   },
   {
-    "file": "server/plugins/modelContextPlugin.cjs",
-    "spec": "../../sdk/wrf-sdk-rs/bindings/blockchain_rpc"
-  },
-  {
-    "file": "server/plugins/modelContextPlugin.js",
-    "spec": "../../sdk/wrf-sdk-rs/bindings/blockchain_rpc"
-  },
-  {
     "file": "server/services/data-archival-service.cjs",
     "spec": "./storage-backends/azure-backend"
   },
