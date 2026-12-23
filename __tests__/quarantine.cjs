@@ -34,9 +34,7 @@ const QUARANTINE = [
   { pattern: "/__tests__/routes/forecast-job-routes\\.test\\.ts$", category: "subject-unused", file: "__tests__/routes/forecast-job-routes.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
   { pattern: "/__tests__/services/audit-monitoring-service\\.test\\.ts$", category: "subject-unused", file: "__tests__/services/audit-monitoring-service.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
   { pattern: "/__tests__/services/audit-service\\.test\\.ts$", category: "subject-unused", file: "__tests__/services/audit-service.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
-  { pattern: "/__tests__/services/file-integrity-service\\.test\\.ts$", category: "subject-unused", file: "__tests__/services/file-integrity-service.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
   { pattern: "/__tests__/services/file-permission-service\\.test\\.ts$", category: "subject-unused", file: "__tests__/services/file-permission-service.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
-  { pattern: "/__tests__/services/integrity-monitoring-service\\.test\\.ts$", category: "subject-unused", file: "__tests__/services/integrity-monitoring-service.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
   { pattern: "/__tests__/services/weather-data-cache-key\\.regression\\.test\\.ts$", category: "subject-unused", file: "__tests__/services/weather-data-cache-key.regression.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
 
   // backend#907: server/__tests__/ suites, newly discovered by CI. 19 of 24
