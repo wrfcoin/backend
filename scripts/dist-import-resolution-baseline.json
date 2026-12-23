@@ -140,30 +140,6 @@
     "spec": "../../performance/dashboard-metrics.js"
   },
   {
-    "file": "server/services/data-archival-service.cjs",
-    "spec": "./storage-backends/azure-backend"
-  },
-  {
-    "file": "server/services/data-archival-service.cjs",
-    "spec": "./storage-backends/gcs-backend"
-  },
-  {
-    "file": "server/services/data-archival-service.cjs",
-    "spec": "./storage-backends/s3-backend"
-  },
-  {
-    "file": "server/services/data-archival-service.js",
-    "spec": "./storage-backends/azure-backend"
-  },
-  {
-    "file": "server/services/data-archival-service.js",
-    "spec": "./storage-backends/gcs-backend"
-  },
-  {
-    "file": "server/services/data-archival-service.js",
-    "spec": "./storage-backends/s3-backend"
-  },
-  {
     "file": "server/storage-adapter.cjs",
     "spec": "./db-fixed"
   },
