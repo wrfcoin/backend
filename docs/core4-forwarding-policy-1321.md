@@ -58,7 +58,7 @@ preserving and documenting these, rather than converting their identity models:
 
 | Other match | Existing contract retained |
 | --- | --- |
-| `server/utils/dbSecurityUtils.js`, `server/middleware/openforis-rate-limiter.ts` | Independent scalar-role DB authorization / OpenForis tier and development-skip model. OpenForis's permissions-based tier selection is also retained; this audit does not prove its input validation. |
+| `server/utils/dbSecurityUtils.js` | Independent scalar-role DB authorization. |
 | `shared/rbac.ts`, `server/middleware/rbac-middleware.ts`, `microservices/api-gateway/src/middleware/auth-middleware.ts`, `src/routes/file-versioning-routes.ts` | Role hierarchies, including super-admin and intentionally parsed scalar/comma-separated roles. These are not canonical exact-admin overrides. |
 | `graphql/context.ts` | Verified-wallet address membership in the configured admin-address allowlist; no role-array input. No configured values inspected. |
 | `shared/middleware/object-authorization.ts`, `server/services/identity-governance-service.ts` | Configurable privileged-role / action-policy lists with their own scalar/array normalization. No canonical admin credential is issued or lent by converting these policies. |

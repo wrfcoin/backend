@@ -44,7 +44,7 @@ describe('backend#1089: the two green .js suites stay green in company', () => {
   // Spawns a full jest run of eight suites; six of them fail by design.
   jest.setTimeout(180_000);
 
-  it('passes oracle-detail-routes and authLogging when the exact eight run together', () => {
+  it('passes oracle-detail-routes and authLogging when all of them run together', () => {
     let raw: string;
     try {
       raw = execFileSync(
@@ -85,8 +85,9 @@ describe('backend#1089: the two green .js suites stay green in company', () => {
       ])
     );
 
-    // Guards against the control silently passing because it ran nothing.
-    expect(report.numTotalTestSuites).toBe(8);
+    // Guards against the control silently passing because it ran nothing. One of
+    // the eight has since been removed with the code it tested.
+    expect(report.numTotalTestSuites).toBe(7);
 
     for (const suite of MUST_PASS_IN_COMPANY) {
       expect(byFile.has(suite)).toBe(true);

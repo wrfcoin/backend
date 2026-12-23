@@ -156,14 +156,6 @@
     "spec": "../../performance/dashboard-metrics.js"
   },
   {
-    "file": "server/openforis-integration-test.cjs",
-    "spec": "./config/openforis-rate-limits.json"
-  },
-  {
-    "file": "server/openforis-integration-test.js",
-    "spec": "./config/openforis-rate-limits.json"
-  },
-  {
     "file": "server/plugins/modelContextPlugin.cjs",
     "spec": "../../sdk/wrf-sdk-rs/bindings/blockchain_rpc"
   },
