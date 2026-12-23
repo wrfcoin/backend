@@ -54,7 +54,6 @@ test('no sender is constructed', () => {
   const sender = jest.fn(() => { throw new Error('sender constructed'); });
   jest.isolateModules(() => {
     jest.doMock('twilio', () => sender);
-    jest.doMock('../../server/services/sms-service', () => ({ SMSService: sender }));
     const { ShadowAlertEngine: Engine } = require('../../server/services/weather/shadow-alert-engine');
     const e = new Engine({ research: RESEARCH_DEFAULTS }, emptyShadowState(), true);
     e.evaluate(now, [reading(), reading('s2')], []); e.evaluate(now + 1, [], [official()]);

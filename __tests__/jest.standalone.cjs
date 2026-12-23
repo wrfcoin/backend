@@ -18,9 +18,8 @@ module.exports = {
   rootDir: '..',
   // Runs BEFORE the test framework and before any module is required
   // (backend#992): supplies test-only defaults for env vars that modules
-  // validate at IMPORT time — e.g. sms-service.ts computes a scrypt key from
-  // MFA_ENCRYPTION_KEY in a static initializer, so a suite cannot mock or
-  // beforeEach its way past a missing value. Config only; never stubs
+  // validate at IMPORT time, so a suite cannot mock or beforeEach its way past a
+  // missing value. Config only; never stubs
   // behaviour, and never overwrites an already-set value.
   // guard-network-egress is FIRST so it patches http/https/fetch before any
   // module under test can capture an unguarded reference: tests must not reach
