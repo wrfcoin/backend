@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'crypto';
+import { randomUUID } from 'crypto';
 import {
   ForecastArtifact,
   ForecastDomainBounds,
@@ -12,7 +12,8 @@ import {
 
 type TimerHandle = ReturnType<typeof setTimeout>;
 
-interface ForecastExecutionAdapters {
+/** Does the actual work. There is no built-in one: a job must never finish without a real run. */
+export interface ForecastExecutionAdapters {
   fetchGfsData: (request: ForecastJobRequest) => Promise<GfsFetchResult>;
   runWps: (request: ForecastJobRequest, gfs: GfsFetchResult) => Promise<WpsResult>;
   runWrf: (request: ForecastJobRequest, wps: WpsResult) => Promise<WrfResult>;
@@ -21,7 +22,7 @@ interface ForecastExecutionAdapters {
 
 export interface ForecastJobOrchestratorOptions {
   scheduler?: (fn: () => void, delayMs: number) => TimerHandle;
-  adapters?: Partial<ForecastExecutionAdapters>;
+  adapters?: ForecastExecutionAdapters;
   maxJobs?: number;
   retentionMs?: number;
 }
@@ -33,55 +34,13 @@ const DEFAULT_DOMAIN_BOUNDS: ForecastDomainBounds = {
   east: -66,
 };
 
-const DEFAULT_ADAPTERS: ForecastExecutionAdapters = {
-  async fetchGfsData(request: ForecastJobRequest) {
-    const dateTag = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-    const hours = Array.from({ length: Math.max(1, Math.ceil(request.forecastHours / 6)) }).map(
-      (_, index) => index * 6
-    );
-    return {
-      source: 'noaa-nomads',
-      fetchedFiles: hours.map(hour => `gfs.${dateTag}.f${String(hour).padStart(3, '0')}.grib2`),
-    };
-  },
-
-  async runWps(_request: ForecastJobRequest, gfs: GfsFetchResult) {
-    return {
-      metadataPath: `/tmp/wps_${createHash('sha256').update(gfs.fetchedFiles.join('|')).digest('hex').slice(0, 12)}.json`,
-    };
-  },
-
-  async runWrf(request: ForecastJobRequest, _wps: WpsResult) {
-    return {
-      netcdfFiles: [
-        `wrfout_d01_${request.forecastHours}h_${Date.now()}.nc`,
-      ],
-    };
-  },
-
-  async storeArtifacts(request: ForecastJobRequest, wrf: WrfResult) {
-    const cidPayload = JSON.stringify({
-      model: request.model,
-      forecastHours: request.forecastHours,
-      files: wrf.netcdfFiles,
-      domain: request.domainBounds,
-    });
-    const digest = createHash('sha256').update(cidPayload).digest('hex');
-    return {
-      outputCid: `bafy${digest.slice(0, 48)}`,
-      netcdfFiles: wrf.netcdfFiles,
-      storageProvider: 'ipfs-adapter-compatible',
-    };
-  },
-};
-
-/** The server has no container image to run forecasts with. */
-export class ForecastImageNotConfiguredError extends Error {}
+/** This server can't run forecasts: a container image or the runner is missing. */
+export class ForecastJobsUnavailableError extends Error {}
 
 function requiredImage(name: string): string {
   const image = process.env[name]?.trim();
   if (!image) {
-    throw new ForecastImageNotConfiguredError(
+    throw new ForecastJobsUnavailableError(
       `Forecast jobs are not available: ${name} is not set on this server.`
     );
   }
@@ -91,17 +50,14 @@ function requiredImage(name: string): string {
 export class ForecastJobOrchestrator {
   private readonly jobs: Map<string, ForecastJobRecord>;
   private readonly scheduler: (fn: () => void, delayMs: number) => TimerHandle;
-  private readonly adapters: ForecastExecutionAdapters;
+  private readonly adapters?: ForecastExecutionAdapters;
   private readonly maxJobs: number;
   private readonly retentionMs: number;
 
   constructor(options: ForecastJobOrchestratorOptions = {}) {
     this.jobs = new Map();
     this.scheduler = options.scheduler ?? ((fn, delayMs) => setTimeout(fn, delayMs));
-    this.adapters = {
-      ...DEFAULT_ADAPTERS,
-      ...(options.adapters || {}),
-    };
+    this.adapters = options.adapters;
     this.maxJobs = options.maxJobs ?? 500;
     this.retentionMs = options.retentionMs ?? 24 * 60 * 60 * 1000;
   }
@@ -144,8 +100,14 @@ export class ForecastJobOrchestrator {
       },
     };
 
+    if (!this.adapters) {
+      throw new ForecastJobsUnavailableError(
+        'Forecast jobs are not available: no forecast runner is connected to this server.'
+      );
+    }
+
     this.jobs.set(jobId, record);
-    this.runPipeline(jobId).catch(error => {
+    this.runPipeline(jobId, this.adapters).catch(error => {
       this.failJob(jobId, error instanceof Error ? error.message : 'Unknown execution error');
     });
     return cloneJobRecord(record);
@@ -189,7 +151,7 @@ export class ForecastJobOrchestrator {
     return cloneJobRecord(job);
   }
 
-  private async runPipeline(jobId: string): Promise<void> {
+  private async runPipeline(jobId: string, adapters: ForecastExecutionAdapters): Promise<void> {
     const job = this.jobs.get(jobId);
     if (!job) {
       return;
@@ -198,16 +160,16 @@ export class ForecastJobOrchestrator {
     job.startedAt = new Date().toISOString();
     await this.transition(jobId, 'preparing_inputs', 15, 'Downloading NOAA GFS initial/boundary conditions.');
     const request = this.getJobOrThrow(jobId).request;
-    const gfs = await this.adapters.fetchGfsData(request);
+    const gfs = await adapters.fetchGfsData(request);
 
     await this.transition(jobId, 'running_wps', 40, `Running WPS (geogrid/ungrib/metgrid) with ${gfs.fetchedFiles.length} file(s).`);
-    const wps = await this.adapters.runWps(request, gfs);
+    const wps = await adapters.runWps(request, gfs);
 
     await this.transition(jobId, 'running_wrf', 75, `Running WRF-ARW solver using ${wps.metadataPath}.`);
-    const wrf = await this.adapters.runWrf(request, wps);
+    const wrf = await adapters.runWrf(request, wps);
 
     await this.transition(jobId, 'postprocessing', 90, 'Post-processing NetCDF outputs and preparing artifact storage.');
-    const artifacts = await this.adapters.storeArtifacts(request, wrf);
+    const artifacts = await adapters.storeArtifacts(request, wrf);
 
     const completed = this.getJobOrThrow(jobId);
     completed.status = 'completed';

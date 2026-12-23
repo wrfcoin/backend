@@ -1,6 +1,7 @@
 import express from 'express';
 import request from 'supertest';
 import { createForecastJobRouter } from '../../server/routes/forecast-job-routes.js';
+import { simulatedForecastRunner } from '../helpers/simulated-forecast-runner';
 
 describe('forecast-job routes', () => {
   beforeAll(() => {
@@ -15,6 +16,7 @@ describe('forecast-job routes', () => {
       '/api/compute',
       createForecastJobRouter({
         scheduler: fn => setTimeout(fn, 0),
+        adapters: simulatedForecastRunner,
       })
     );
     return app;
@@ -62,7 +64,7 @@ describe('forecast-job routes', () => {
 
     expect(completed.status).toBe(200);
     expect(completed.body.job.status).toBe('completed');
-    expect(completed.body.job.outputCid).toMatch(/^bafy[a-f0-9]{48}$/);
+    expect(completed.body.job.outputCid).toMatch(/^simulated-[a-f0-9]{64}$/);
   });
 
   it('supports explicit cancellation', async () => {
