@@ -9,43 +9,11 @@
  * - Transaction state transitions (pending→confirmed/failed)
  */
 
-import { EnhancedBlockchainService } from '../../blockchain/enhanced-blockchain-service';
 import type {
   TxBody,
   WrfcoinPayload,
 } from '../../shared/meshtastic-payload-types';
 import { txBodySchema } from '../../shared/meshtastic-payload-types';
-
-// Mock the Rust blockchain client
-jest.mock('../../blockchain/rust-blockchain-client', () => ({
-  rustBlockchainClient: {
-    isAvailable: jest.fn().mockResolvedValue(false),
-    getBlockchainSummary: jest.fn(),
-    getMiningStats: jest.fn(),
-    getNetworkInfo: jest.fn(),
-    getAddressBalance: jest.fn(),
-    getAddressTransactions: jest.fn(),
-    createTransaction: jest.fn(),
-  },
-  RustBlockchainClient: jest.fn(),
-}));
-
-// Mock the simple blockchain
-jest.mock('../../blockchain/simple-blockchain', () => ({
-  getBalance: jest.fn(),
-  getTransactionHistory: jest.fn(),
-  processTransaction: jest.fn(),
-}), { virtual: true });
-
-// Mock logger
-jest.mock('../../server/utils/logger', () => ({
-  blockchainLogger: {
-    info: jest.fn(),
-    warn: jest.fn(),
-    error: jest.fn(),
-    debug: jest.fn(),
-  },
-}));
 
 describe('Blockchain Transaction Tests (Task 117.3)', () => {
   // ============================================================================
