@@ -24,6 +24,7 @@ The branch's last commit adds `docs/parked/<id>.md`, with what the feature did, 
 | B21 | Old environmental sensor server | `parked/B21-environmental-sensor-server` | Old version | 720 | - | iot_sensor_networks_server.js and the USGS, soil and satellite readers are live |
 | B22 | Weather connectors in name only (Things Network, Helium, OGC, FOAM and others) | `parked/B22-named-sensor-connectors` | Skeleton | 997 | - | None |
 | B23 | Forest monitoring (OpenForis) | `parked/B23-forest-monitoring` | Skeleton | 10,621 | - | None |
+| B24 | Old weather storage and pipeline monitoring | `parked/B24-old-weather-storage` | Old version | 8,251 | B83, B77 | The IPFS weather archive, daily release and data export are live and better |
 | B26 | Private climate data and transactions | `parked/B26-climate-privacy-controllers` | Skeleton | 4,306 | - | The real private transfers work is in core4 |
 | B27 | Climate finance reports and bank payments | `parked/B27-climate-finance-reports` | Skeleton | 8,996 | - | None |
 | B28 | Carbon assets, risk and emergency paperwork | `parked/B28-carbon-paperwork-tools` | Skeleton | 4,433 | - | Real alerts and runbooks are in infra |
@@ -62,3 +63,4 @@ The branch's last commit adds `docs/parked/<id>.md`, with what the feature did, 
 | B65 | Old main servers | `parked/B65-old-main-servers` | Old version | 6,283 | B02, B24, B29, B31, B32, B34, B35, B42, B49, B52, B60, B66, B74, B75, B76, B79 | enhanced_unified_api_optimized.ts is the one that runs |
 | B72 | Personal data request tool | `parked/B72-data-request-tool` | Skeleton | 762 | - | None |
 | B74 | Old GraphQL server | `parked/B74-old-graphql-server` | Old version | 3,387 | - | The REST routes in `enhanced_unified_api_optimized.ts` |
+| B83 | Old GraphQL API and its speed tests | `parked/B83-old-graphql-api` | Old version | 27,512 | - | The REST routes in `enhanced_unified_api_optimized.ts` |
