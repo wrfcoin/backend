@@ -92,7 +92,7 @@ function isValidCommitPayload(body: unknown): body is {
 function isValidRevealPayload(body: unknown): body is {
   contributor: string;
   station_id: string;
-  payload: unknown[];
+  payload: Record<string, unknown>;
   nonce: string;
   commit_hash: string;
   timestamp: number;
@@ -102,7 +102,8 @@ function isValidRevealPayload(body: unknown): body is {
   return (
     typeof rec.contributor === 'string' &&
     typeof rec.station_id === 'string' &&
-    Array.isArray(rec.payload) &&
+    // The chain hashes the payload as an object; a list of readings would never match the commit hash.
+    typeof rec.payload === 'object' && rec.payload !== null && !Array.isArray(rec.payload) &&
     typeof rec.nonce === 'string' &&
     typeof rec.commit_hash === 'string' &&
     typeof rec.timestamp === 'number'
@@ -427,7 +428,7 @@ describe('Core4 HTTP API contract shapes', () => {
         isValidRevealPayload({
           contributor: '0xTEST',
           station_id: 'WX-001',
-          payload: [{ temperature_c: 22.5 }],
+          payload: { temperature: 22.5 },
           nonce: 'test-nonce',
           commit_hash: 'abc123',
           timestamp: 1711000000,
@@ -440,7 +441,7 @@ describe('Core4 HTTP API contract shapes', () => {
         isValidRevealPayload({
           contributor: '0xTEST',
           stationId: 'WX-001',
-          payload: [],
+          payload: {},
           nonce: 'test',
           commitHash: 'abc',
           timestamp: 123,
@@ -453,10 +454,16 @@ describe('Core4 HTTP API contract shapes', () => {
         isValidRevealPayload({
           contributor: '0xTEST',
           station_id: 'WX-001',
-          payload: [],
+          payload: {},
           nonce: 'test',
           commit_hash: 'abc',
         })
+      ).toBe(false);
+    });
+
+    test('rejects a list of readings as payload', () => {
+      expect(
+        isValidRevealPayload({ contributor: '0xTEST', station_id: 'WX-001', payload: [{}], nonce: 'test', commit_hash: 'abc', timestamp: 123 })
       ).toBe(false);
     });
 
@@ -635,7 +642,7 @@ describe('Core4 mock-server contract integration', () => {
       expect(body.contributor).toBe('0xCONTRACT_TEST');
       expect(body.nonce).toBe('reveal-contract-1');
       expect(typeof body.timestamp).toBe('number');
-      expect(Array.isArray(body.payload)).toBe(true);
+      expect(Array.isArray(body.payload)).toBe(false);
     });
 
     test('reveal result has correct shape', async () => {

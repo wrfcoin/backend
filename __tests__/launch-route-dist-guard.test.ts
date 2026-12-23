@@ -18,7 +18,7 @@
  *
  *  3. Readiness + liveness HTTP semantics — exercised via supertest against
  *     the createEnhancedApiOperationalProbes factory:
- *       • /api/ready  → 503 when the cache / DB is unhealthy ("503 w/o DB")
+ *       • /api/ready  → 200 when only the cache is unhealthy (#812)
  *       • /api/ready  → 200 when all deps are healthy
  *       • /api/live   → 200 regardless of dependency state (liveness invariant)
  *
@@ -134,16 +134,11 @@ describe('readiness probe (/api/ready) — correct HTTP status under dependency 
     expect(res.body.status).toBe('ready');
   });
 
-  it('returns 503 when cache / DB layer is down — traffic must be gated (503 w/o DB)', async () => {
-    const res = await request(makeApp('down')).get('/api/ready');
-    expect(res.status).toBe(503);
-    expect(res.body.status).toBe('not_ready');
-  });
-
-  it('returns 503 when cache / DB is degraded — partial outage gates traffic', async () => {
-    const res = await request(makeApp('degraded')).get('/api/ready');
-    expect(res.status).toBe(503);
-    expect(res.body.status).toBe('not_ready');
+  // The cache is a helper, not a condition (#812): without it the API still answers, only slower.
+  it.each(['down', 'degraded'])('stays 200 when the cache is %s', async (cache) => {
+    const res = await request(makeApp(cache)).get('/api/ready');
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('ready');
   });
 
   it('returns 503 while draining — shutting-down instance must not receive new traffic', async () => {
@@ -197,8 +192,10 @@ describe('readiness probe (/api/ready) — correct HTTP status under dependency 
     const res = await request(app).get('/api/ready');
     expect(res.status).toBe(503);
     expect(res.body.status).toBe('not_ready');
-    expect(res.body.dependencies.safeMounts.status).toBe('down');
-    expect(Array.isArray(res.body.dependencies.safeMounts.requiredMissing)).toBe(true);
+    expect(res.body.dependencies).toBeUndefined(); // operator detail (#1224)
+    const { safeMounts } = await probes.evaluateDependencies();
+    expect(safeMounts.status).toBe('down');
+    expect(safeMounts.requiredMissing).toHaveLength(1);
   });
 
   it('returns 200 when only optional safeMount entries are missing', async () => {
@@ -222,8 +219,10 @@ describe('readiness probe (/api/ready) — correct HTTP status under dependency 
     const res = await request(app).get('/api/ready');
     expect(res.status).toBe(200);
     expect(res.body.status).toBe('ready');
-    expect(res.body.dependencies.safeMounts.status).toBe('degraded');
-    expect(res.body.dependencies.safeMounts.requiredMissing).toEqual([]);
+    expect(res.body.dependencies).toBeUndefined();
+    const { safeMounts } = await probes.evaluateDependencies();
+    expect(safeMounts.status).toBe('degraded');
+    expect(safeMounts.requiredMissing).toEqual([]);
   });
 });
 

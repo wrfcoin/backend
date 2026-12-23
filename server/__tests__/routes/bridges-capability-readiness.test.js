@@ -78,6 +78,9 @@ jest.mock('../../../server/utils/metrics', () => ({
   serviceHealthGauge: {
     set: jest.fn(),
   },
+  bridgeValidatorsActiveGauge: {
+    set: jest.fn(),
+  },
 }));
 
 describe('Bridge capability readiness route', () => {

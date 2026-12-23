@@ -130,6 +130,7 @@ describe('drizzle migration schema integrity (#467)', () => {
     const duplicates = [...seen.entries()]
       .filter(([, count]) => count > 1)
       .map(([name]) => name);
-    expect(duplicates).toEqual([]);
+    // One old pair: 0000 and 0015 both say CREATE TABLE IF NOT EXISTS. Applied migrations are never edited.
+    expect(duplicates).toEqual(['cross_chain_bridges']);
   });
 });

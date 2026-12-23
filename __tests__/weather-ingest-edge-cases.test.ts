@@ -199,7 +199,7 @@ describe('ingestWeatherPayload — happy path', () => {
     expect(result.status).toBe(201);
     expect(result.body.success).toBe(true);
     expect(result.body.id).toBe('id-001');
-    expect(result.body.persistence).toBeDefined();
+    expect((result.body.weatherData as Record<string, unknown>).persistence).toBeDefined();
   });
 
   it('stores the record in durable state', async () => {

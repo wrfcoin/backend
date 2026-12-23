@@ -1,11 +1,15 @@
+import { signedIn } from '../helpers/signed-in';
 import express from 'express';
 import request from 'supertest';
+
+jest.mock('../../server/middleware/auth.js', () => require('../helpers/signed-in').authStandIn());
 import appealsRouter from '../../server/routes/appeals-routes.js';
 
 describe('appeals routes', () => {
   it('runs adjudication lifecycle through publish', async () => {
     const app = express();
     app.use(express.json());
+    app.use(signedIn());
     app.use('/api/appeals', appealsRouter);
 
     const created = await request(app)
@@ -60,4 +64,12 @@ describe('appeals routes', () => {
     expect(publicationFeed.body.success).toBe(true);
     expect(publicationFeed.body.count).toBeGreaterThanOrEqual(1);
   });
+});
+
+it('refuses a visitor who is not signed in', async () => {
+  const app = express();
+  app.use(express.json());
+  app.use('/api/appeals', appealsRouter);
+  const res = await request(app).post('/api/appeals/').send({});
+  expect(res.status).toBe(401);
 });

@@ -1,11 +1,15 @@
+import { signedIn } from '../helpers/signed-in';
 import express from 'express';
 import request from 'supertest';
+
+jest.mock('../../server/middleware/auth.js', () => require('../helpers/signed-in').authStandIn());
 import { createSybilDetectionRouter } from '../../server/routes/sybil-detection-routes.js';
 
 describe('sybil detection routes', () => {
   it('creates a sybil report and appends evidence', async () => {
     const app = express();
     app.use(express.json());
+    app.use(signedIn());
     app.use('/api/integrity/sybil', createSybilDetectionRouter());
 
     const detect = await request(app)
@@ -34,4 +38,12 @@ describe('sybil detection routes', () => {
     expect(evidence.status).toBe(201);
     expect(evidence.body.success).toBe(true);
   });
+});
+
+it('refuses a visitor who is not signed in', async () => {
+  const app = express();
+  app.use(express.json());
+  app.use('/api/integrity/sybil', createSybilDetectionRouter());
+  const res = await request(app).post('/api/integrity/sybil/detect').send({});
+  expect(res.status).toBe(401);
 });

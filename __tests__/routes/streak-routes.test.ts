@@ -18,6 +18,7 @@ jest.mock('../../server/middleware/auth.js', () => ({
 
 jest.mock('../../server/services/streak-service.js', () => ({
   checkInUser: mockCheckInUser,
+  initializeStreakSchema: jest.fn(async () => undefined),
   getStreakBadges: mockGetStreakBadges,
   getStreakSummary: mockGetStreakSummary,
 }));
