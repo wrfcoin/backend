@@ -48,7 +48,7 @@ interface ReputationRepository {
   listRankings(offset: number, limit: number): Promise<ContributorReputationRecord[]>;
 }
 
-class InMemoryReputationRepository implements ReputationRepository {
+export class InMemoryReputationRepository implements ReputationRepository {
   private readonly records = new Map<string, ContributorReputationRecord>();
   private readonly events: ReputationSignal[] = [];
 
@@ -243,6 +243,8 @@ class DatabaseReputationRepository implements ReputationRepository {
 interface ReputationScoringEngineOptions {
   inactivityGraceDays?: number;
   inactivityHalfLifeDays?: number;
+  /** Where scores are kept; the database unless given. */
+  repository?: ReputationRepository;
 }
 
 export class ReputationScoringEngine {
@@ -254,7 +256,7 @@ export class ReputationScoringEngine {
   constructor(options: ReputationScoringEngineOptions = {}) {
     this.inactivityGraceDays = options.inactivityGraceDays ?? 30;
     this.inactivityHalfLifeDays = options.inactivityHalfLifeDays ?? 30;
-    this.repository = new DatabaseReputationRepository(this.inMemory);
+    this.repository = options.repository ?? new DatabaseReputationRepository(this.inMemory);
   }
 
   async recordSignal(signal: ReputationSignal): Promise<ContributorReputationRecord> {

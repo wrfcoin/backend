@@ -75,9 +75,6 @@ const QUARANTINE = [
   // still quarantined after triage — same policy as the top-level set above.
   // Patterns anchor on /server/__tests__/ so they don't touch top-level files.
   { pattern: "/server/__tests__/oracle/climate-oracle-network-bls\\.test\\.ts$", category: "production-defect", file: "server/__tests__/oracle/climate-oracle-network-bls.test.ts", signature: "TypeError: blsShortSigs.hash is not a function — backend#1083" },
-  { pattern: "/server/__tests__/iso20022-climate\\.test\\.ts$", category: "failing-on-main", file: "server/__tests__/iso20022-climate.test.ts", signature: "<runtime/beforeAll error>" },
-  { pattern: "/server/__tests__/integration/simulation\\.test\\.ts$", category: "failing-on-main", file: "server/__tests__/integration/simulation.test.ts", signature: "<runtime/beforeAll error>" },
-  { pattern: "/server/__tests__/automated-regulatory-reporting\\.test\\.ts$", category: "failing-on-main", file: "server/__tests__/automated-regulatory-reporting.test.ts", signature: "<runtime/beforeAll error>" },
 
   // backend#1089 (residual of #907): the eight .js suites under server/__tests__/
   // that #907's .ts-only testMatch left dark. Now discovered; 2 of 8 are green
