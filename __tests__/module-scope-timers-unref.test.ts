@@ -139,6 +139,29 @@ describe("#977 — import-time timers do not hold the event loop open", () => {
     expect(timers.length).toBeGreaterThan(0);
     for (const t of timers) expect(t.hasRef!()).toBe(false);
   });
+
+  it("CrossChainMetricsService: the cleanup timer is unref'd on construction", async () => {
+    // NOT an import-time leak — the accessor is lazy, so importing the module
+    // starts nothing. It is included because its handle was DISCARDED (never
+    // clearable by anyone) and it surfaces in gate traces once something calls
+    // the accessor. Constructed explicitly here rather than via import.
+    const captured: AnyTimer[] = [];
+    const realSetInterval = global.setInterval;
+    (global as unknown as Record<string, unknown>).setInterval = (...args: unknown[]): unknown => {
+      const t = (realSetInterval as unknown as (...a: unknown[]) => AnyTimer)(...args);
+      captured.push(t); created.push(t);
+      return t;
+    };
+    try {
+      const mod: any = await import('../services/CrossChainMetricsService.js');
+      new mod.CrossChainMetricsService();
+    } finally {
+      (global as unknown as Record<string, unknown>).setInterval = realSetInterval;
+    }
+
+    expect(captured.length).toBeGreaterThan(0);
+    for (const t of captured) expect(t.hasRef!()).toBe(false);
+  });
 });
 
 /**
