@@ -114,13 +114,6 @@ describe('backend#1228: IP-based keyGenerators bucket IPv6 by subnet', () => {
     });
   });
 
-  it('utils/rate-limiter default key generator', () => {
-    jest.isolateModules(() => {
-      const { rateLimiter } = require('../utils/rate-limiter.js');
-      expectSharedV6Bucket((req) => rateLimiter.defaultKeyGenerator(req));
-    });
-  });
-
   it('trustedProxyConfig IP and partner keys (cross-chain, partner servers)', () => {
     jest.isolateModules(() => {
       const { getIpRateLimitKey, getPartnerRateLimitKey } = require('../server/utils/trustedProxyConfig.js');

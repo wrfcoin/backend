@@ -56,9 +56,7 @@ preserving and documenting these, rather than converting their identity models:
 
 | Other match | Existing contract retained |
 | --- | --- |
-| `server/utils/dbSecurityUtils.js` | Independent scalar-role DB authorization. |
 | `shared/rbac.ts`, `microservices/api-gateway/src/middleware/auth-middleware.ts` | Role hierarchies, including super-admin and intentionally parsed scalar/comma-separated roles. These are not canonical exact-admin overrides. |
-| `shared/middleware/object-authorization.ts` | Configurable privileged-role / action-policy lists with their own scalar/array normalization. No canonical admin credential is issued or lent by converting these policies. |
 | regulatory/audit routes | Delegate to their existing role middleware; canonical `auth.ts` delegates inherit its hardened array checks. |
 | Gateway auth service, websocket policies, upload limits, validation schemas and shared role/type definitions | Identity construction, supported-role lists or role configuration, not canonical admin predicates. |
 | `server/services/query-cache-security.ts` | Privileged-role matching selects encryption; it is not an authorization grant and defaults to encryption. |

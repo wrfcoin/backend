@@ -27,9 +27,7 @@
 
 /** @type {{pattern:string,category:string,file:string,signature:string}[]} */
 const QUARANTINE = [
-  { pattern: "/__tests__/api-key-auth-status-codes\\.test\\.ts$", category: "subject-unused", file: "__tests__/api-key-auth-status-codes.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
   { pattern: "/__tests__/gas-relay\\.test\\.ts$", category: "failing-on-main", file: "__tests__/gas-relay.test.ts", signature: "<no-signature>" },
-  { pattern: "/__tests__/header-injection-protection\\.test\\.ts$", category: "subject-unused", file: "__tests__/header-injection-protection.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
   { pattern: "/__tests__/routes/ai-ml-ensemble-routes\\.test\\.ts$", category: "subject-unused", file: "__tests__/routes/ai-ml-ensemble-routes.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
   { pattern: "/__tests__/routes/forecast-job-routes\\.test\\.ts$", category: "subject-unused", file: "__tests__/routes/forecast-job-routes.test.ts", signature: "nothing that runs loads the code under test; goes with its removal" },
 
