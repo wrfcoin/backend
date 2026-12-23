@@ -134,9 +134,8 @@ describe('a stop', () => {
   it('works while the notice is a draft again, or not configured at all', async () => {
     await submit(PHONE, answer(ALICE, PHONE));
     await submit(OTHER, answer(BOB, OTHER));
-    const draftAgain: NoticeRules = { notices: { ...RULES.notices, draft: NOTICES.draft }, current: 'draft' };
     const broken: NoticeRules = { ...RULES, current: 'missing' };
-    expect(await submit(PHONE, stop(), draftAgain)).toMatchObject({ answer: 'no' });
+    expect(await submit(PHONE, stop(), DRAFT)).toMatchObject({ answer: 'no' });
     expect(await submit(OTHER, answer(BOB, OTHER, { answer: 'no', counter: 2 }), broken)).toMatchObject({ answer: 'no' });
     expect(await submit(PHONE, answer(ALICE, PHONE, { counter: 3 }), broken)).toMatchObject({ code: 'NOTICE_NOT_FINAL' });
   });
@@ -279,26 +278,43 @@ describe('the check before each run', () => {
   });
 });
 
-describe('the draft notice', () => {
-  it('is what the code ships, and no answer or run accepts it', async () => {
-    expect(CURRENT_NOTICE_VERSION).toBe('draft');
-    const body = answer(ALICE, PHONE, { noticeVersion: 'draft', noticeSha256: noticeSha256(NOTICES.draft.phone) });
-    expect(await submit(PHONE, body, DEFAULT_NOTICE_RULES)).toMatchObject({ code: 'NOTICE_NOT_FINAL' });
-    await expect(forDay(DAY, DEFAULT_NOTICE_RULES)).rejects.toThrow('not final');
-    expect(await submit(PHONE, body, { ...DEFAULT_NOTICE_RULES, allowDraft: true })).toMatchObject({ counter: 1 });
+/** New wording that nobody has approved yet. */
+const DRAFT: NoticeRules = { notices: { ...RULES.notices, draft: NOTICES['1'] }, current: 'draft' };
+
+describe('a draft notice', () => {
+  it('is accepted by no answer and no run', async () => {
+    const body = answer(ALICE, PHONE, { noticeVersion: 'draft', noticeSha256: noticeSha256(NOTICES['1'].phone) });
+    expect(await submit(PHONE, body, DRAFT)).toMatchObject({ code: 'NOTICE_NOT_FINAL' });
+    await expect(forDay(DAY, DRAFT)).rejects.toThrow('not final');
+    expect(await submit(PHONE, body, { ...DRAFT, allowDraft: true })).toMatchObject({ counter: 1 });
   });
 
   it('cannot be used for a stop once a final notice exists', async () => {
-    const rules: NoticeRules = { notices: { ...RULES.notices, draft: NOTICES.draft }, current: '2' };
-    const body = answer(ALICE, PHONE, { answer: 'no', noticeVersion: 'draft', noticeSha256: noticeSha256(NOTICES.draft.phone) });
-    expect(await submit(PHONE, body, rules)).toMatchObject({ code: 'NOTICE_CHANGED' });
+    const body = answer(ALICE, PHONE, { answer: 'no', noticeVersion: 'draft', noticeSha256: noticeSha256(NOTICES['1'].phone) });
+    expect(await submit(PHONE, body, { ...DRAFT, current: '2' })).toMatchObject({ code: 'NOTICE_CHANGED' });
+  });
+});
+
+describe('the notice the code ships', () => {
+  it('is the approved text, word for word; other wording needs a new version and a new approval', () => {
+    expect(CURRENT_NOTICE_VERSION).toBe('1');
+    expect(Object.keys(NOTICES)).toEqual(['1']);
+    expect(noticeSha256(NOTICES['1'].phone)).toBe('6a315ba6aafccc2278c33faf67787e9e56c493e1723d8379ce830beeed51c98b');
+    expect(noticeSha256(NOTICES['1'].website)).toBe('9a8a817a87f3fc83c76e3cdecc4622009e970c31c1cdedd1feea69d68e3f54e7');
+  });
+
+  it('is accepted for a yes and by the archive run', async () => {
+    const body = answer(ALICE, PHONE, { noticeVersion: '1', noticeSha256: noticeSha256(NOTICES['1'].phone) });
+    expect(await submit(PHONE, body, DEFAULT_NOTICE_RULES)).toMatchObject({ answer: 'yes', counter: 1 });
+    expect(await approved(DAY, DEFAULT_NOTICE_RULES)).toEqual([PHONE]);
   });
 
   it('tells phone owners about the wallet address, and website owners only what is true for them', () => {
-    expect(NOTICES.draft.phone).toHaveLength(4);
-    expect(NOTICES.draft.phone[1]).toBe('Each file shows a station code, not your name. People can still link that code to you. For a phone station, anyone who knows your wallet address can work out the code.');
-    expect(NOTICES.draft.website[1]).toBe('Each file shows a station code, not your name. People can still link that code to you.');
-    expect(NOTICES.draft.website.filter((_, i) => i !== 1)).toEqual(NOTICES.draft.phone.filter((_, i) => i !== 1));
+    const { phone, website } = NOTICES['1'];
+    expect(phone).toHaveLength(4);
+    expect(phone[1]).toBe('Each file shows a station code, not your name. People can still link that code to you. For a phone station, anyone who knows your wallet address can work out the code.');
+    expect(website[1]).toBe('Each file shows a station code, not your name. People can still link that code to you.');
+    expect(website.filter((_, i) => i !== 1)).toEqual(phone.filter((_, i) => i !== 1));
   });
 });
 
@@ -427,7 +443,7 @@ describe('the route', () => {
   });
 
   it('offers nothing to sign while the notice is a draft', async () => {
-    const draft = app(DEFAULT_NOTICE_RULES);
+    const draft = app(DRAFT);
     expect((await request(draft).get(`/c/${aliasOf(PHONE)}`)).body.error.code).toBe('NOTICE_NOT_FINAL');
     expect((await request(draft).post(`/c/${aliasOf(PHONE)}`).send(answer(ALICE, PHONE))).body.error.code).toBe('NOTICE_NOT_FINAL');
   });

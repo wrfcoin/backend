@@ -39,15 +39,16 @@ const CHOICE = 'Nothing is archived unless you tell us yes; you can say no, or s
 /**
  * The notice texts by version. A change in wording is a new version, and only a yes to the current version counts.
  * Never remove a version that owners have seen: a stop may be signed with it.
- * `draft` is never accepted outside tests: the text is not final until the owner of the project has seen the page.
+ * Version 1 is the text the project owner approved on 2026-12-22. New wording that is not approved yet goes in as `draft`,
+ * which is never accepted outside tests.
  */
 export const NOTICES: Readonly<Record<string, NoticeSet>> = {
-  [DRAFT_NOTICE]: {
+  '1': {
     phone: [PERMANENT, `${CODE} For a phone station, anyone who knows your wallet address can work out the code.`, AREA, CHOICE],
     website: [PERMANENT, CODE, AREA, CHOICE],
   },
 };
-export const CURRENT_NOTICE_VERSION = DRAFT_NOTICE;
+export const CURRENT_NOTICE_VERSION = '1';
 
 export interface NoticeRules {
   notices: Readonly<Record<string, NoticeSet>>;
