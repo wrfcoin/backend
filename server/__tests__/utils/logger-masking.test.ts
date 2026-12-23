@@ -20,8 +20,9 @@ describe('maskSensitiveData', () => {
   describe('Direct field name matching', () => {
     // All 23+ required sensitive fields plus additional security-related fields
     const sensitiveFieldsToTest = [
-      // Credentials (8 fields)
+      // Credentials (9 fields)
       'password',
+      'passwd',
       'secret',
       'apiKey',
       'api_key',

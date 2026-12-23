@@ -15,9 +15,13 @@ const PATTERNS = [
   [/(:\/\/)[^\s"'\\/@]+@/g, `$1${REDACTED}@`],
   [/\b(Bearer )[^\s"'\\,}]+/gi, `$1${REDACTED}`],
   [
-    /\b((?:password|passwd|passphrase|secret|api_?key)[=:] ?)[^\s"'\\,}&]+/gi,
+    /\b((?:password|passwd|passphrase|secret|api_?key|application_?key)[=:] ?)[^\s"'\\,}&]+/gi,
     `$1${REDACTED}`,
   ],
+  // token=, access_token=; not "token: expired", which says what went wrong
+  [/(?<![\w-])([\w-]*token=)[^\s"'\\,}&]+/gi, `$1${REDACTED}`],
+  // mail address
+  [/(?<![\w.+-])[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, REDACTED],
 ];
 
 function maskSecretText(text) {

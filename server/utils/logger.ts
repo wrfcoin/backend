@@ -227,6 +227,7 @@ const SENSITIVE_FIELD_PATTERNS = {
   exactMatch: new Set([
     // Credentials
     'password',
+    'passwd',
     'secret',
     'apikey',
     'api_key',
