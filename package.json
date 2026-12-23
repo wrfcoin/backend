@@ -108,16 +108,9 @@
     "body-parser@2.x": "2.4.0",
     "brace-expansion@1.x": "1.1.18",
     "dompurify": "3.5.0",
-    "fast-xml-parser": "^5.5.9",
     "handlebars": "4.7.10",
     "path-to-regexp": "0.1.13",
     "flatted": "3.4.2",
-    "kubo-rpc-client": {
-      "native-fetch": {
-        "undici": "7.30.1"
-      },
-      "parse-duration": "2.1.5"
-    },
     "anymatch": {
       "picomatch": "2.3.2"
     },
@@ -133,7 +126,6 @@
     "minimatch@^10.0.0": "10.2.5",
     "minimatch@^9.0.0": "9.0.7",
     "minimatch@^3.0.0": "3.1.4",
-    "nanoid@5.x": "5.1.16",
     "protobufjs@7.x": "7.6.6",
     "ethers": {
       "ws": "8.23.0"
