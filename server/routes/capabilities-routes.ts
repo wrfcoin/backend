@@ -251,7 +251,7 @@ const FEATURE_SEEDS: FeatureSeed[] = [
   { key: 'marketplace', status: 'unavailable', note: 'DEFERRED, not mounted (marketplace-routes.ts): only unified_api_server.ts mounted it and that entrypoint never deploys (backend#1178)' },
   { key: 'academic', status: 'unavailable', note: 'DEFERRED, not mounted (academic-routes.ts): only unified_api_server.ts mounted it and that entrypoint never deploys (backend#1178)' },
   { key: 'subscription', status: 'unavailable', note: 'DEFERRED, not mounted (subscription-routes.ts): only the never-deployed unified_api_server.ts mounted it (backend#1178)' },
-  { key: 'webhooks', status: 'unavailable', note: 'NOT mounted (webhook-routes.ts): user-registered URLs are an SSRF surface; payout notifications ship as /api/notifications (Web Push/ntfy, backend#389) instead' },
+  { key: 'webhooks', status: 'unavailable', note: 'NOT built: user-registered URLs are an SSRF surface; payout notifications ship as /api/notifications (Web Push/ntfy, backend#389) instead' },
   { key: 'telemetry', status: 'unavailable', note: 'DEFERRED, not mounted (telemetry-routes.ts): only the never-deployed unified_api_server.ts mounted it (backend#1178)' },
   { key: 'contributorSummary', status: 'unavailable', note: 'DEFERRED, not mounted (contributor-summary-routes.ts): only the never-deployed unified_api_server.ts mounted it (backend#1178)' },
 ];
