@@ -66,12 +66,15 @@ The branch's last commit adds `docs/parked/<id>.md`, with what the feature did, 
 | B68 | File uploads: versions, sharing and safety checks | `parked/B68-file-uploads` (not published yet) | Mostly there | 10,814 | B67, B69, B71, B73 | None |
 | B69 | Activity audit log | `parked/B69-activity-audit-log` | Mostly there | 4,561 | B68, B71 | None |
 | B70 | Password-style accounts | `parked/B70-password-accounts` | Old version | 5,775 | - | Wallet and passkey sign-in |
+| B71 | User roles and identity rules | `parked/B71-user-roles` | Working but unconnected | 793 | - | `server/middleware/auth.ts` checks roles |
 | B72 | Personal data request tool | `parked/B72-data-request-tool` | Skeleton | 762 | - | None |
 | B73 | Secret vault screens | `parked/B73-secret-vault-screens` (not published yet) | Skeleton | 3,470 | - | Secrets are handled in infra |
 | B74 | Old GraphQL server | `parked/B74-old-graphql-server` | Old version | 3,387 | - | The REST routes in `enhanced_unified_api_optimized.ts` |
 | B75 | Speed helpers and old performance dashboards | `parked/B75-old-speed-helpers` | Old version | 5,988 | - | `metrics.ts` with Prometheus and Grafana, and `create-redis.ts` |
 | B77 | Old database layer | `parked/B77-old-database-layer` | Old version | 3,392 | - | `server/db.ts` and `shared/schema.ts` |
 | B78 | Error handling kit | `parked/B78-error-handling-kit` | Old version | 2,976 | B77, B79 | `error-response.js` and `api-error.ts` |
+| B79 | Code examples and unused type files | `parked/B79-examples-and-type-files` | Old version | 6,609 | - | `server/services/noaa-data-service.js` reads NOAA data, and `middleware/rateLimiting.js` limits requests |
+| B80 | Test and developer leftovers | `parked/B80-test-leftovers` | Old version | 802 | - | `server/routes/wallet-auth-service.ts` is the wallet login |
 | B83 | Old GraphQL API and its speed tests | `parked/B83-old-graphql-api` | Old version | 27,512 | - | The REST routes in `enhanced_unified_api_optimized.ts` |
 | B84 | Old helper tools | `parked/B84-old-helper-tools` | Old version | 15,509 | - | Each live service has its own small helpers |
 | B85 | Old API routes with made-up numbers | `parked/B85-old-api-routes` | Old version | 3,005 | - | `/api/governance/analytics` gives the real governance numbers. Nothing for the others |
@@ -79,3 +82,16 @@ The branch's last commit adds `docs/parked/<id>.md`, with what the feature did, 
 | B87 | Bridge measurements, queue and gas prices | `parked/B87-bridge-measurements` | Working but unconnected | 1,748 | - | None |
 | B88 | Voting messages | `parked/B88-voting-messages` | Old version | 499 | - | `/api/notifications` |
 | B89 | Old integration tests | `parked/B89-old-integration-tests` | Old version | 7,316 | B83 | The tests in `__tests__/` |
+
+## Files that stay
+
+These belong to a parked feature, but other code still names them.
+
+| File | Feature | Why it stays |
+|---|---|---|
+| `shared/rbac.ts` | B71 | The files in `shared/websocket` use it |
+| `server/services/blockchain-transaction-service.ts` | B79 | `climate-model-integration-framework.js` names it |
+| `shared/types/advanced-typescript-features.ts` | B79 | `blockchain-transaction-service.ts` uses it |
+| `shared/types/performance-optimization.ts` | B79 | `blockchain-transaction-service.ts` uses it |
+| `shared/types/runtime-validation.ts` | B79 | `blockchain-transaction-service.ts` uses it |
+| `shared/types/blockchain-types.ts` | B79 | Two files in `blockchain/` use it |
