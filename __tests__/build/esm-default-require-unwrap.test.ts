@@ -92,9 +92,9 @@ describe('ESM default-only middleware required from CJS server code (#1218)', ()
 
   it('every server/ require of those modules unwraps .default', () => {
     const { sites, violations } = findViolations();
-    // The retired storage-network JS service contributed one site; retain the nine remaining
-    // sites as the non-vacuity floor, plus the named shipped-entry checks below.
-    expect(sites).toBeGreaterThanOrEqual(9);
+    // Every retired server took its sites with it; retain the seven remaining sites as the
+    // non-vacuity floor, plus the named shipped-entry checks below.
+    expect(sites).toBeGreaterThanOrEqual(7);
     expect(violations).toEqual([]);
   });
 
