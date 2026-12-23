@@ -101,3 +101,7 @@ These belong to a parked feature, but other code still names them.
 | `shared/types/performance-optimization.ts` | B79 | `blockchain-transaction-service.ts` uses it |
 | `shared/types/runtime-validation.ts` | B79 | `blockchain-transaction-service.ts` uses it |
 | `server/services/sql-injection-detector.ts` | B76 | `scripts/database/database-security-tests.js` uses it |
+
+## Removed without a branch
+
+- `server/compiled/`: old generated files. They are only in the git history.
