@@ -56,6 +56,7 @@ describe('checkReadings: what it finds', () => {
     expect(r.notChecked).toEqual([
       { check: 'dew_point', reason: 'not_reported' },
       { check: 'humidity_stuck', reason: 'not_reported' },
+      { check: 'temperature_daily_rhythm', reason: 'not_enough_readings' },
     ]);
   });
 
@@ -139,7 +140,61 @@ describe('checkReadings: missing data', () => {
   it('too few readings and no history: every check that could not run is listed', () => {
     const r = ok(checkReadings(items([5]), null, NOW_S));
     expect(r.checked).toEqual(['outdoor_sensor_silent']);
-    expect(r.checked.length + r.notChecked.length).toBe(7);
+    expect(r.checked.length + r.notChecked.length).toBe(8);
+  });
+});
+
+describe('checkReadings: does the temperature follow the day', () => {
+  /** Warmest at `top` o'clock UTC, `swing` degrees between the warmest and coolest hour. */
+  const wave = (at: number, swing: number, top: number, middle = 12) =>
+    middle + (swing / 2) * Math.cos((((at % 86_400) / 3600 - top) / 24) * 2 * Math.PI);
+  /** A week of hourly pairs; the reference is warmest at 21:00 UTC. */
+  const week = (mine: (at: number, i: number) => number | null, theirs = (at: number) => wave(at, 11, 21)) =>
+    hourly(168, (i) => {
+      const at = NOW_S - 600 - i * 3600;
+      return { temperatureC: mine(at, i), nwsTemperatureC: theirs(at) };
+    });
+  // No newest temperature to compare with, so that only the week decides.
+  const now = items(Array(12).fill(null), () => ({ pressure_hpa: null }));
+  const rhythm = (samples: CompareSample[]) => {
+    const r = ok(checkReadings(now, samples, NOW_S));
+    return { found: r.findings, checked: r.checked.includes('temperature_daily_rhythm'), skipped: r.notChecked.find(n => n.check === 'temperature_daily_rhythm')?.reason };
+  };
+  const CLEAN = { found: [], checked: true, skipped: undefined };
+
+  it('a normal day: nothing found, also a little late, damped or always warmer', () => {
+    expect(rhythm(week(at => wave(at, 12, 21)))).toEqual(CLEAN);
+    expect(rhythm(week(at => wave(at, 9, 23.5, 15)))).toEqual(CLEAN);
+    expect(rhythm(week(at => wave(at, 4, 19, 9)))).toEqual(CLEAN);
+  });
+
+  it('a flat line: indoors, the temperature hardly moves while the reference goes up and down', () => {
+    const r = rhythm(week((_at, i) => 21 + (i % 3) * 0.3));
+    expect(r.found).toEqual([expect.objectContaining({ kind: 'no_daily_rhythm', certainty: 'possible', swing: 0.6, referenceSwing: 11, referenceStation: 'KAAA' })]);
+    expect((r.found[0] as { days: number }).days).toBeGreaterThanOrEqual(6);
+  });
+
+  it('a value that never changes is called stuck, once', () => {
+    expect(rhythm(week(() => 21)).found.map(f => f.kind)).toEqual(['stuck_value']);
+  });
+
+  it.each([[7, 7], [-6, -6], [12, 12]])('a shifted clock: the day runs %i hours off', (shift, hours) => {
+    const r = rhythm(week(at => wave(at, 12, 21 + shift)));
+    expect(r.found).toEqual([expect.objectContaining({ kind: 'daily_rhythm_shifted', hours, referenceStation: 'KAAA', certainty: 'possible' })]);
+  });
+
+  it('real weather it must not flag: one odd day, and snow or ice holding the sensor at 0', () => {
+    const odd = (at: number) => Math.floor(at / 86_400) === Math.floor((NOW_S - 3 * 86_400) / 86_400);
+    expect(rhythm(week(at => wave(at, 12, odd(at) ? 9 : 21)))).toEqual(CLEAN);
+    expect(rhythm(week((at, i) => (odd(at) ? 12 + (i % 3) * 0.3 : wave(at, 12, 21))))).toEqual(CLEAN);
+    expect(rhythm(week((_at, i) => (i % 3) * 0.1)).found).toEqual([]);
+  });
+
+  it('says it could not check when the days were cloudy, too short, or against changing stations', () => {
+    expect(rhythm(week((_at, i) => 21 + (i % 3) * 0.3, at => wave(at, 3, 21)))).toEqual({ found: [], checked: false, skipped: 'no_clear_days' });
+    expect(rhythm(week(at => wave(at, 12, 9)).slice(0, 80)).skipped).toBe('not_enough_readings');
+    expect(rhythm(week(at => wave(at, 12, 9)).filter((_, i) => i % 3 !== 0)).skipped).toBe('not_enough_readings');
+    expect(rhythm(week(at => wave(at, 12, 9)).map((s, i) => ({ ...s, nwsStation: i % 2 ? 'KAAA' : 'KBBB' }))).skipped).toBe('not_enough_readings');
   });
 });
 
