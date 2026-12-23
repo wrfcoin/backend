@@ -1,7 +1,7 @@
 /**
  * backend#1310 P3-b: server/enhanced_weather_rewards.ts is a standalone, legacy-
- * schema service (its insert names `id`/`user_id` columns). Prove nothing imports
- * it, and that if it is ever wired in it still cannot mint a reserved `mob-` row.
+ * schema service. Prove nothing imports it, and that it cannot mint a reserved
+ * `mob-` row.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -29,12 +29,8 @@ describe('legacy enhanced_weather_rewards.ts (#1310 P3-b)', () => {
     expect(importers.map((f) => path.relative(ROOT, f))).toEqual([]);
   });
 
-  it("rejects a reserved 'mob-' station id before its legacy insert can run", () => {
+  it('writes no station row at all, so it cannot create a reserved mob- id', () => {
     const src = fs.readFileSync(self, 'utf8');
-    const guard = src.indexOf('isReservedMobileStationId(weatherData.stationId)');
-    const insert = src.indexOf('INSERT INTO weather_stations');
-    expect(guard).toBeGreaterThan(-1);
-    expect(insert).toBeGreaterThan(-1);
-    expect(guard).toBeLessThan(insert);
+    expect(src).not.toMatch(/INSERT INTO|UPDATE\s+weather_stations/i);
   });
 });

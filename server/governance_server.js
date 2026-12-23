@@ -12,6 +12,7 @@ const cors = require('cors');
 const { getSharedPgPool } = require('./utils/shared-pg-pool');
 const { startDatabaseReconnect } = require('./utils/database-reconnect');
 const { sendStatsUnavailable } = require('./utils/governance-stats-unavailable');
+const { sendNotWired } = require('./utils/honest-gap');
 const SecurityStandardization = require('../middleware/security-standardization').default;
 const { createDatabaseSSLConfig } = require('./config/secure-ssl-config.js');
 
@@ -408,78 +409,22 @@ app.get('/api/governance/proposals', async (req, res) => {
 });
 
 /**
- * Get voting power for an address
+ * Voting power and computational NFT proposals have no real source here, so both
+ * say so instead of answering with sample numbers.
  */
-app.get('/api/governance/voting-power', async (req, res) => {
-  try {
-    const { address } = req.query;
+app.get('/api/governance/voting-power', (_req, res) =>
+  sendNotWired(res, {
+    capability: 'governance.voting_power',
+    message: 'Voting power is not available from this service',
+  })
+);
 
-    // Calculate voting power based on WRF token holdings and staking
-    const votingPower = {
-      address: address || '0x1234...5678',
-      tokenBalance: '1,250.00 WRF',
-      stakedBalance: '5,000.00 WRF',
-      delegatedPower: '2,500.00 WRF',
-      totalVotingPower: '8,750.00 WRF',
-      votingWeight: 0.0425, // 4.25% of total voting power
-      canPropose: true,
-      minimumProposalStake: '1,000.00 WRF',
-    };
-
-    res.json(votingPower);
-  } catch (error) {
-    logError(governanceLogger, 'Error fetching voting power', error);
-    res.status(500).json({ success: false, error: 'Internal server error' });
-  }
-});
-
-/**
- * Get computational NFT proposals (specialized governance)
- */
-app.get('/api/governance/computational-nft/proposals', async (req, res) => {
-  try {
-    const proposals = [
-      {
-        id: 'cnft_001',
-        title: 'Weather Oracle NFT Staking Rewards',
-        description:
-          'Proposal to increase staking rewards for computational weather oracle NFTs',
-        proposer: '0x8765...4321',
-        status: 'active',
-        votesFor: 892,
-        votesAgainst: 67,
-        nftType: 'weather_oracle',
-        computationalRequirement: '100 GH/s',
-        createdAt: '2025-06-01T10:00:00Z',
-        votingEndsAt: '2025-06-08T10:00:00Z',
-      },
-      {
-        id: 'cnft_002',
-        title: 'Climate Data Processing Enhancement',
-        description:
-          'Upgrade computational NFTs for advanced climate model processing',
-        proposer: '0x9876...5432',
-        status: 'active',
-        votesFor: 1245,
-        votesAgainst: 123,
-        nftType: 'climate_processor',
-        computationalRequirement: '500 GH/s',
-        createdAt: '2025-06-02T14:30:00Z',
-        votingEndsAt: '2025-06-09T14:30:00Z',
-      },
-    ];
-
-    res.json({
-      success: true,
-      data: proposals,
-      total: proposals.length,
-      timestamp: new Date().toISOString(),
-    });
-  } catch (error) {
-    logError(governanceLogger, 'Error fetching computational NFT proposals', error);
-    res.status(500).json({ success: false, error: 'Internal server error' });
-  }
-});
+app.get('/api/governance/computational-nft/proposals', (_req, res) =>
+  sendNotWired(res, {
+    capability: 'governance.computational_nft_proposals',
+    message: 'Computational NFT proposals are not available from this service',
+  })
+);
 
 /**
  * Create a new governance proposal
