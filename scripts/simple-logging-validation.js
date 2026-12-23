@@ -110,7 +110,6 @@ class SimpleLoggingValidator {
       'server/middleware/logging.ts',
       'server/middleware/performance-logging.ts',
       'server/middleware/security-logging.ts',
-      'server/middleware/graphql-logging.ts',
     ];
 
     for (const file of expectedFiles) {
@@ -194,7 +193,6 @@ class SimpleLoggingValidator {
       'server/middleware/logging.ts',
       'server/middleware/performance-logging.ts',
       'server/middleware/security-logging.ts',
-      'server/middleware/graphql-logging.ts',
     ];
 
     for (const file of tsFiles) {

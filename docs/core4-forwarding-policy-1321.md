@@ -59,7 +59,6 @@ preserving and documenting these, rather than converting their identity models:
 | --- | --- |
 | `server/utils/dbSecurityUtils.js` | Independent scalar-role DB authorization. |
 | `shared/rbac.ts`, `server/middleware/rbac-middleware.ts`, `microservices/api-gateway/src/middleware/auth-middleware.ts`, `src/routes/file-versioning-routes.ts` | Role hierarchies, including super-admin and intentionally parsed scalar/comma-separated roles. These are not canonical exact-admin overrides. |
-| `graphql/context.ts` | Verified-wallet address membership in the configured admin-address allowlist; no role-array input. No configured values inspected. |
 | `shared/middleware/object-authorization.ts`, `server/services/identity-governance-service.ts` | Configurable privileged-role / action-policy lists with their own scalar/array normalization. No canonical admin credential is issued or lent by converting these policies. |
 | regulatory/audit routes | Delegate to their existing role middleware; canonical `auth.ts` delegates inherit its hardened array checks. |
 | `server/api-explorer.js`, gateway auth service, websocket policies, upload limits, validation schemas and shared role/type definitions | Demo output, identity construction, supported-role lists or role configuration, not canonical admin predicates. Explorer demo tokens do not supply a valid canonical admin JWT. |

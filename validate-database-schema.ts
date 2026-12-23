@@ -293,8 +293,6 @@ class DatabaseSchemaValidator {
     try {
       // Check if GraphQL resolvers exist and import schema correctly
       const resolverPaths = [
-        'graphql/resolvers/weather-resolvers.ts',
-        'graphql/resolvers/user-resolvers.ts',
         'server/services/weather-data-service.ts',
       ];
 

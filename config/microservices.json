@@ -35,7 +35,7 @@
         "name": "Main API Server",
         "port": 4001,
         "path": "server/enhanced_unified_api_optimized.ts",
-        "description": "Primary application endpoints and GraphQL API",
+        "description": "Primary application endpoints",
         "dependencies": ["database", "redis"],
         "health_endpoint": "/health"
       },

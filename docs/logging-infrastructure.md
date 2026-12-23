@@ -44,14 +44,7 @@ blockchain applications with advanced monitoring, security, and compliance requi
    - Compliance violation tracking
    - Authentication and authorization monitoring
 
-6. **GraphQL Integration** (`server/middleware/graphql-logging.ts`)
-
-   - Operation complexity analysis
-   - Resolver-level performance tracking
-   - Query pattern monitoring
-   - Security event detection
-
-7. **Monitoring Dashboard** (`server/utils/logging-dashboard.ts`)
+6. **Monitoring Dashboard** (`server/utils/logging-dashboard.ts`)
    - Real-time system metrics
    - API endpoints for external monitoring
    - HTML dashboard interface
@@ -162,20 +155,6 @@ const app = express();
 app.use(...loggingMiddlewareChain);
 app.use(performanceMonitoringMiddleware);
 app.use(...securityLoggingMiddlewareChain);
-```
-
-### GraphQL Server
-
-```typescript
-import { createGraphQLLoggingPlugin } from './server/middleware/graphql-logging';
-
-const server = new ApolloServer({
-  schema,
-  plugins: [
-    createGraphQLLoggingPlugin(),
-    // other plugins...
-  ],
-});
 ```
 
 ### Dashboard Integration

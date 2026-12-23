@@ -12,9 +12,7 @@ updates:
       prod-web-api:
         dependency-type: production
         patterns:
-          - "@apollo/*"
           - "express*"
-          - "graphql*"
           - "ws"
         update-types:
           - minor
