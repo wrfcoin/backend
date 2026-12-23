@@ -88,6 +88,7 @@ The branch's last commit adds `docs/parked/<id>.md`, with what the feature did, 
 | B91 | Old chain inside the backend | `parked/B91-old-backend-chain` (not published yet) | Old version | 1,372 | - | The node of core4, through `shared/core4-route-client.js` |
 | B92 | Settings loader, feature switches and chain address manager | `parked/B92-settings-loader` | Working but unconnected | 1,997 | - | Each service reads its own environment variables |
 | B93 | Hardware signer stand-in | `parked/B93-hardware-signer-stand-in` (not published yet) | Skeleton | 112 | - | None |
+| B94 | Old mesh radio code (Meshtastic) | `parked/B94-old-mesh-radio` | Working but unconnected | 5,524 | - | Station registration over the internet, and the SMS and email gateways |
 
 ## Files that stay
 
@@ -101,6 +102,7 @@ These belong to a parked feature, but other code still names them.
 | `shared/types/performance-optimization.ts` | B79 | `blockchain-transaction-service.ts` uses it |
 | `shared/types/runtime-validation.ts` | B79 | `blockchain-transaction-service.ts` uses it |
 | `server/services/sql-injection-detector.ts` | B76 | `scripts/database/database-security-tests.js` uses it |
+| `shared/meshtastic-payload-types.ts` | B94 | The SMS gateway uses it |
 
 ## Removed without a branch
 
