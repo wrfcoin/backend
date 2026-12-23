@@ -1,49 +1,35 @@
 #!/usr/bin/env node
+// One forecast value at one place from a GRIB2 file. See shared/forecast/grib-point.ts.
+import { GRIB_VARIABLES, GribPointError, readGribPoint } from '../shared/forecast/grib-point.ts';
 
-import { GribNetcdfParser, detectSourceFormatFromExtension } from '../server/services/forecast/grib-netcdf-parser.ts';
-import { VALID_VARIABLES } from '../server/services/forecast/grib-netcdf-constants.ts';
+const USAGE = `Usage: wrfcoin-grib-extract <file> <${Object.keys(GRIB_VARIABLES).join('|')}> --at <latitude>,<longitude> [--hour <forecast hour>]
+Example: wrfcoin-grib-extract gfs.t12z.pgrb2.0p25.f006 temperature --at 38.3,-97.4
+Needs grib_ls from ecCodes ("sudo apt install libeccodes-tools" or "brew install eccodes").`;
 
-const args = process.argv.slice(2);
-const formatIdx = args.indexOf('--format');
-let formatOverride = null;
-if (formatIdx !== -1) {
-  formatOverride = args[formatIdx + 1];
-  args.splice(formatIdx, 2);
-}
-const csvIdx = args.indexOf('--csv');
-const asCsv = csvIdx !== -1;
-if (asCsv) {
-  args.splice(csvIdx, 1);
-}
-const [filePath, variableArg] = args;
-
-if (!filePath || !variableArg) {
-  console.error('Usage: node scripts/wrfcoin-grib-extract.mjs <file> <variable> [--format grib2|netcdf4] [--csv]');
-  process.exit(1);
-}
-
-const validVariables = new Set(VALID_VARIABLES);
-
-if (!validVariables.has(variableArg)) {
-  console.error(
-    `Invalid variable "${variableArg}". Expected one of: ${Array.from(validVariables).join(', ')}`
-  );
-  process.exit(1);
-}
-
-const parser = new GribNetcdfParser();
-
-try {
-  const sourceFormat = formatOverride || detectSourceFormatFromExtension(filePath);
-  if (asCsv) {
-    console.log(parser.toCsv(await parser.parseGrid(filePath, variableArg, sourceFormat)));
-  } else {
-    const output = await parser.extractVariableToJson(filePath, variableArg, sourceFormat);
-    console.log(JSON.stringify(output, null, 2));
+function parse(args) {
+  const plain = [];
+  const named = {};
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--at' || args[i] === '--hour') {
+      if (args[i] in named || args[i + 1] === undefined) return null;
+      named[args[i]] = args[++i];
+    } else if (args[i].startsWith('--')) return null;
+    else plain.push(args[i]);
   }
+  const at = /^(-?\d{1,2}(?:\.\d+)?),(-?\d{1,3}(?:\.\d+)?)$/.exec(named['--at'] ?? '');
+  const hour = named['--hour'];
+  if (plain.length !== 2 || !at || (hour !== undefined && !/^\d{1,4}$/.test(hour))) return null;
+  return { file: plain[0], variable: plain[1], latitude: Number(at[1]), longitude: Number(at[2]), ...(hour === undefined ? {} : { forecastHour: Number(hour) }) };
+}
+
+const query = parse(process.argv.slice(2));
+if (!query) {
+  console.error(USAGE);
+  process.exit(1);
+}
+try {
+  console.log(JSON.stringify(await readGribPoint(query), null, 2));
 } catch (error) {
-  console.error(
-    error instanceof Error ? error.message : 'Unknown extraction error.'
-  );
+  console.error(error instanceof GribPointError ? error.message : 'The file could not be read.');
   process.exit(1);
 }

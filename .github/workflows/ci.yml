@@ -119,6 +119,12 @@ jobs:
         run: npm run build
       - name: Audit compiled safe-mounted routers
         run: npm run audit:safe-mount-build
+      # The GRIB2 suite reads a real NOAA file with ecCodes. GRIB_TESTS_REQUIRE below fails the job if grib_ls is missing.
+      - name: Install ecCodes
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libeccodes-tools
+          grib_ls -V
       # Required: `npm test` is green-by-default after the #872 quarantine, so a
       # real failure now fails the check (previously `--if-present` skipped it).
       # The `job` context (service ports) is only available at step level.
@@ -138,6 +144,7 @@ jobs:
           MOBILE_STATION_REQUIRE_PG: "1"
           # The archive consent table suite uses BACKFILL_TEST_PG_URL; a missing URL fails instead of skipping.
           STATION_ARCHIVE_REQUIRE_PG: "1"
+          GRIB_TESTS_REQUIRE: "1"
         run: npm test -- --maxWorkers=2
       - name: Real-PostgreSQL achievement payout nonce and caps (must run)
         env:
