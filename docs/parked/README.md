@@ -29,6 +29,7 @@ The branch's last commit adds `docs/parked/<id>.md`, with what the feature did, 
 | B26 | Private climate data and transactions | `parked/B26-climate-privacy-controllers` | Skeleton | 4,306 | - | The real private transfers work is in core4 |
 | B27 | Climate finance reports and bank payments | `parked/B27-climate-finance-reports` | Skeleton | 8,996 | - | None |
 | B28 | Carbon assets, risk and emergency paperwork | `parked/B28-carbon-paperwork-tools` | Skeleton | 4,433 | - | Real alerts and runbooks are in infra |
+| B30 | Old API explorer server | `parked/B30-old-api-explorer` | Old version | 1,796 | - | The try-the-API page of the website, off by default |
 | B31 | Messages to your own web address (webhooks) | `parked/B31-webhook-routes` (not published yet) | Mostly there | 270 | - | `server/services/payout-notify/` sends payout messages by browser push and ntfy |
 | B32 | Data plans and usage limits | `parked/B32-data-plans` (not published yet) | Mostly there | 551 | - | `services/api-key-service.ts` handles API keys |
 | B33 | Encrypted database backups | `parked/B33-database-backup-server` | Mostly there | 428 | - | The backups and restore drills in infra |
