@@ -3,10 +3,16 @@ import { writeFileSync } from 'node:fs';
 import { resolveStationAlias } from '../utils/station-alias.js';
 import { approvalsForDay, placeHold, type ConsentDeps, type ConsentPool } from './station-archive-consent.js';
 
-export async function exportApprovals(deps: ConsentDeps, day: string, out: string, say: (line: string) => void): Promise<number> {
+/** `out` is a new file, or `-` for standard output, so that the list never has to be on a disk. */
+export async function exportApprovals(
+  deps: ConsentDeps, day: string, out: string, say: (line: string) => void,
+  print: (text: string) => void = (text) => { process.stdout.write(text); },
+): Promise<number> {
   try {
     const { approvals, leftOut } = await approvalsForDay(deps, day);
-    writeFileSync(out, `${JSON.stringify(approvals)}\n`, { mode: 0o600, flag: 'wx' });
+    const list = `${JSON.stringify(approvals)}\n`;
+    if (out === '-') print(list);
+    else writeFileSync(out, list, { mode: 0o600, flag: 'wx' });
     say(`OK ${approvals.stations.length} stations approved for ${day}`);
     for (const [reason, count] of Object.entries(leftOut).sort()) say(`left out: ${count} ${reason}`);
     return 0;

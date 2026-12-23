@@ -170,13 +170,35 @@ describe('a station that changed hands', () => {
     expect(await approved()).toEqual([PHONE]);
   });
 
-  it('has no list for a day before yesterday, for today or for a later day', async () => {
-    await submit(PHONE, answer(ALICE, PHONE));
-    now = Date.UTC(2026, 11, 23, 12) / 1000;
-    expect(await approved('2026-12-22', undefined, now)).toEqual([PHONE]);
-    for (const day of ['2026-12-21', '2026-12-23', '2026-12-24']) {
-      await expect(approved(day, undefined, now)).rejects.toThrow('only yesterday');
+});
+
+describe('a day that is made up for later', () => {
+  const late = Date.UTC(2026, 11, 28, 23, 59, 59) / 1000; // the last second in which 21 December can be made
+  beforeEach(async () => { await submit(PHONE, answer(ALICE, PHONE)); });
+
+  it('has a list for seven days after it ended, and not for today or a later day', async () => {
+    for (const day of ['2026-12-21', '2026-12-24', '2026-12-27']) expect(await approved(day, undefined, late)).toEqual([PHONE]);
+    for (const day of ['2026-12-20', '2026-12-28', '2026-12-29']) {
+      await expect(approved(day, undefined, late)).rejects.toThrow('only the last 7 finished days');
     }
+    await expect(approved(DAY, undefined, late + 1)).rejects.toThrow('only the last 7 finished days');
+  });
+
+  const at = Date.UTC(2026, 11, 24, 12) / 1000;
+  it.each<[string, string, () => Promise<unknown>]>([
+    ['said no', 'ANSWER_NO', () => submit(PHONE, answer(ALICE, PHONE, { answer: 'no', counter: 2, expiresAt: at + 300 }))],
+    ['said no and yes again', 'DAY_BEFORE_YES', async () => {
+      await submit(PHONE, answer(ALICE, PHONE, { answer: 'no', counter: 2, expiresAt: at + 300 }));
+      await submit(PHONE, answer(ALICE, PHONE, { counter: 3, expiresAt: at + 300 }));
+    }],
+    ['was stopped by hand', 'STOPPED_BY_HAND', () => holdByAlias(pool, aliasOf(PHONE), at, () => {})],
+    ['changed hands and came back', 'STATION_CHANGED', async () => { chain.stations[PHONE].ownerNonce += 2; }],
+    ['is not active now', 'STATION_NOT_ACTIVE', async () => { chain.stations[PHONE].inGoodStanding = false; }],
+  ])('leaves out a station that %s after the day', async (_name, reason, change) => {
+    expect(await approved(DAY, undefined, at)).toEqual([PHONE]);
+    now = at;
+    await change();
+    expect(await forDay(DAY, undefined, at)).toMatchObject({ approvals: { stations: [] }, leftOut: { [reason]: 1 } });
   });
 });
 
@@ -277,6 +299,20 @@ describe('the check before each run', () => {
       expect(await run()).toBe(1); // never overwritten
       expect(said.join('\n')).not.toMatch(/mob-|pws-|0x|st_/);
     } finally { rmSync(folder, { recursive: true }); }
+  });
+
+  it('can go to standard output instead, and nothing goes there when it fails', async () => {
+    const said: string[] = [];
+    const printed: string[] = [];
+    const run = () => exportApprovals({ ...deps(), now: () => T0 + 86_400 + 86_400 }, DAY, '-', (line) => said.push(line), (text) => printed.push(text));
+    chain.down = true;
+    expect([await run(), printed]).toEqual([1, []]);
+    chain.down = false;
+    expect(await run()).toBe(0);
+    expect(printed).toHaveLength(1);
+    expect(JSON.parse(printed[0]).stations).toHaveLength(2);
+    expect(existsSync('-')).toBe(false);
+    expect(said.join('\n')).not.toMatch(/mob-|pws-|0x|st_/);
   });
 });
 
