@@ -312,7 +312,6 @@ export interface IStorage {
   getAllComputationalNFTs(limit?: number, page?: number): Promise<any[]>;
   getComputationalNFTById(id: number): Promise<any | null>;
   createComputationalNFT(nft: any): Promise<any>;
-  updateComputationalNFT(id: number, updates: any): Promise<any | null>;
   getNFTsByRegion(regionCode: string): Promise<any[]>;
 
   // Computational Task operations
@@ -1440,81 +1439,6 @@ export class DatabaseStorage implements IStorage {
     } catch (error) {
       logError(storageLogger, 'Error creating computational NFT', error as Error);
       throw error;
-    }
-  }
-
-  async updateComputationalNFT(
-    id: number | string,
-    updates: any
-  ): Promise<any | null> {
-    try {
-      // First check what columns are actually in the table
-      const columnsResult = await db.execute(`
-        SELECT column_name 
-        FROM information_schema.columns 
-        WHERE table_name = 'computational_nfts'
-        ORDER BY ordinal_position
-      `);
-
-      const tableColumns = new Set(
-        columnsResult.map((r: any) => r.column_name)
-      );
-      const updateData = toDbFormat(updates);
-
-      // Filter out columns that don't exist in the table
-      const filteredUpdates: Record<string, any> = {};
-      for (const [key, value] of Object.entries(updateData)) {
-        if (tableColumns.has(key)) {
-          filteredUpdates[key] = value;
-        }
-      }
-
-      // If no valid columns to update, return early
-      if (Object.keys(filteredUpdates).length === 0) {
-        storageLogger.warn('No valid columns to update for computational NFT');
-        return null;
-      }
-
-      // Build the SET clause with direct string values instead of parameters
-      const setClauses: string[] = [];
-
-      for (const [key, value] of Object.entries(filteredUpdates)) {
-        if (value === null) {
-          setClauses.push(`${key} = NULL`);
-        } else if (typeof value === 'string') {
-          setClauses.push(`${key} = '${value.replace(/'/g, "''")}'`);
-        } else if (typeof value === 'object') {
-          setClauses.push(
-            `${key} = '${JSON.stringify(value).replace(/'/g, "''")}'`
-          );
-        } else {
-          setClauses.push(`${key} = ${value}`);
-        }
-      }
-
-      // Add updated_at timestamp
-      setClauses.push('updated_at = CURRENT_TIMESTAMP');
-
-      // Direct SQL query with values embedded
-      const query = `
-        UPDATE computational_nfts 
-        SET ${setClauses.join(', ')}
-        WHERE id = ${parseInt(id.toString(), 10) || 0}
-        RETURNING *
-      `;
-
-      storageLogger.debug('Executing NFT update query', { queryPreview: query.substring(0, 200) });
-      const result = await db.execute(query);
-
-      if (result.length === 0) {
-        storageLogger.debug('No NFT found to update', { id });
-        return null;
-      }
-
-      return toAppFormat(result[0]);
-    } catch (error) {
-      logError(storageLogger, 'Error updating computational NFT', error as Error);
-      return null;
     }
   }
 
