@@ -13,7 +13,7 @@ import express, { type Request, type Response } from 'express';
 import { peekWalletAccessSubject } from '../middleware/authMiddleware.js';
 import {
   CONSENT_MAX_VALIDITY_SECONDS, DEFAULT_NOTICE_RULES, firstArchivedDay, isHeld, isRefusal, latestConsent, latestHold, noticeKindOf, noticeReady,
-  noticeSha256, submitConsent, type ChainStation, type ConsentPool, type NoticeRules, type ReadChainStation, type Refusal,
+  noticeSha256, positionOf, submitConsent, whyNoYes, type ChainStation, type ConsentPool, type NoticeRules, type ReadChainStation, type Refusal,
 } from '../services/station-archive-consent.js';
 import { readChainStation as defaultReadChainStation } from '../services/station-archive-chain.js';
 import { resolveWebsiteStationChain, type WebsiteStationChain } from '../services/website-station-chain-registration.js';
@@ -96,14 +96,18 @@ export function createStationArchiveConsentRouter(deps: StationArchiveConsentRou
     const changed = saidYes && station !== null && station.ownerNonce !== mine!.ownerNonce;
     const inForce = saidYes && ready && !held && !changed && mine!.noticeVersion === version
       && mine!.noticeSha256 === noticeSha256(paragraphs);
+    // An unreadable check must not take the page away from an owner who wants to stop.
+    const why = whyNoYes(station, await positionOf({ pool, now }, stationId).catch(() => 'unknown' as const));
     return res.json({
       success: true,
       needsNewId: false,
       answer: mine?.answer ?? null,
       answeredAt: mine?.receivedAt ?? null,
       /** False whenever a new yes is needed first, and while the chain cannot confirm the station. */
-      archiving: Boolean(inForce && station?.inGoodStanding),
-      canSayYes: Boolean(ready && station?.inGoodStanding),
+      archiving: inForce && why === null,
+      canSayYes: ready && why === null,
+      /** One plain sentence for the owner when the station itself cannot join, else null. */
+      cannotJoinBecause: why?.message ?? null,
       stoppedByHand: held,
       stationChanged: changed,
       firstArchivedDay: inForce ? firstArchivedDay(mine!.receivedAt) : null,

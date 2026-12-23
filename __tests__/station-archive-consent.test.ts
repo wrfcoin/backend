@@ -9,6 +9,8 @@ import {
 } from '../server/services/station-archive-consent';
 import { exportApprovals, holdByAlias } from '../server/services/station-archive-approvals-export';
 import { readChainStation } from '../server/services/station-archive-chain';
+import { UPSERT_POSITIONS_SQL, isOnPublicGrid } from '../server/services/station-public-position';
+import { runStationSyncOnce } from '../server/services/chain-station-sync';
 import { createStationArchiveConsentRouter } from '../server/routes/station-archive-consent-routes';
 import { ALICE, BOB, CHAIN, FakeChain, MemoryPool, OTHER, PHONE, RULES, T0, WEBSITE, aliasOf, answer } from './helpers/station-archive-consent-fixtures';
 
@@ -275,6 +277,71 @@ describe('the check before each run', () => {
       expect(await run()).toBe(1); // never overwritten
       expect(said.join('\n')).not.toMatch(/mob-|pws-|0x|st_/);
     } finally { rmSync(folder, { recursive: true }); }
+  });
+});
+
+describe('a station whose position on the chain is finer than 0.1 degree', () => {
+  const url = `/c/${aliasOf(PHONE)}`;
+  const app = () => express().use('/c', createStationArchiveConsentRouter({
+    pool, chain: () => CHAIN, readChainStation: chain.read, now: () => now, rules: RULES, walletOf: () => ALICE.address,
+  }));
+  beforeEach(() => { process.env.STATION_ARCHIVE_CONSENT_ENABLED = 'true'; });
+  afterEach(() => { delete process.env.STATION_ARCHIVE_CONSENT_ENABLED; });
+
+  it.each([
+    ['finer', { onGrid: false, checkedAt: null }, 'POSITION_TOO_EXACT', 'more exact than 0.1 degree'],
+    ['never checked', undefined, 'POSITION_NOT_CHECKED', 'have not been able to check'],
+    ['checked too long ago', { onGrid: true, checkedAt: T0 - 3601 }, 'POSITION_NOT_CHECKED', 'have not been able to check'],
+  ])('cannot say yes: %s', async (_name, position, code, reason) => {
+    if (position) pool.positions[PHONE] = position; else delete pool.positions[PHONE];
+    const page = (await request(app()).get(url)).body;
+    expect(page).toMatchObject({ canSayYes: false, cannotJoinBecause: expect.stringContaining(reason) });
+    expect(await submit(PHONE, answer(ALICE, PHONE))).toMatchObject({ code });
+    expect(pool.rows).toEqual([]);
+    expect(await submit(PHONE, answer(ALICE, PHONE, { answer: 'no' }))).toMatchObject({ answer: 'no' });
+  });
+
+  it('is left out of the archive run when that changes after the yes, and its owner can still stop', async () => {
+    await submit(PHONE, answer(ALICE, PHONE));
+    expect(await approved()).toEqual([PHONE]);
+    pool.positions[PHONE] = { onGrid: false, checkedAt: null };
+    expect(await forDay(DAY)).toMatchObject({ approvals: { stations: [] }, leftOut: { POSITION_TOO_EXACT: 1 } });
+    expect((await request(app()).get(url)).body).toMatchObject({ answer: 'yes', archiving: false, canSayYes: false });
+    expect(await submit(PHONE, answer(ALICE, PHONE, { answer: 'no', counter: 2 }))).toMatchObject({ answer: 'no' });
+  });
+
+  it('keeps the stop page when the checks cannot be read, and then archives nothing', async () => {
+    await submit(PHONE, answer(ALICE, PHONE));
+    pool.positionsDown = true;
+    expect((await request(app()).get(url)).body).toMatchObject({ answer: 'yes', archiving: false, canSayYes: false, sign: { counter: 2 } });
+    await expect(forDay(DAY)).rejects.toThrow();
+    expect(await submit(PHONE, answer(ALICE, PHONE, { answer: 'no', counter: 2 }))).toMatchObject({ answer: 'no' });
+  });
+
+  it('can say yes again once it is on the grid, and then sees no reason', async () => {
+    pool.positions[PHONE] = { onGrid: true, checkedAt: T0 - 3600 };
+    expect((await request(app()).get(url)).body).toMatchObject({ canSayYes: true, cannotJoinBecause: null });
+    expect(await submit(PHONE, answer(ALICE, PHONE))).toMatchObject({ answer: 'yes' });
+  });
+
+  it('knows the grid from the chain\'s own numbers', () => {
+    // Made up. The chain keeps whole 1e-7 degrees.
+    for (let tenths = -1800; tenths <= 1800; tenths += 1) expect(isOnPublicGrid(Math.trunc(tenths / 2) * 1e6 / 1e7, tenths * 1e6 / 1e7)).toBe(true);
+    for (const [lat, lon] of [[10.1000001, 20.5], [10.1, 20.4999999], [-10.15, 20.5], [10.1, -0.05]]) expect(isOnPublicGrid(lat, lon)).toBe(false);
+  });
+
+  it('is recorded by the chain sync as one true or false, only when switched on, and never stops the sync', async () => {
+    const entry = (station_id: string, latitude: number) => ({ station_id, owner_address: ALICE.address, provenance_class: 'real', is_active: true, latitude, longitude: 20.5 });
+    const calls: { sql: string; params: any[] }[] = [];
+    const run = (broken: boolean, positionChecks?: boolean) => runStationSyncOnce({
+      listStations: async () => [entry(WEBSITE, 10.1), entry(OTHER, 10.1234567)], labels: {}, positionChecks,
+      pool: { query: async (sql: string, params: any[] = []) => { if (broken) throw new Error('no such table'); calls.push({ sql, params }); return { rows: [] }; } } as any,
+    });
+    expect(await run(false)).not.toHaveProperty('positionChecksWritten');
+    expect(calls).toEqual([]);
+    expect(await run(false, true)).toMatchObject({ positionChecksWritten: true });
+    expect(calls).toEqual([{ sql: UPSERT_POSITIONS_SQL, params: [[WEBSITE, OTHER], [true, false], expect.any(Number)] }]);
+    expect(await run(true, true)).toMatchObject({ chainStations: 2, positionChecksWritten: false });
   });
 });
 
