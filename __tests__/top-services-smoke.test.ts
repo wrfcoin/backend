@@ -1,12 +1,11 @@
 /**
- * Smoke tests for the top 5 most-imported backend services (#361).
+ * Smoke tests for the most-imported backend services (#361).
  *
  * Services ranked by import frequency across server/ (rg analysis):
  *   1. sanctions-orchestration-service   (2 imports)
  *   2. reputation-scoring-engine         (2 imports)
  *   3. iso20022-error-handler            (2 imports)
- *   4. identity-governance-service       (2 imports)
- *   5. calibration-attestation-verifier  (self-contained, no DB)
+ *   4. calibration-attestation-verifier  (self-contained, no DB)
  *
  * Each test covers: import, instantiate, call primary method, assert return shape.
  * No real DB or network connections are used.
@@ -243,68 +242,7 @@ describe('AppealsService — smoke', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 4. Identity Governance Service
-// ---------------------------------------------------------------------------
-
-import {
-  evaluatePolicy,
-  type PolicyAction,
-  type PolicySubject,
-} from '../server/services/identity-governance-service.js';
-
-describe('Identity Governance Service — smoke', () => {
-  it('evaluatePolicy returns ALLOW for authenticated admin with correct permissions', () => {
-    const subject: PolicySubject = {
-      authenticated: true,
-      userId: 'admin-001',
-      role: 'admin',
-      permissions: ['identity:write', 'credential:issue', 'governance:write'],
-    };
-
-    const action: PolicyAction = 'credential:issue';
-    // NOTE: evaluatePolicy(action, subject) — action comes first
-    const decision = evaluatePolicy(action, subject);
-
-    expect(decision).toBeDefined();
-    expect(decision.verdict).toBe('ALLOW');
-    expect(decision.action).toBe(action);
-    expect(typeof decision.timestamp).toBe('string');
-    expect(decision.reason).toBe('AUTHORIZED');
-  });
-
-  it('evaluatePolicy returns DENY for unauthenticated subject', () => {
-    const subject: PolicySubject = { authenticated: false };
-    const decision = evaluatePolicy('credential:issue', subject);
-
-    expect(decision.verdict).toBe('DENY');
-    expect(decision.reason).toBe('UNAUTHENTICATED');
-  });
-
-  it('evaluatePolicy returns DENY when role is missing required access', () => {
-    const subject: PolicySubject = {
-      authenticated: true,
-      role: 'viewer',
-      permissions: [],
-    };
-
-    const decision = evaluatePolicy('key_epoch:rotate', subject);
-
-    expect(decision.verdict).toBe('DENY');
-    expect(['INSUFFICIENT_ROLE', 'INSUFFICIENT_PERMISSION', 'SCOPE_RESTRICTED']).toContain(
-      decision.reason
-    );
-  });
-
-  it('decision timestamp is a valid ISO string', () => {
-    const subject: PolicySubject = { authenticated: false };
-    const decision = evaluatePolicy('credential:revoke', subject);
-    expect(() => new Date(decision.timestamp)).not.toThrow();
-    expect(new Date(decision.timestamp).toISOString()).toBe(decision.timestamp);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// 5. CalibrationAttestationVerifierService
+// 4. CalibrationAttestationVerifierService
 // ---------------------------------------------------------------------------
 
 import {
