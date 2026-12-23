@@ -20,6 +20,27 @@ declare module 'rate-limit-redis' {
   }
 }
 
+declare module '@google-cloud/storage' {
+  export class Storage {
+    constructor(options?: any);
+    bucket(name: string): Bucket;
+  }
+  export class Bucket {
+    file(name: string): File;
+    upload(path: string, options?: any): Promise<any>;
+    getFiles(options?: any): Promise<any>;
+  }
+  export class File {
+    save(data: any, options?: any): Promise<any>;
+    download(): Promise<any>;
+    delete(): Promise<any>;
+    exists(): Promise<[boolean]>;
+    getMetadata(): Promise<any>;
+    createReadStream(): NodeJS.ReadableStream;
+    createWriteStream(options?: any): NodeJS.WritableStream;
+  }
+}
+
 declare module 'node-cron' {
   export function schedule(expression: string, func: () => void, options?: any): any;
   export function validate(expression: string): boolean;
