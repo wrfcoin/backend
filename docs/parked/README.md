@@ -64,3 +64,9 @@ The branch's last commit adds `docs/parked/<id>.md`, with what the feature did, 
 | B72 | Personal data request tool | `parked/B72-data-request-tool` | Skeleton | 762 | - | None |
 | B74 | Old GraphQL server | `parked/B74-old-graphql-server` | Old version | 3,387 | - | The REST routes in `enhanced_unified_api_optimized.ts` |
 | B83 | Old GraphQL API and its speed tests | `parked/B83-old-graphql-api` | Old version | 27,512 | - | The REST routes in `enhanced_unified_api_optimized.ts` |
+| B84 | Old helper tools | `parked/B84-old-helper-tools` | Old version | 15,509 | - | Each live service has its own small helpers |
+| B85 | Old API routes with made-up numbers | `parked/B85-old-api-routes` | Old version | 3,005 | - | `/api/governance/analytics` gives the real governance numbers. Nothing for the others |
+| B86 | Old oracle programs | `parked/B86-old-oracle-programs` | Old version | 2,118 | - | `/api/oracle` in the main API |
+| B87 | Bridge measurements, queue and gas prices | `parked/B87-bridge-measurements` | Working but unconnected | 1,748 | - | None |
+| B88 | Voting messages | `parked/B88-voting-messages` | Old version | 499 | - | `/api/notifications` |
+| B89 | Old integration tests | `parked/B89-old-integration-tests` | Old version | 7,316 | B83 | The tests in `__tests__/` |
