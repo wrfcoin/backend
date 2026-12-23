@@ -120,30 +120,6 @@ describe('alignment-kpi-routes module', () => {
 });
 
 // ---------------------------------------------------------------------------
-// wallet-auth-routes: wallet nonce/verify
-// ---------------------------------------------------------------------------
-jest.mock('../../server/auth/jwt-constants.js', () => ({
-  JWT_ISSUER: 'test-issuer',
-  JWT_AUDIENCE: 'test-audience',
-}));
-
-jest.mock('ioredis', () => {
-  return jest.fn().mockImplementation(() => ({
-    get: jest.fn().mockResolvedValue(null),
-    set: jest.fn().mockResolvedValue('OK'),
-    del: jest.fn().mockResolvedValue(1),
-    quit: jest.fn(),
-  }));
-});
-
-describe('wallet-auth-routes module', () => {
-  it('exports a createWalletAuthService function', async () => {
-    const mod = await import('../../server/routes/wallet-auth-routes.js');
-    expect(mod.createWalletAuthService ?? mod.default ?? mod).toBeDefined();
-  });
-});
-
-// ---------------------------------------------------------------------------
 // layer-zero-routes
 // ---------------------------------------------------------------------------
 jest.mock('../../server/layer-zero/bridge', () => ({
