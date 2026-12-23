@@ -38,7 +38,7 @@ const ESM_DEFAULT_MODULES: Record<string, string> = {
 function listSourceFiles(dir: string): string[] {
   const out: string[] = [];
   for (const name of readdirSync(dir)) {
-    if (name === 'node_modules' || name === '__tests__' || name === 'compiled') continue;
+    if (name === 'node_modules' || name === '__tests__') continue;
     const full = path.join(dir, name);
     const st = statSync(full);
     if (st.isDirectory()) out.push(...listSourceFiles(full));
