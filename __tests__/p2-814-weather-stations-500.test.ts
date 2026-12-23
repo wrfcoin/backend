@@ -1,118 +1,48 @@
 /**
- * Tests for #814: GET /api/weather/stations returns 500 on testnet.
- *
- * Root cause: the baseline DB schema has a `weather_stations` table but
- * WITHOUT `latitude`, `longitude`, or `name` columns. Those are only added
- * by the manual migration `788-station-registration.sql`. When that migration
- * hasn't been applied, `listRegisteredStations()` throws
- * "column latitude does not exist" and the handler's catch re-threw as 500.
- *
- * Fix (weather-routes.js GET /stations): inner try-catch — degrade to an
- * empty station list and return 200 so the map renders blank rather than
- * crashing. Matches the pattern already used in /providers and /coverage-zones.
- *
- * Strategy: minimal express app that exactly mirrors the new handler behavior,
- * consistent with weather-stations-route-coords.test.ts. Testing the actual
- * router requires mocking CJS + 4 dynamic ESM deps; the predicate-copy
- * approach is the established pattern for this file.
+ * GET /api/weather/stations when the station table cannot be read (#814): a clear 503 with a code, so no client
+ * can mistake a failure for "there are no stations". An empty list is only sent when there really are none.
  */
+const express = require('express');
+const request = require('supertest');
 
-import express, { Request, Response } from 'express';
-import request from 'supertest';
+jest.mock('../server/utils/logger', () => ({ logger: { warn: jest.fn(), error: jest.fn(), info: jest.fn(), debug: jest.fn() } }));
+jest.mock('../server/services/station-registration-service.js', () => ({ listRegisteredStations: jest.fn() }));
+jest.mock('../server/db.js', () => ({ pool: { query: jest.fn() } }));
+jest.mock('../server/controllers/enhanced-weather-controller', () => jest.fn().mockImplementation(() => ({ getNearbyStations: jest.fn() })));
 
-// ─── handler mirror ───────────────────────────────────────────────────────────
-// Exactly mirrors the fixed GET /stations handler in weather-routes.js (#814).
+const { listRegisteredStations } = require('../server/services/station-registration-service.js');
+const { pool } = require('../server/db.js');
+const { logger } = require('../server/utils/logger');
+const app = express();
+app.use('/api/weather', require('../server/routes/weather-routes.js'));
+const saved = process.env.WRFCOIN_OPERATOR_TOKEN;
+beforeEach(() => { jest.clearAllMocks(); process.env.WRFCOIN_OPERATOR_TOKEN = 'example-operator-token-value'; });
+afterAll(() => { if (saved === undefined) delete process.env.WRFCOIN_OPERATOR_TOKEN; else process.env.WRFCOIN_OPERATOR_TOKEN = saved; });
 
-type StationRow = Record<string, unknown>;
+const FAILURE = { error: { code: 'STATIONS_UNAVAILABLE', message: 'The station list cannot be read right now. Please try again.' } };
 
-function buildStationsApp(
-  listRegisteredStations: () => Promise<StationRow[]>,
-  warnFn: (msg: string, meta: Record<string, unknown>) => void = () => {},
-) {
-  const app = express();
-  app.use(express.json());
+it.each([
+  ['the database does not answer', new Error('connect ECONNREFUSED 192.0.2.1:5432')],
+  ['a column is missing', new Error('column "latitude" does not exist')],
+])('%s: 503 for visitors and for the operator, with no list and no detail', async (_n, error) => {
+  listRegisteredStations.mockRejectedValue(error);
+  for (const headers of [{}, { Authorization: 'Bearer example-operator-token-value' }]) {
+    const res = await request(app).get('/api/weather/stations').set(headers);
+    expect([res.status, res.body]).toEqual([503, FAILURE]);
+    expect(res.headers['cache-control']).toBe('no-store');
+  }
+  expect(logger.warn).toHaveBeenCalledWith('Could not list contributor stations', { error: error.message });
+});
 
-  app.get('/stations', async (_req: Request, res: Response) => {
-    let stations: StationRow[] = [];
-    try {
-      stations = await listRegisteredStations();
-    } catch (error) {
-      warnFn('Could not list contributor stations, returning empty list', {
-        error: (error as Error).message,
-      });
-    }
-    return res.json({ stations, total: stations.length, source: 'wrfcoin-contributors' });
-  });
+it('a page cursor that cannot be looked up is the same failure, not a bad cursor', async () => {
+  pool.query.mockRejectedValue(new Error('timeout'));
+  const res = await request(app).get('/api/weather/stations?after=st_0123456789ab');
+  expect([res.status, res.body]).toEqual([503, FAILURE]);
+  expect(listRegisteredStations).not.toHaveBeenCalled();
+});
 
-  return app;
-}
-
-// ─── tests ───────────────────────────────────────────────────────────────────
-
-describe('GET /api/weather/stations — DB failure degrades to 200 not 500 (#814)', () => {
-
-  it('returns 200 with empty array when DB throws "column does not exist" (#814)', async () => {
-    const err = new Error('column "latitude" does not exist');
-    const app = buildStationsApp(() => { throw err; });
-
-    const res = await request(app).get('/stations');
-
-    expect(res.status).toBe(200);
-    expect(res.body.stations).toEqual([]);
-    expect(res.body.total).toBe(0);
-    expect(res.body.source).toBe('wrfcoin-contributors');
-  });
-
-  it('returns 200 with empty array when DB throws any other error (#814)', async () => {
-    const app = buildStationsApp(() => {
-      throw new Error('relation "weather_stations" does not exist');
-    });
-
-    const res = await request(app).get('/stations');
-
-    expect(res.status).toBe(200);
-    expect(res.body.stations).toEqual([]);
-    expect(res.body.total).toBe(0);
-  });
-
-  it('logs a warning (not an error) on DB failure — no 500 thrown (#814)', async () => {
-    const warnSpy = jest.fn();
-    const app = buildStationsApp(
-      () => { throw new Error('column "latitude" does not exist'); },
-      warnSpy,
-    );
-
-    await request(app).get('/stations');
-
-    expect(warnSpy).toHaveBeenCalledTimes(1);
-    expect(warnSpy.mock.calls[0][0]).toContain('returning empty list');
-  });
-
-  it('returns 200 with station data when DB succeeds (#814)', async () => {
-    const mockStations: StationRow[] = [
-      { stationId: 'ws-001', name: 'Rooftop Alpha', latitude: 46.8, longitude: -92.1,
-        status: 'active', qualityScore: 95, totalRewards: '12.5', ownerAddress: '0xABCD' },
-      { stationId: 'ws-002', name: 'Parking Beta', latitude: 46.9, longitude: -91.9,
-        status: 'inactive', qualityScore: 70, totalRewards: '4.0', ownerAddress: '0xEFGH' },
-    ];
-    const app = buildStationsApp(async () => mockStations);
-
-    const res = await request(app).get('/stations');
-
-    expect(res.status).toBe(200);
-    expect(res.body.stations).toHaveLength(2);
-    expect(res.body.total).toBe(2);
-    expect(res.body.source).toBe('wrfcoin-contributors');
-    expect(res.body.stations[0].stationId).toBe('ws-001');
-  });
-
-  it('returns empty array when DB returns zero rows (no stations registered yet)', async () => {
-    const app = buildStationsApp(async () => []);
-
-    const res = await request(app).get('/stations');
-
-    expect(res.status).toBe(200);
-    expect(res.body.stations).toEqual([]);
-    expect(res.body.total).toBe(0);
-  });
+it('no stations registered is still 200 with an empty list', async () => {
+  listRegisteredStations.mockResolvedValue({ stations: [], nextCursor: null, hasMore: false });
+  const res = await request(app).get('/api/weather/stations');
+  expect([res.status, res.body]).toEqual([200, { stations: [], total: 0, hasMore: false, nextCursor: null, source: 'wrfcoin-contributors' }]);
 });

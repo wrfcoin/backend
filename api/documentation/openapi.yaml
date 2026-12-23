@@ -3742,6 +3742,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SuccessResponse'
+        '503':
+          description: The station list cannot be read right now (code STATIONS_UNAVAILABLE)
 
   /api/weather/rewards:
     get:

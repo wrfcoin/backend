@@ -1020,9 +1020,9 @@ router.get('/stations', weatherGetLimiter, async (req, res) => {
     return weatherController.getNearbyStations(req, res);
   }
 
-  // Degrade gracefully when the DB schema is incomplete (e.g. the #788 manual
-  // migration hasn't been applied yet — latitude/longitude/name columns absent).
-  // An empty station list renders a blank map rather than a 500 error page (#814).
+  // When the stations cannot be read (database away, or a column missing before
+  // the #788 migration) this answers 503 with a code (#814). An empty list would
+  // tell every client that there are no stations.
   //
   // #885: this SELECT is bounded (LIMIT + keyset pagination) so public map
   // polling cannot hold a connection scanning the whole table and exhaust the
@@ -1034,7 +1034,7 @@ router.get('/stations', weatherGetLimiter, async (req, res) => {
   // no id/stationId, coordinates coarsened to 0.1 deg, and a cursor that is
   // an alias too, so no response or URL carries a station id.
   const includeOwnerFields = isOperatorRequest(req);
-  let page = { stations: [], nextCursor: null, hasMore: false };
+  let page;
   try {
     const { listRegisteredStations } = await getStationService();
     const pool = await getPool();
@@ -1059,8 +1059,10 @@ router.get('/stations', weatherGetLimiter, async (req, res) => {
     }
     page = await listRegisteredStations(pool, { limit, after, chainLastSeen });
   } catch (error) {
-    logger.warn('Could not list contributor stations, returning empty list', {
-      error: error.message,
+    logger.warn('Could not list contributor stations', { error: error.message });
+    res.set('Cache-Control', 'no-store');
+    return res.status(503).json({
+      error: { code: 'STATIONS_UNAVAILABLE', message: 'The station list cannot be read right now. Please try again.' },
     });
   }
   if (includeOwnerFields) {
