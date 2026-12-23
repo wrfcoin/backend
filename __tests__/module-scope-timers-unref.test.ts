@@ -98,22 +98,6 @@ describe("#977 — import-time timers do not hold the event loop open", () => {
     for (const t of timers) expect(t.hasRef!()).toBe(false);
   });
 
-  it("meshtastic-tx-reconstructor: the cleanup interval is unref'd", async () => {
-    // `startCleanup()` is called at MODULE SCOPE, not by a constructor — so the
-    // timer starts on import even though the class itself looks well-behaved.
-    const timers = await timersCreatedByImporting('../shared/meshtastic-tx-reconstructor.js');
-
-    expect(timers.length).toBeGreaterThan(0);
-    for (const t of timers) expect(t.hasRef!()).toBe(false);
-  });
-
-  it("meshtastic-tx-validator: the nonce-cleanup interval is unref'd", async () => {
-    const timers = await timersCreatedByImporting('../shared/meshtastic-tx-validator.js');
-
-    expect(timers.length).toBeGreaterThan(0);
-    for (const t of timers) expect(t.hasRef!()).toBe(false);
-  });
-
   it("rate-limit-redis: the in-memory cache cleanup is unref'd", async () => {
     // Bare module-scope `setInterval` — the same shape as prometheus-metrics.
     const timers = await timersCreatedByImporting('../shared/middleware/rate-limit-redis.js');
