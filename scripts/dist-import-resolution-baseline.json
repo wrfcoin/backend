@@ -124,14 +124,6 @@
     "spec": "./routes/performance-routes"
   },
   {
-    "file": "server/storage-adapter.cjs",
-    "spec": "./db-fixed"
-  },
-  {
-    "file": "server/storage-adapter.js",
-    "spec": "./db-fixed"
-  },
-  {
     "file": "services/weather/weather-data-ingestion-orchestrator.cjs",
     "spec": "./noaa-data-service"
   },
