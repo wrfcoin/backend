@@ -397,7 +397,7 @@ export async function runStationSyncOnce(deps: {
   pool: BackfillPool;
   /** Also mark website stations `on_chain` (WEBSITE_STATION_CHAIN_REGISTRATION_ENABLED). */
   websiteStations?: boolean;
-  /** Also record which stations are on the 0.1 degree grid (STATION_ARCHIVE_CONSENT_ENABLED). */
+  /** Also record which stations show no more than their 0.1 degree area (STATION_ARCHIVE_CONSENT_ENABLED). */
   positionChecks?: boolean;
 }): Promise<SyncSummary & { plan: BackfillPlanItem[]; results: ApplyResult[]; mobile: MobileSyncResult[] }> {
   const chain: unknown[] = await deps.listStations();

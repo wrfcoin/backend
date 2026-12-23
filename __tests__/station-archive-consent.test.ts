@@ -9,7 +9,7 @@ import {
 } from '../server/services/station-archive-consent';
 import { exportApprovals, holdByAlias } from '../server/services/station-archive-approvals-export';
 import { readChainStation } from '../server/services/station-archive-chain';
-import { UPSERT_POSITIONS_SQL, isOnPublicGrid } from '../server/services/station-public-position';
+import { UPSERT_POSITIONS_SQL, showsOnlyItsArea } from '../server/services/station-public-position';
 import { runStationSyncOnce } from '../server/services/chain-station-sync';
 import { createStationArchiveConsentRouter } from '../server/routes/station-archive-consent-routes';
 import { ALICE, BOB, CHAIN, FakeChain, MemoryPool, OTHER, PHONE, RULES, T0, WEBSITE, aliasOf, answer } from './helpers/station-archive-consent-fixtures';
@@ -157,7 +157,7 @@ describe('a stop', () => {
 });
 
 describe('a station that changed hands', () => {
-  const back = () => { chain.stations[PHONE] = { ownerAddress: ALICE.address, ownerNonce: 2, inGoodStanding: true }; };
+  const back = () => { chain.stations[PHONE] = { ownerAddress: ALICE.address, ownerNonce: 2, inGoodStanding: true, registeredOnce: true }; };
 
   it('needs a new yes even after it came back, so nobody else\'s readings are published', async () => {
     await submit(PHONE, answer(ALICE, PHONE));
@@ -289,7 +289,7 @@ describe('a station whose position on the chain is finer than 0.1 degree', () =>
   afterEach(() => { delete process.env.STATION_ARCHIVE_CONSENT_ENABLED; });
 
   it.each([
-    ['finer', { onGrid: false, checkedAt: null }, 'POSITION_TOO_EXACT', 'more exact than 0.1 degree'],
+    ['finer', { onGrid: false, checkedAt: null }, 'POSITION_TOO_EXACT', 'a more exact position than 0.1 degree, or an elevation'],
     ['never checked', undefined, 'POSITION_NOT_CHECKED', 'have not been able to check'],
     ['checked too long ago', { onGrid: true, checkedAt: T0 - 3601 }, 'POSITION_NOT_CHECKED', 'have not been able to check'],
   ])('cannot say yes: %s', async (_name, position, code, reason) => {
@@ -299,6 +299,16 @@ describe('a station whose position on the chain is finer than 0.1 degree', () =>
     expect(await submit(PHONE, answer(ALICE, PHONE))).toMatchObject({ code });
     expect(pool.rows).toEqual([]);
     expect(await submit(PHONE, answer(ALICE, PHONE, { answer: 'no' }))).toMatchObject({ answer: 'no' });
+  });
+
+  it('cannot say yes while its earlier registrations are not checked, and is left out of the run', async () => {
+    await submit(PHONE, answer(ALICE, PHONE));
+    await submit(OTHER, answer(BOB, OTHER));
+    chain.stations[PHONE].registeredOnce = false;
+    expect(await forDay(DAY)).toMatchObject({ approvals: { stations: [{ id: OTHER }] }, leftOut: { HISTORY_NOT_CHECKED: 1 } });
+    expect((await request(app()).get(url)).body).toMatchObject({ canSayYes: false, archiving: false, cannotJoinBecause: expect.stringContaining('older, more exact position') });
+    expect(await submit(PHONE, answer(ALICE, PHONE, { counter: 2 }))).toMatchObject({ code: 'HISTORY_NOT_CHECKED' });
+    expect(await submit(PHONE, answer(ALICE, PHONE, { answer: 'no', counter: 2 }))).toMatchObject({ answer: 'no' });
   });
 
   it('is left out of the archive run when that changes after the yes, and its owner can still stop', async () => {
@@ -324,24 +334,26 @@ describe('a station whose position on the chain is finer than 0.1 degree', () =>
     expect(await submit(PHONE, answer(ALICE, PHONE))).toMatchObject({ answer: 'yes' });
   });
 
-  it('knows the grid from the chain\'s own numbers', () => {
+  const place = (latitude: number, longitude: number) => ({ latitude, longitude, elevation_meters: null });
+  it('knows from the chain\'s own numbers when only the 0.1 degree area shows', () => {
     // Made up. The chain keeps whole 1e-7 degrees.
-    for (let tenths = -1800; tenths <= 1800; tenths += 1) expect(isOnPublicGrid(Math.trunc(tenths / 2) * 1e6 / 1e7, tenths * 1e6 / 1e7)).toBe(true);
-    for (const [lat, lon] of [[10.1000001, 20.5], [10.1, 20.4999999], [-10.15, 20.5], [10.1, -0.05]]) expect(isOnPublicGrid(lat, lon)).toBe(false);
+    for (let tenths = -1800; tenths <= 1800; tenths += 1) expect(showsOnlyItsArea(place(Math.trunc(tenths / 2) * 1e6 / 1e7, tenths * 1e6 / 1e7))).toBe(true);
+    for (const [lat, lon] of [[10.1000001, 20.5], [10.1, 20.4999999], [-10.15, 20.5], [10.1, -0.05]]) expect(showsOnlyItsArea(place(lat, lon))).toBe(false);
+    for (const elevation of [0, 350, -2.5, undefined]) expect(showsOnlyItsArea({ ...place(10.1, 20.5), elevation_meters: elevation })).toBe(false);
   });
 
   it('is recorded by the chain sync as one true or false, only when switched on, and never stops the sync', async () => {
-    const entry = (station_id: string, latitude: number) => ({ station_id, owner_address: ALICE.address, provenance_class: 'real', is_active: true, latitude, longitude: 20.5 });
+    const entry = (station_id: string, latitude: number, elevation_meters: number | null = null) => ({ elevation_meters, station_id, owner_address: ALICE.address, provenance_class: 'real', is_active: true, latitude, longitude: 20.5 });
     const calls: { sql: string; params: any[] }[] = [];
     const run = (broken: boolean, positionChecks?: boolean) => runStationSyncOnce({
-      listStations: async () => [entry(WEBSITE, 10.1), entry(OTHER, 10.1234567)], labels: {}, positionChecks,
-      pool: { query: async (sql: string, params: any[] = []) => { if (broken) throw new Error('no such table'); calls.push({ sql, params }); return { rows: [] }; } } as any,
+      listStations: async () => [entry(WEBSITE, 10.1), entry(OTHER, 10.1234567), entry(PHONE, 10.1, 350)], labels: {}, positionChecks,
+      pool: { query: async (sql: string, params: any[] = []) => { if (sql.includes('station_position_checks')) { if (broken) throw new Error('no such table'); calls.push({ sql, params }); } return { rows: [] }; } } as any,
     });
     expect(await run(false)).not.toHaveProperty('positionChecksWritten');
     expect(calls).toEqual([]);
     expect(await run(false, true)).toMatchObject({ positionChecksWritten: true });
-    expect(calls).toEqual([{ sql: UPSERT_POSITIONS_SQL, params: [[WEBSITE, OTHER], [true, false], expect.any(Number)] }]);
-    expect(await run(true, true)).toMatchObject({ chainStations: 2, positionChecksWritten: false });
+    expect(calls).toEqual([{ sql: UPSERT_POSITIONS_SQL, params: [[WEBSITE, OTHER, PHONE], [true, false, false], expect.any(Number)] }]);
+    expect(await run(true, true)).toMatchObject({ chainStations: 3, positionChecksWritten: false });
   });
 });
 
@@ -389,14 +401,31 @@ describe('the chain read', () => {
   const token = process.env.WRFCOIN_READER_TOKEN;
   beforeAll(() => { process.env.WRFCOIN_READER_TOKEN = 'fixture'; });
   afterAll(() => { if (token === undefined) delete process.env.WRFCOIN_READER_TOKEN; else process.env.WRFCOIN_READER_TOKEN = token; });
+  const LIVE = { chainId: '888', networkId: 'testnet' };
   const good = { station_id: PHONE, owner_address: `wrf${ALICE.address.slice(2).toUpperCase()}`, is_active: true, owner_ledger: { owner_nonce: 3, owner_deactivated: false, frozen: null, pending_recovery: null } };
-  const read = (payload: unknown, status = 200) => readChainStation(PHONE, async () => ({ ok: status < 400, status, payload }));
+  const read = (payload: unknown, status = 200) => readChainStation(PHONE, async () => ({ ok: status < 400, status, payload }), LIVE);
 
   it('reports the owner in one spelling and the standing', async () => {
-    expect(await read(good)).toEqual({ ownerAddress: ALICE.address, ownerNonce: 3, inGoodStanding: true });
+    expect(await read(good)).toEqual({ ownerAddress: ALICE.address, ownerNonce: 3, inGoodStanding: true, registeredOnce: false });
     for (const change of [{ is_active: false }, ...[{ owner_deactivated: true }, { frozen: { since_height: 1 } }, { pending_recovery: {} }].map((l) => ({ owner_ledger: { ...good.owner_ledger, ...l } }))]) {
       expect(await read({ ...good, ...change })).toMatchObject({ inGoodStanding: false });
     }
+  });
+
+  it('knows from the counter alone when a station was registered only once', async () => {
+    const key = 'ab'.repeat(32);
+    const once = async (owner_nonce: number, submitter_pubkey?: unknown, chainOf: { chainId: string; networkId: string } | null = LIVE) =>
+      (await readChainStation(PHONE, async () => ({ ok: true, status: 200, payload: { ...good, owner_ledger: { ...good.owner_ledger, owner_nonce, submitter_pubkey } } }), chainOf))!.registeredOnce;
+    expect(await once(1, null)).toBe(true); // the registration, and nothing else
+    expect(await once(1)).toBe(true); // a node without the key field
+    expect(await once(2, key)).toBe(true); // the registration, then the approval of the key it has now
+    expect(await once(0, null)).toBe(false); // registered in a way that did not count
+    expect(await once(2, null)).toBe(false); // the second step may have been another registration
+    expect(await once(2)).toBe(false);
+    expect(await once(2, 'x')).toBe(false);
+    expect(await once(3, key)).toBe(false);
+    // Only where the chain counted every registration from the start.
+    for (const other of [{ ...LIVE, chainId: '777' }, { ...LIVE, networkId: 'mainnet' }, null]) expect(await once(1, null, other)).toBe(false);
   });
 
   it('says "not registered" only in the node\'s own words, and otherwise throws without details', async () => {
@@ -476,7 +505,7 @@ describe('the route', () => {
 
   it('tells an older station it needs a new id, and refuses raw ids in the address', async () => {
     pool.stations.push('PWS-EXAMPLE-01');
-    chain.stations['PWS-EXAMPLE-01'] = { ownerAddress: ALICE.address, ownerNonce: 0, inGoodStanding: true };
+    chain.stations['PWS-EXAMPLE-01'] = { ownerAddress: ALICE.address, ownerNonce: 0, inGoodStanding: true, registeredOnce: true };
     expect((await request(app()).get(`/c/${aliasOf('PWS-EXAMPLE-01')}`)).body)
       .toEqual({ success: true, needsNewId: true, message: 'This station needs a new ID before it can join the archive.' });
     expect((await request(app()).get(`/c/${PHONE}`)).status).toBe(404);
