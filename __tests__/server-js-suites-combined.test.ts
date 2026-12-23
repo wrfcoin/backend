@@ -85,9 +85,9 @@ describe('backend#1089: the two green .js suites stay green in company', () => {
       ])
     );
 
-    // Guards against the control silently passing because it ran nothing. Four of
+    // Guards against the control silently passing because it ran nothing. Three of
     // the eight have since been removed with the code they tested.
-    expect(report.numTotalTestSuites).toBe(4);
+    expect(report.numTotalTestSuites).toBe(5);
 
     for (const suite of MUST_PASS_IN_COMPANY) {
       expect(byFile.has(suite)).toBe(true);
