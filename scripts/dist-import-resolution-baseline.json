@@ -132,14 +132,6 @@
     "spec": "./routes/performance-routes"
   },
   {
-    "file": "server/controllers/data-ingestion-controller.cjs",
-    "spec": "../utils/testing/weather-data-validation"
-  },
-  {
-    "file": "server/controllers/data-ingestion-controller.js",
-    "spec": "../utils/testing/weather-data-validation"
-  },
-  {
     "file": "server/middleware/metricsMiddleware.cjs",
     "spec": "../../performance/dashboard-metrics.js"
   },
@@ -180,28 +172,12 @@
     "spec": "./storage-backends/s3-backend"
   },
   {
-    "file": "server/services/data-ingestion-pipeline.cjs",
-    "spec": "../utils/testing/weather-data-validation"
-  },
-  {
-    "file": "server/services/data-ingestion-pipeline.js",
-    "spec": "../utils/testing/weather-data-validation"
-  },
-  {
     "file": "server/services/quality-reporting-service.cjs",
     "spec": "../../db"
   },
   {
     "file": "server/services/quality-reporting-service.js",
     "spec": "../../db"
-  },
-  {
-    "file": "server/services/realtime-stream-processor.cjs",
-    "spec": "../utils/testing/weather-data-validation"
-  },
-  {
-    "file": "server/services/realtime-stream-processor.js",
-    "spec": "../utils/testing/weather-data-validation"
   },
   {
     "file": "server/storage-adapter.cjs",
