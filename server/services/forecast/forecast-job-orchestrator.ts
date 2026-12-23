@@ -75,6 +75,19 @@ const DEFAULT_ADAPTERS: ForecastExecutionAdapters = {
   },
 };
 
+/** The server has no container image to run forecasts with. */
+export class ForecastImageNotConfiguredError extends Error {}
+
+function requiredImage(name: string): string {
+  const image = process.env[name]?.trim();
+  if (!image) {
+    throw new ForecastImageNotConfiguredError(
+      `Forecast jobs are not available: ${name} is not set on this server.`
+    );
+  }
+  return image;
+}
+
 export class ForecastJobOrchestrator {
   private readonly jobs: Map<string, ForecastJobRecord>;
   private readonly scheduler: (fn: () => void, delayMs: number) => TimerHandle;
@@ -122,8 +135,8 @@ export class ForecastJobOrchestrator {
       ],
       orchestration: {
         gfsSource: 'noaa-nomads',
-        wpsContainerImage: process.env.WRF_WPS_CONTAINER_IMAGE || 'wrfcoin/wrf-wps:latest',
-        wrfContainerImage: process.env.WRF_CONTAINER_IMAGE || 'wrfcoin/wrf:latest',
+        wpsContainerImage: requiredImage('WRF_WPS_CONTAINER_IMAGE'),
+        wrfContainerImage: requiredImage('WRF_CONTAINER_IMAGE'),
         resourceLimits: {
           cpu: Number.parseInt(process.env.WRF_MAX_CPU || '4', 10),
           memoryGb: Number.parseInt(process.env.WRF_MAX_MEMORY_GB || '16', 10),

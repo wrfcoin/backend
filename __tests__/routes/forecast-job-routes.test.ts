@@ -3,6 +3,11 @@ import request from 'supertest';
 import { createForecastJobRouter } from '../../server/routes/forecast-job-routes.js';
 
 describe('forecast-job routes', () => {
+  beforeAll(() => {
+    process.env.WRF_CONTAINER_IMAGE = 'registry.example.com/wrf:1';
+    process.env.WRF_WPS_CONTAINER_IMAGE = 'registry.example.com/wps:1';
+  });
+
   function createApp() {
     const app = express();
     app.use(express.json());

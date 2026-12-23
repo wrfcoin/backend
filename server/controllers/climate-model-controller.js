@@ -54,8 +54,12 @@ class ClimateModelController {
       this.logger.info('Initializing Climate Model Controller...');
 
       // Initialize framework with configuration
+      const wrfImage = process.env.WRF_CONTAINER_IMAGE?.trim();
+      if (!wrfImage) {
+        this.logger.warn('WRF is off: WRF_CONTAINER_IMAGE is not set.');
+      }
       const frameworkConfig = {
-        enabledModels: ['GFS', 'WRF', 'ICON'],
+        enabledModels: wrfImage ? ['GFS', 'WRF', 'ICON'] : ['GFS', 'ICON'],
         maxConcurrentJobs: 3,
         enableBlockchainProvenance: true,
         dataRetentionDays: 30,
@@ -65,7 +69,7 @@ class ClimateModelController {
         },
         wrf: {
           useDocker: true,
-          dockerImage: 'wrfcoin/wrf:latest',
+          dockerImage: wrfImage,
           maxRuntimeHours: 12,
         },
         icon: {

@@ -151,7 +151,9 @@ JWT_SECRET=your-jwt-secret
 # Model-Specific Configuration
 GFS_AWS_ENABLED=true
 GFS_BASE_URL=https://noaa-gfs-bdp-pds.s3.amazonaws.com
-WRF_DOCKER_IMAGE=wrfcoin/wrf:latest
+# Images you built or chose. Without them WRF is off and forecast jobs answer 503.
+WRF_CONTAINER_IMAGE=
+WRF_WPS_CONTAINER_IMAGE=
 ICON_BASE_URL=https://opendata.dwd.de
 
 # External Tools
