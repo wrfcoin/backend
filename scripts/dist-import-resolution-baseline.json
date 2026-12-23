@@ -124,6 +124,14 @@
     "spec": "./routes/performance-routes"
   },
   {
+    "file": "server/middleware/metricsMiddleware.cjs",
+    "spec": "../../performance/dashboard-metrics.js"
+  },
+  {
+    "file": "server/middleware/metricsMiddleware.js",
+    "spec": "../../performance/dashboard-metrics.js"
+  },
+  {
     "file": "services/weather/weather-data-ingestion-orchestrator.cjs",
     "spec": "./noaa-data-service"
   },

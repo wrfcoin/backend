@@ -122,6 +122,15 @@ describe("#977 — import-time timers do not hold the event loop open", () => {
     for (const t of timers) expect(t.hasRef!()).toBe(false);
   });
 
+  it("cache-manager/cache-metrics: the collection interval is unref'd", async () => {
+    // Reached transitively: `export const cacheManager = new WRFCoinCacheManager()`
+    // starts the metrics collector, so the leak is one module away from the import.
+    const timers = await timersCreatedByImporting('../server/cache/cache-manager.js');
+
+    expect(timers.length).toBeGreaterThan(0);
+    for (const t of timers) expect(t.hasRef!()).toBe(false);
+  });
+
   it("authLogging: the auth-failure cache cleanup is unref'd", async () => {
     // A .js file — missed by earlier sweeps that grepped `--include=*.ts`.
     // Bare module-scope setInterval, so every importer inherited the handle.
