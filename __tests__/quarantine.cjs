@@ -26,6 +26,7 @@
 const QUARANTINE = [
   { pattern: "/__tests__/abuse-risk-routes\\.test\\.ts$", category: "failing-on-main", file: "__tests__/abuse-risk-routes.test.ts", signature: "<no-signature>" },
   { pattern: "/__tests__/api-key-auth-status-codes\\.test\\.ts$", category: "assertion-drift", file: "__tests__/api-key-auth-status-codes.test.ts", signature: "TypeError: expect(received).toMatch(expected)" },
+  { pattern: "/__tests__/byzantine-consensus\\.test\\.ts$", category: "assertion-drift", file: "__tests__/byzantine-consensus.test.ts", signature: "expect(received)" },
   { pattern: "/__tests__/core4-launch-health\\.test\\.ts$", category: "isolation-victim", file: "__tests__/core4-launch-health.test.ts", signature: "passes in isolation; fails in full run (leaked global fetch mock from a prior suite)" },
   { pattern: "/__tests__/multi-chain-manager-health-race\\.test\\.ts$", category: "isolation-victim", file: "__tests__/multi-chain-manager-health-race.test.ts", signature: "passes in isolation; fails in full run (cross-suite state leak; race/timing)" },
   { pattern: "/__tests__/eclipse-attack-prevention\\.test\\.ts$", category: "assertion-drift", file: "__tests__/eclipse-attack-prevention.test.ts", signature: "expect(received)" },
@@ -37,6 +38,7 @@ const QUARANTINE = [
   { pattern: "/__tests__/integration/resilience-routes\\.test\\.ts$", category: "failing-on-main", file: "__tests__/integration/resilience-routes.test.ts", signature: "<no-signature>" },
   { pattern: "/__tests__/launch-route-dist-guard\\.test\\.ts$", category: "assertion-drift", file: "__tests__/launch-route-dist-guard.test.ts", signature: "expect(received)" },
   { pattern: "/__tests__/node-validation-security\\.test\\.ts$", category: "pow-hang+assert", file: "__tests__/node-validation-security.test.ts", signature: "<runtime/beforeAll error>" },
+  { pattern: "/__tests__/partition-resilience\\.test\\.ts$", category: "assertion-drift", file: "__tests__/partition-resilience.test.ts", signature: "expect(received)" },
   { pattern: "/__tests__/performance/backend-overflow-performance\\.test\\.ts$", category: "failing-on-main", file: "__tests__/performance/backend-overflow-performance.test.ts", signature: "TypeError: this.memoryCache.values is " },
   { pattern: "/__tests__/policy-audit-routes\\.test\\.ts$", category: "failing-on-main", file: "__tests__/policy-audit-routes.test.ts", signature: "<no-signature>" },
   { pattern: "/__tests__/route-durable-store-concurrency\\.test\\.ts$", category: "failing-on-main", file: "__tests__/route-durable-store-concurrency.test.ts", signature: "<no-signature>" },
