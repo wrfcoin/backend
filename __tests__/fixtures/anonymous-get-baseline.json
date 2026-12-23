@@ -1,5 +1,6 @@
 {
   "anonymous": [
+    "/api/area-warnings/:square",
     "/api/blockchain/blocks",
     "/api/blockchain/blocks/:height",
     "/api/blockchain/stats",

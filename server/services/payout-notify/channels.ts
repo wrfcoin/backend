@@ -57,6 +57,14 @@ export interface ChannelConfig {
   ntfyServer: string | null;
 }
 
+/** An https ntfy server address without credentials or query, or null. */
+export function parseNtfyServer(raw: string): string | null {
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:' && !u.username && !u.password && !u.search && !u.hash ? u.origin + u.pathname.replace(/\/+$/, '') : null;
+  } catch { return null; }
+}
+
 /** Read per call so an operator can change env without a code path caching stale values. */
 export function channelConfig(env: Record<string, string | undefined> = process.env): ChannelConfig {
   const publicKey = env.WEB_PUSH_VAPID_PUBLIC_KEY?.trim() ?? '';
@@ -67,16 +75,15 @@ export function channelConfig(env: Record<string, string | undefined> = process.
   const rawNtfy = env.PAYOUT_NOTIFY_NTFY_SERVER?.trim();
   let ntfyServer: string | null = 'https://ntfy.sh';
   if (rawNtfy === 'off') ntfyServer = null;
-  else if (rawNtfy) {
-    try {
-      const u = new URL(rawNtfy);
-      ntfyServer = u.protocol === 'https:' && !u.username && !u.password && !u.search && !u.hash ? u.origin + u.pathname.replace(/\/+$/, '') : null;
-    } catch { ntfyServer = null; }
-  }
+  else if (rawNtfy) ntfyServer = parseNtfyServer(rawNtfy);
   return { webPush, ntfyServer };
 }
 
-export interface NotificationMessage { title: string; body: string; url: string; tag: string }
+/**
+ * `ntfyTag`: the emoji short code ntfy shows. `push`: how a browser push service treats the message; it is
+ * not part of what the browser receives. The payout notifier leaves both out (normal urgency, 24 hours).
+ */
+export interface NotificationMessage { title: string; body: string; url: string; tag: string; ntfyTag?: string; push?: { urgency: 'high' | 'normal'; ttlSeconds: number } }
 /**
  * 'deferred': the service is rate limiting (429), erroring (5xx) or unreachable. That says nothing
  * about the subscription itself, so it must not count toward disabling it.
@@ -85,12 +92,14 @@ export type DeliveryOutcome = 'delivered' | 'gone' | 'failed' | 'deferred';
 
 /** Rate limits, server errors and no answer at all are temporary, never the subscriber's fault. */
 export const isTransientStatus = (status: number | undefined) => status === undefined || status === 429 || status >= 500;
+/** What delivery needs; a payout subscription also has the address it is for. */
+export interface DeliveryTarget { channel: 'webpush' | 'ntfy'; target: string; p256dh: string | null; auth: string | null }
 export interface StoredSubscription { id: string; address: string; channel: 'webpush' | 'ntfy'; target: string; p256dh: string | null; auth: string | null }
 
 type WebPushSend = (sub: { endpoint: string; keys: { p256dh: string; auth: string } }, payload: string, options: Record<string, unknown>) => Promise<{ statusCode: number }>;
 type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal; redirect: 'error' }) => Promise<{ status: number }>;
 
-export interface Deliverer { deliver(sub: StoredSubscription, message: NotificationMessage): Promise<DeliveryOutcome> }
+export interface Deliverer { deliver(sub: DeliveryTarget, message: NotificationMessage): Promise<DeliveryOutcome> }
 
 /** The real sender. `sendWebPush`/`fetchImpl` are injectable so tests never reach a network. */
 export function createDeliverer(deps: { config?: () => ChannelConfig; sendWebPush?: WebPushSend; fetchImpl?: FetchLike } = {}): Deliverer {
@@ -110,8 +119,9 @@ export function createDeliverer(deps: { config?: () => ChannelConfig; sendWebPus
         if (!cfg.webPush || !isAllowedPushEndpoint(sub.target) || !sub.p256dh || !sub.auth) return 'failed';
         try {
           const send = await getWebPush();
-          await send({ endpoint: sub.target, keys: { p256dh: sub.p256dh, auth: sub.auth } }, JSON.stringify(message), {
-            vapidDetails: cfg.webPush, TTL: 24 * 60 * 60, timeout: 10_000, urgency: 'normal', topic: message.tag.slice(0, 32),
+          const { push, ntfyTag: _ntfyOnly, ...shown } = message;
+          await send({ endpoint: sub.target, keys: { p256dh: sub.p256dh, auth: sub.auth } }, JSON.stringify(shown), {
+            vapidDetails: cfg.webPush, TTL: push?.ttlSeconds ?? 24 * 60 * 60, timeout: 10_000, urgency: push?.urgency ?? 'normal', topic: message.tag.slice(0, 32),
           });
           return 'delivered';
         } catch (e) {
@@ -126,7 +136,7 @@ export function createDeliverer(deps: { config?: () => ChannelConfig; sendWebPus
       try {
         const response = await fetchImpl(`${cfg.ntfyServer}/${sub.target}`, {
           method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
-          headers: { Title: message.title, Click: message.url, Tags: 'moneybag', 'Content-Type': 'text/plain; charset=utf-8' },
+          headers: { Title: message.title, Click: message.url, Tags: message.ntfyTag ?? 'moneybag', 'Content-Type': 'text/plain; charset=utf-8' },
           body: message.body,
         });
         if (response.status >= 200 && response.status < 300) return 'delivered';

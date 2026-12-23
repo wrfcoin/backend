@@ -1745,6 +1745,9 @@ async function startEnhancedUnifiedApiServer(): Promise<void> {
   // backend#389: payout notifications (Web Push / ntfy, wallet-login subscriptions, no email or personal data).
   // OFF unless PAYOUT_NOTIFY_ENABLED=true (set only after migration 0037 is applied).
   safeMount('/api/notifications',           './routes/payout-notification-routes');
+  // Official NWS warnings for a 0.1 degree square (view, and sign up through the same free channels).
+  // OFF unless AREA_WARNINGS_ENABLED=true (set only after migration 0056 is applied).
+  safeMount('/api/area-warnings',           './routes/area-warning-routes');
   // core4#388/#435 + backend#931: station calibration certificates (default OFF, trust roots from
   // CALIBRATION_TRUST_ROOTS_JSON). Public GET /station/:alias; signed POSTs reach it from the operator network.
   safeMount('/api/calibration-certificates', './routes/calibration-certificate-routes');
@@ -1832,6 +1835,16 @@ async function startEnhancedUnifiedApiServer(): Promise<void> {
       });
     } catch {
       appLogger.warn('Payout notifier not started');
+    }
+    // Official warnings for subscribed squares. OFF unless AREA_WARNINGS_ENABLED=true; needs migration 0056.
+    // Never logs squares, endpoints or topics.
+    try {
+      const { startAreaWarningNotifier } = require('./services/area-warnings/notifier');
+      startAreaWarningNotifier({ logger: appLogger }).catch(() => {
+        appLogger.warn('Area warning notifier not started');
+      });
+    } catch {
+      appLogger.warn('Area warning notifier not started');
     }
     // Per-bond node-pay history (the node forgets PAID settlement epochs). OFF unless
     // BOND_PAYOUT_HISTORY_ENABLED=true; needs migration 0047 and WRFCOIN_READER_TOKEN. Never logs ids.

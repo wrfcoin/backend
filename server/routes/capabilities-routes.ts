@@ -26,6 +26,7 @@ import { earningsEnabled } from '../services/chain-rewards/earnings.js';
 import { forecastersEnabled } from '../services/chain-rewards/forecaster-stats.js';
 import { competitionsEnabled } from '../services/chain-rewards/competition-stats.js';
 import { payoutNotifyEnabled } from '../services/payout-notify/watcher.js';
+import { areaWarningsEnabled } from '../services/area-warnings/notifier.js';
 import { calibrationCertificatesEnabled } from '../services/calibration-certificates.js';
 import { forecastVerificationEnabled } from '../services/forecast-verification/observed-verification-job.js';
 import { friendChallengesEnabled } from '../services/friend-challenges.js';
@@ -213,6 +214,7 @@ const FEATURE_SEEDS: FeatureSeed[] = [
   { key: 'computeMarketplace', status: 'unavailable', note: 'no compute-marketplace route is proxied into the main API; compute_networks_server.ts runs as a separate optional microservice behind infra\'s "full" profile — see readiness.computeMarketplace below' },
   { key: 'community', status: 'unavailable', note: 'no backend route found for community as of 2026-09-16' },
   { key: 'forecastStudio', status: 'unavailable', note: 'no dedicated route beyond the base forecast (/api/pythia, /api/weather) as of 2026-09-16' },
+  { key: 'areaWarnings', status: 'unavailable', note: 'Default-OFF official NWS warnings for a 0.1 degree square (/api/area-warnings), shown on request and sent by Web Push without a login (ntfy only with its own server); migration 0056. Needs AREA_WARNINGS_ENABLED' },
   { key: 'notifications', status: 'unavailable', note: 'Default-OFF payout notifications (/api/notifications, backend#389): wallet-login subscriptions delivered by Web Push or ntfy, no email or personal data; migration 0037. Needs PAYOUT_NOTIFY_ENABLED' },
   { key: 'leaderboard', status: 'operational', note: '/api/weather/leaderboard is mounted (weather-leaderboard-routes.ts, backend#695/#1131)' },
   { key: 'governanceAdvanced', status: 'operational', note: 'same backing as governance: /api/governance is mounted' },
@@ -255,7 +257,7 @@ const FEATURE_SEEDS: FeatureSeed[] = [
 ];
 
 /** Read features that are honestly `configured` (never operational without evidence) once their flags are on. */
-const FLAG_GATED_READS = new Set(['earningsRead', 'forecastersRead', 'proofCards', 'networkNodesRead', 'competitions', 'notifications', 'calibrationCertificates', 'forecastVerification', 'challenges', 'duels']);
+const FLAG_GATED_READS = new Set(['earningsRead', 'forecastersRead', 'proofCards', 'networkNodesRead', 'competitions', 'notifications', 'areaWarnings', 'calibrationCertificates', 'forecastVerification', 'challenges', 'duels']);
 
 /**
  * Optional operator declaration of what this deployment really offers.
@@ -497,6 +499,7 @@ export function createCapabilitiesRouter(
         || (seed.key === 'networkNodesRead' && !networkNodesEnabled())
         || (seed.key === 'competitions' && !competitionsEnabled())
         || (seed.key === 'notifications' && !payoutNotifyEnabled())
+        || (seed.key === 'areaWarnings' && !areaWarningsEnabled())
         || (seed.key === 'calibrationCertificates' && !calibrationCertificatesEnabled())
         || (seed.key === 'forecastVerification' && !forecastVerificationEnabled())
         || (seed.key === 'challenges' && !friendChallengesEnabled())
