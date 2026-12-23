@@ -32,6 +32,7 @@ The branch's last commit adds `docs/parked/<id>.md`, with what the feature did, 
 | B33 | Encrypted database backups | `parked/B33-database-backup-server` | Mostly there | 428 | - | The backups and restore drills in infra |
 | B34 | University access | `parked/B34-university-access` | Mostly there | 255 | - | None |
 | B35 | AI assistant connection (MCP) | `parked/B35-ai-assistant-connection` | Skeleton | 4,228 | - | None |
+| B36 | Alert messages and incident playbooks | `parked/B36-incident-playbooks` | Mostly there | 1,658 | B71 | infra's alert receiver already sends to ntfy, Telegram or Slack-style addresses |
 | B39 | Computing marketplace prototype | `parked/B39-compute-marketplace-prototype` | Skeleton | 3,765 | - | None |
 | B40 | Old reward formulas | `parked/B40-old-reward-formulas` | Old version | 1,569 | B11 | The chain sets and pays rewards. The earnings page is live |
 | B41 | Preview before you send | `parked/B41-transaction-preview` | Skeleton | 683 | - | Wallet and governance pages show live values |
@@ -42,12 +43,14 @@ The branch's last commit adds `docs/parked/<id>.md`, with what the feature did, 
 | B46 | Bridge safety kit | `parked/B46-bridge-safety-kit` (not published yet) | Mostly there | 11,817 | B75 | Nothing yet. The backend only reports which bridges are available |
 | B47 | Wormhole transfers | `parked/B47-wormhole-transfers` (not published yet) | Old version | 2,183 | - | `server/services/wormhole-transfer-service.ts` |
 | B48 | Axelar and Chainlink links | `parked/B48-axelar-and-chainlink-links` | Skeleton | 2,152 | - | The LayerZero and Wormhole code is live and further along |
+| B49 | Old bridge servers | `parked/B49-old-bridge-servers` | Old version | 7,773 | B66, B79 | cross_chain_protocol_server.js and routes/cross-chain.ts replaced them |
 | B50 | Gasless smart wallets | `parked/B50-account-abstraction-prototype` | Old version | 2,339 | - | gas-relay-service.ts and userop-bundler-service.js are live and better |
 | B51 | Savings vault and shared wallet sketches | `parked/B51-vault-and-multisig-sketches` | Skeleton | 1,469 | - | None in this backend. DeFi belongs in the defi-protocols and smart-contracts repos |
 | B52 | Old voting code | `parked/B52-old-voting-code` | Old version | 3,994 | - | governance-routes.ts and governance_server.js are live |
 | B53 | Pretend wallet actions | `parked/B53-token-controller` | Skeleton | 666 | - | wallet-routes.js is live |
 | B54 | Proof of Publishing prototype | `parked/B54-proof-of-publishing-prototype` | Old version | 2,890 | B55, B66 | The chain handles readings and attesters |
 | B55 | Block agreement prototype | `parked/B55-block-agreement-prototype` | Old version | 10,827 | B56 | core4 does this for real in Rust |
+| B56 | Fake-node and isolation defences | `parked/B56-fake-node-defences` | Old version | 15,085 | - | The node's own networking in core4 |
 | B57 | Secure messages between nodes | `parked/B57-node-message-security-kit` | Old version | 11,242 | - | core4 handles node messages |
 | B58 | Trusted clock check | `parked/B58-trusted-clock-check` | Working but unconnected | 1,183 | - | Windows, Mac and Linux already set their own clocks |
 | B59 | Mixing and hidden-payment experiments | `parked/B59-mixing-experiments` (not published yet) | Skeleton | 1,602 | - | The private transfers work is in core4 |
@@ -58,3 +61,4 @@ The branch's last commit adds `docs/parked/<id>.md`, with what the feature did, 
 | B64 | Sample-data screens | `parked/B64-sample-data-controllers` | Old version | 3,149 | B20 | achievementController.ts, reputationRoutes.ts and oracle-routes.js are live |
 | B65 | Old main servers | `parked/B65-old-main-servers` | Old version | 6,283 | B02, B24, B29, B31, B32, B34, B35, B42, B49, B52, B60, B66, B74, B75, B76, B79 | enhanced_unified_api_optimized.ts is the one that runs |
 | B72 | Personal data request tool | `parked/B72-data-request-tool` | Skeleton | 762 | - | None |
+| B74 | Old GraphQL server | `parked/B74-old-graphql-server` | Old version | 3,387 | - | The REST routes in `enhanced_unified_api_optimized.ts` |
