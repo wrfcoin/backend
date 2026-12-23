@@ -11,7 +11,7 @@
  */
 
 jest.mock('../database/connection', () => ({
-  db: { execute: jest.fn().mockResolvedValue({ rows: [] }) },
+  executeQuery: jest.fn().mockResolvedValue({ rows: [] }),
 }));
 
 jest.mock('../utils/logger', () => ({
@@ -84,7 +84,7 @@ describe('POST /api/sms/ingest — Twilio signature anti-tampering (#825)', () =
   });
 
   it('accepts a correctly signed request for legit params (#825)', async () => {
-    const params = { From: '+15550009999', Body: 'T:18 H:72 P:1015' };
+    const params = { From: '+15550009999', Body: 'T:18 H:72 P:1015', MessageSid: `SM${'0a'.repeat(16)}` };
     const sig = buildSig(params);
 
     const res = await request(app)
@@ -93,8 +93,7 @@ describe('POST /api/sms/ingest — Twilio signature anti-tampering (#825)', () =
       .set('x-twilio-signature', sig)
       .send(params);
 
-    expect(res.status).not.toBe(403);
-    expect(res.status).not.toBe(503);
+    expect(res.status).toBe(200);
     expect(res.type).toMatch(/xml/);
   });
 });
