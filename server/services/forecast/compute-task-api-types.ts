@@ -23,14 +23,14 @@ export interface ComputeTask {
     region: string;
   };
   forecastHours: number;
-  reward: number;
   leaseSeconds: number;
   requiredCapabilities: {
     gpu: boolean;
     minMemoryGb: number;
     region: string;
   };
-  status: 'available' | 'claimed' | 'completed';
+  /** 'submitted' means handed in, not checked. */
+  status: 'available' | 'claimed' | 'submitted';
   createdAt: string;
   claimedByNodeId?: string;
   leaseId?: string;
@@ -46,6 +46,9 @@ export interface ComputeTask {
 
 export interface TaskCompletionResult {
   ok: boolean;
+  status: 'submitted';
+  /** No one has looked at the result yet. */
+  checked: false;
   forecastCommitQueued: boolean;
   receiptRef?: string;
 }
