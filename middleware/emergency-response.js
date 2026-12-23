@@ -299,14 +299,6 @@ class EmergencyResponseSystem {
       priority: 'coordination',
     });
 
-    this.communicationChannels.set('DISCORD_EMERGENCY', {
-      type: 'discord',
-      name: 'Discord Emergency Channel',
-      endpoint: 'https://discord.gg/wrfcoin-emergency',
-      enabled: true,
-      priority: 'community',
-    });
-
     this.communicationChannels.set('WEBHOOK_MONITORING', {
       type: 'webhook',
       name: 'Monitoring System Webhooks',

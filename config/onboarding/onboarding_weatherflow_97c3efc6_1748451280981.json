@@ -45,7 +45,7 @@
         "Reward not received - Allow up to 5 minutes for processing"
       ],
       "stationSpecific": "Visit docs.wrfcoin.io/troubleshooting/weatherflow",
-      "communitySupport": "https://discord.gg/wrfcoin-testnet"
+      "communitySupport": "https://github.com/wrfcoin/testnet-support/issues"
     },
     "supportContact": "testnet-support@wrfcoin.io"
   }

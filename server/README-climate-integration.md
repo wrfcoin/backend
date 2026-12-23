@@ -524,7 +524,6 @@ For technical support and questions:
 
 - Documentation: https://docs.wrfcoin.com/climate-integration
 - Issues: https://github.com/wrfcoin/backend/issues
-- Discussion: https://discord.gg/wrfcoin
 - Email: support@wrfcoin.com
 
 ---
