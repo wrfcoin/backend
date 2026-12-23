@@ -17,6 +17,7 @@
     "/api/bucket-forecasts/status",
     "/api/build",
     "/api/calibration-certificates/station/:alias",
+    "/api/calibration-certificates/station/:alias/at/:time",
     "/api/capabilities",
     "/api/challenges/",
     "/api/challenges/code/:code",

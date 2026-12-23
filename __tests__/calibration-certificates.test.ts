@@ -21,6 +21,7 @@ import {
   calibrationCertificateCid,
   computeRevocationSignedDigest,
   createPgCalibrationCertificateStore,
+  stationCalibrationAt,
   type CalibrationRevocationV1,
 } from '../server/services/calibration-certificates.js';
 import { createCalibrationCertificateRouter, type CalibrationCertificateDeps } from '../server/routes/calibration-certificate-routes.js';
@@ -64,9 +65,9 @@ function signCert(
   return { ...artifact, signature: { ...artifact.signature, value: cryptoSign(null, computeCalibrationSignedDigest(artifact), key.privateKey).toString('hex') } };
 }
 
-function signRevocation(key: { privateKey: KeyObject; publicKeyHex: string }, artifactId: string, reason: CalibrationRevocationV1['reason'] = 'sensor_replaced') {
+function signRevocation(key: { privateKey: KeyObject; publicKeyHex: string }, artifactId: string, reason: CalibrationRevocationV1['reason'] = 'sensor_replaced', revokedAt = T0 + 1000) {
   const unsigned: CalibrationRevocationV1 = {
-    schemaVersion: CALIBRATION_REVOCATION_SCHEMA, artifactId, reason, revokedAt: new Date(T0 + 1000).toISOString(),
+    schemaVersion: CALIBRATION_REVOCATION_SCHEMA, artifactId, reason, revokedAt: new Date(revokedAt).toISOString(),
     signature: { algorithm: 'ed25519-sha3-256-json-v1', signerPublicKey: key.publicKeyHex, value: '' },
   };
   return { ...unsigned, signature: { ...unsigned.signature, value: cryptoSign(null, computeRevocationSignedDigest(unsigned), key.privateKey).toString('hex') } };
@@ -274,6 +275,83 @@ describe('calibration certificates: expiry, revocation and trust changes show on
   });
 });
 
+describe('was it calibrated when a reading was taken?', () => {
+  const DAY = 86_400_000;
+  const setup = () => {
+    const t = app();
+    const submit = async (over: Parameters<typeof signCert>[1]) => {
+      // Submitted while it was valid, then the clock goes back to T0 + 400 days, where the questions are asked.
+      t.clock.now = (over?.issuedAt ?? T0) + 60_000;
+      expect((await request(t.app).post('/api/calibration-certificates').send(signCert(root, over))).status).toBe(201);
+      t.clock.now = T0 + 400 * DAY;
+    };
+    const revoke = async (id: string, reason: CalibrationRevocationV1['reason'], at: number) =>
+      expect((await request(t.app).post('/api/calibration-certificates/revocations').send(signRevocation(root, id, reason, at))).status).toBe(201);
+    const ask = (ms: number, alias = ALIAS) => request(t.app).get(`/api/calibration-certificates/station/${alias}/at/${Math.floor(ms / 1000)}`);
+    const status = async (ms: number) => { const r = await ask(ms); return [r.status, r.body.status, r.body.certificate?.artifactId ?? null]; };
+    return { ...t, submit, revoke, ask, status };
+  };
+
+  it('uses the newest certificate issued by then, as of then', async () => {
+    const t = setup();
+    await t.submit({ artifactId: 'first', issuedAt: T0, days: 100 });
+    await t.submit({ artifactId: 'second', issuedAt: T0 + 200 * DAY, days: 100 });
+    expect(await t.status(T0 - DAY)).toEqual([200, 'none', null]);
+    expect(await t.status(T0)).toEqual([200, 'calibrated', 'first']);
+    expect(await t.status(T0 + 99 * DAY)).toEqual([200, 'calibrated', 'first']);
+    expect(await t.status(T0 + 150 * DAY)).toEqual([200, 'expired', 'first']);
+    expect(await t.status(T0 + 250 * DAY)).toEqual([200, 'calibrated', 'second']);
+    // Today it has run out, which the station's own status says.
+    expect((await request(t.app).get(`/api/calibration-certificates/station/${ALIAS}`)).body.status).toBe('expired');
+  });
+
+  it('a replaced sensor ends it from then on; a wrong calibration was never good', async () => {
+    const t = setup();
+    await t.submit({ artifactId: 'replaced', issuedAt: T0, days: 390 });
+    await t.revoke('replaced', 'sensor_replaced', T0 + 50 * DAY);
+    const before = await t.ask(T0 + 49 * DAY);
+    expect(before.body).toMatchObject({ status: 'calibrated', certificate: { revocation: { reason: 'sensor_replaced' } } });
+    expect(await t.status(T0 + 50 * DAY)).toEqual([200, 'revoked', 'replaced']);
+    for (const reason of ['calibration_error', 'key_compromise', 'other'] as const) {
+      const u = setup();
+      await u.submit({ artifactId: 'wrong', issuedAt: T0, days: 390 });
+      await u.revoke('wrong', reason, T0 + 50 * DAY);
+      expect(await u.status(T0 + DAY)).toEqual([200, 'revoked', 'wrong']);
+    }
+  });
+
+  it('a root that is no longer trusted takes its old certificates with it', async () => {
+    const t = setup();
+    await t.submit({ issuedAt: T0 });
+    t.roots.list = rootsFor(stranger);
+    expect((await t.ask(T0 + DAY)).body.status).toBe('not_trusted');
+  });
+
+  it('answers with no raw id, owner or signed body, and refuses what is not a past time or an alias', async () => {
+    const t = setup();
+    await t.submit({ issuedAt: T0 });
+    const r = await t.ask(T0 + DAY);
+    noRawId(r.body);
+    expect(JSON.stringify(r.body)).not.toContain(OWNER);
+    expect(r.body.certificate).not.toHaveProperty('artifact');
+    expect(r.body.at).toBe(new Date(T0 + DAY).toISOString());
+    expect(r.headers['cache-control']).toBe('public, max-age=60');
+    expect((await t.ask(t.clock.now + 4 * 60_000)).status).toBe(200);
+    expect((await t.ask(t.clock.now + 6 * 60_000)).body.error.code).toBe('INVALID_TIME');
+    for (const bad of ['now', '0', '12345', '-1', '1.5e9', `${T0}`, '17910000001']) {
+      expect((await request(t.app).get(`/api/calibration-certificates/station/${ALIAS}/at/${bad}`)).status).toBe(400);
+    }
+    expect((await t.ask(T0, RAW_STATION)).status).toBe(404);
+  });
+
+  it('is 404 while the feature is off and 503 when the records cannot be read', async () => {
+    const path = `/api/calibration-certificates/station/${ALIAS}/at/${T0 / 1000}`;
+    expect((await request(app({ enabled: () => false }).app).get(path)).status).toBe(404);
+    const broken = { certificatesForStation: async () => { throw new Error('down'); } } as any;
+    expect((await request(app({ store: broken }).app).get(path)).status).toBe(503);
+  });
+});
+
 describe('trust-root configuration and content ids', () => {
   it('pins a root by public key, accepts a matching fingerprint, drops a mismatched or malformed entry', () => {
     const fp = createHash('sha256').update(Buffer.from(root.publicKeyHex, 'hex')).digest('hex');
@@ -332,6 +410,13 @@ const pgUrl = process.env.BACKFILL_TEST_PG_URL;
     // The stored JSON round-trips to the same content id (jsonb does not change what was signed).
     expect(calibrationCertificateCid(rows[1].artifact)).toBe(row.cid);
     expect((await store.certificateByArtifactId('pg-1'))?.cid).toBe(row.cid);
+
+    // Newest means issued last, not handed in last: the lookup by reading time takes the first one that fits.
+    const older = signCert(root, { artifactId: 'pg-0', issuedAt: T0 - 90 * 86_400_000 }) as CalibrationAttestationArtifactV1;
+    expect(await store.insertCertificate({ cid: calibrationCertificateCid(older), artifactId: 'pg-0', stationAlias: ALIAS, artifact: older, issuedAt: older.attestation.issuedAt, expiresAt: older.attestation.expiresAt })).toBe('inserted');
+    expect((await store.certificatesForStation(ALIAS, 10)).map(r => r.artifactId)).toEqual(['pg-2', 'pg-1', 'pg-0']);
+    const at = async (ms: number) => (await stationCalibrationAt({ store, trustRoots: () => rootsFor(root), revokedCertificates: () => [] } as any, ALIAS, new Date(ms))).certificate?.artifactId ?? null;
+    expect([await at(T0 + 1000), await at(T0 - 30_000), await at(T0 - 86_400_000), await at(T0 - 91 * 86_400_000)]).toEqual(['pg-2', 'pg-1', 'pg-0', null]);
 
     const revocation = signRevocation(root, 'pg-1');
     expect(await store.insertRevocation({ artifactId: 'pg-1', reason: 'sensor_replaced', revokedAt: revocation.revokedAt, rootId: 'r', revocation })).toBe(true);

@@ -184,6 +184,11 @@ station's page.*
    signed JSON, up to five older ones, and the trust-root public keys, so the certificate can be
    re-verified independently. Status is recomputed on every read: expiry, a revocation and a removed
    trust root all show without a background job. The frontend station page shows it as a badge.
+5. **Anyone asks about one reading** `GET /api/calibration-certificates/station/:alias/at/:time`, `time` being the
+   reading's own time in Unix seconds: the status then, by the newest certificate issued by then. One that ran out
+   later still counts. A revocation for a replaced or moved sensor, or a newer certificate, counts from its date on;
+   any other revocation counts for all time. Only today's trust roots count. The answer does not say whether there is
+   a reading at that time. The public edge needs its own rule for this path.
 
 ### Expiry and revocation
 
