@@ -18,9 +18,12 @@
  *   stationReadings- weather_data rows per UTC day (readings the backend stores
  *                    for registered provider stations; phone readings go to the
  *                    chain, not this table)
+ *   pageCounts     - openings per public page and UTC day (last 30 days), openings not
+ *                    people; null while PAGE_COUNTS_ENABLED is off
  */
 
 import { Router } from 'express';
+import { pageCountsEnabled } from './page-count-routes.js';
 import type { NextFunction, Request, Response, RequestHandler } from 'express';
 
 // CJS operator-token middleware, typed inline (same as the email gateway route).
@@ -42,6 +45,7 @@ export interface UsageCountsDeps {
 }
 
 export const USAGE_DAYS = 14;
+export const PAGE_COUNT_DAYS = 30;
 const CACHE_TTL_MS = 60_000;
 
 function defaultRewardChain(): RewardChain | null {
@@ -192,6 +196,14 @@ async function readStationReadings(db: DbExecutor, days: string[]) {
   return days.map((day) => ({ day, readings: byDay.get(day) ?? 0 }));
 }
 
+async function readPageCounts(db: DbExecutor, nowMs: number) {
+  const { rows } = await db.execute(
+    `SELECT day::text AS day, page, opens FROM page_counts WHERE day >= $1::date ORDER BY day, page`,
+    [lastUtcDays(nowMs, PAGE_COUNT_DAYS)[0]],
+  );
+  return rows.map((row) => ({ day: dayString(row.day), page: String(row.page), opens: count(row.opens) }));
+}
+
 export async function readUsageCounts(db: DbExecutor, chain: RewardChain | null, nowMs: number) {
   const days = lastUtcDays(nowMs, USAGE_DAYS);
   const unavailable: string[] = [];
@@ -206,12 +218,13 @@ export async function readUsageCounts(db: DbExecutor, chain: RewardChain | null,
   const noChain = async (): Promise<never> => {
     throw new Error('chain reward index not configured');
   };
-  const [wallets, phoneStations, contributions, returners, stationReadings] = await Promise.all([
+  const [wallets, phoneStations, contributions, returners, stationReadings, pageCounts] = await Promise.all([
     section('wallets', () => readWallets(db)),
     section('phoneStations', () => readPhoneStations(db)),
     section('contributions', () => (chain ? readContributions(db, chain, days) : noChain())),
     section('returners', () => (chain ? readReturners(db, chain, days) : noChain())),
     section('stationReadings', () => readStationReadings(db, days)),
+    pageCountsEnabled() ? section('pageCounts', () => readPageCounts(db, nowMs)) : null,
   ]);
   return {
     generatedAt: new Date(nowMs).toISOString(),
@@ -221,6 +234,7 @@ export async function readUsageCounts(db: DbExecutor, chain: RewardChain | null,
     contributions,
     returners,
     stationReadings,
+    pageCounts,
     unavailable: unavailable.sort(),
   };
 }

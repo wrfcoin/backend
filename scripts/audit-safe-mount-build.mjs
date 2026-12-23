@@ -76,7 +76,8 @@ const reachedHeader = 'x-safe-mount-build-reached';
 // 79: listing-site supply reads mount the default-OFF /api/public/supply router (./routes/public-supply-routes).
 // 80: default-OFF owner consent for the permanent archive /api/station-archive-consent (./routes/station-archive-consent-routes).
 // 81: default-OFF official weather warnings for an area /api/area-warnings (./routes/area-warning-routes).
-const expectedMountCount = 81;
+// 82: default-OFF private page counts /api/page-counts (./routes/page-count-routes).
+const expectedMountCount = 82;
 
 // Removed by #935/#937 — each of these now PASSES this gate, and the gate
 // itself instructed the removal ("known failures now pass; remove their

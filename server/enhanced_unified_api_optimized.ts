@@ -284,6 +284,8 @@ app.use('/api/transport/email', express.json({ limit: '16kb' }), express.urlenco
 // Wolfram reading check (bring-your-own-key): the body carries the caller's own AppID, so it is read
 // raw (2 KiB) ahead of the global JSON parser, whose parse errors could quote it.
 app.use('/api/integrations/wolfram/reading-check', express.raw({ type: () => true, limit: 2048 }));
+// Private page counts: one word as plain text, ahead of the JSON parser whose errors could quote it.
+app.use('/api/page-counts', express.text({ type: () => true, limit: 64 }));
 app.use(express.json({ limit: '1mb', verify: captureOwnerActionRawBody }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
@@ -1748,6 +1750,9 @@ async function startEnhancedUnifiedApiServer(): Promise<void> {
   // Official NWS warnings for a 0.1 degree square (view, and sign up through the same free channels).
   // OFF unless AREA_WARNINGS_ENABLED=true (set only after migration 0056 is applied).
   safeMount('/api/area-warnings',           './routes/area-warning-routes');
+  // How often each public page is opened per day; nothing about the visitor.
+  // OFF unless PAGE_COUNTS_ENABLED=true (set only after migration 0058 is applied).
+  safeMount('/api/page-counts',             './routes/page-count-routes');
   // core4#388/#435 + backend#931: station calibration certificates (default OFF, trust roots from
   // CALIBRATION_TRUST_ROOTS_JSON). Public GET /station/:alias; signed POSTs reach it from the operator network.
   safeMount('/api/calibration-certificates', './routes/calibration-certificate-routes');
