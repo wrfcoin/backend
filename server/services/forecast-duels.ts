@@ -17,7 +17,7 @@
  *   3. Each player links its own forecast commit before the lock. The node must report a forecast commit
  *      for that station at the moment of linking; since linking happens before the lock, the commit was
  *      on chain before the lock.
- *   4. After revealing, each player (or anyone) hands in the commit record (forecast-commit-record.ts):
+ *   4. After revealing, and from the target hour on, each player (or anyone) hands in the commit record (forecast-commit-record.ts):
  *      its hash must equal the linked commit id, and its valid_at must be the duel's target hour.
  *   5. The judge is the chain: core4 pays a revealed forecast at the skill score of its oracle receipt
  *      (or the 0.1 baseline without one). The resolver reads each commit's FINALIZED forecast reward from
@@ -233,7 +233,7 @@ export async function linkCommit(query: Query, get: Core4Get, address: string, i
   return readDuel(query, id, nowMs);
 }
 
-/** Hand in a linked commit's record after the reveal (no login needed: the record proves itself). */
+/** Hand in a linked commit's record, after the reveal and from the target hour on (no login needed: the record proves itself). */
 export async function submitRecord(query: Query, get: Core4Get, id: string, body: ForecastRecordInput, nowMs: number) {
   const parsed = parseForecastRecord(body ?? {});
   if (parsed.ok === false) throw new DuelError(400, parsed.code, parsed.message);
@@ -245,6 +245,10 @@ export async function submitRecord(query: Query, get: Core4Get, id: string, body
   if (entry.record_ok) return readDuel(query, id, nowMs);
   if (record.stationAlias !== d.station_alias) throw new DuelError(409, 'STATION_MISMATCH', 'This forecast is for a different station');
   if (record.validAt * 1000 !== new Date(d.target_at).getTime()) throw new DuelError(409, 'TARGET_MISMATCH', 'This forecast is for a different hour than the duel');
+  if (nowMs < record.validAt * 1000) {
+    const from = `${new Date(record.validAt * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+    throw new DuelError(409, 'BEFORE_TARGET', `Records are accepted from the duel's target hour on. Hand this one in again from ${from}`);
+  }
   const read = await readCommitStatus(get, record.commitId);
   if (read.kind === 'not_found') throw new DuelError(404, 'NOT_ON_CHAIN', 'The node has no commit with this id');
   if (read.kind === 'upstream') throw new DuelError(502, 'UPSTREAM_ERROR', 'The chain node could not answer');
