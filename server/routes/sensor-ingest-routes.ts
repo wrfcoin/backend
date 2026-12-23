@@ -158,7 +158,8 @@ export function createSensorIngestRouter(db?: DbExecutor): express.Router {
 
     // Fire-and-forget: forward to commit-reveal pipeline (#191)
     // Don't await — sensor persistence should succeed even if core4 is down
-    createWeatherCommitRevealService().commit({
+    // (async, so a missing core4 setting is logged here too and never leaves the request unanswered)
+    void (async () => createWeatherCommitRevealService().commit({
       stationId: deviceId,
       readings: [{
         temperature_c:   body.temperature   ?? null,
@@ -171,7 +172,7 @@ export function createSensorIngestRouter(db?: DbExecutor): express.Router {
       }],
       nonce: crypto.randomUUID(),
       contributor: walletAddress,
-    }).catch((err) => {
+    }))().catch((err) => {
       console.error('[sensor-ingest] commit-reveal forwarding failed:', err);
     });
 
