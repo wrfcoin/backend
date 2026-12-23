@@ -444,10 +444,15 @@ router.get('/security/status', async (req, res) => {
   }
 });
 
+/** Between 1 and 500 entries, 100 when the caller does not say. */
+function logPageSize(req) {
+  return Math.min(500, Math.max(1, parseInt(req.query.limit, 10) || 100));
+}
+
 router.get('/security/events', async (req, res) => {
   try {
     await ensureNodeOSInitialized();
-    const limit = parseInt(req.query.limit) || 100;
+    const limit = logPageSize(req);
     const events = nodeOS.securityManager.getSecurityEvents(limit);
     res.json({
       success: true,
@@ -463,7 +468,7 @@ router.get('/security/events', async (req, res) => {
 router.get('/security/access-logs', async (req, res) => {
   try {
     await ensureNodeOSInitialized();
-    const limit = parseInt(req.query.limit) || 100;
+    const limit = logPageSize(req);
     const logs = nodeOS.securityManager.getAccessLogs(limit);
     res.json({
       success: true,

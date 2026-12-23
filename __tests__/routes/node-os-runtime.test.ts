@@ -13,7 +13,7 @@
  * What this does NOT pin: the other node-os endpoints (status only), and the
  * auth middleware's negative paths (covered by its own suites).
  */
-import { describe, expect, it } from '@jest/globals';
+import { describe, expect, it, jest } from '@jest/globals';
 import express from 'express';
 import request from 'supertest';
 import path from 'node:path';
@@ -50,5 +50,26 @@ describe('runtime /api/node-os behavior on mounted router (#936)', () => {
       },
     });
     expect(typeof res.body.timestamp).toBe('number');
+  });
+
+  it.each(['events', 'access-logs'])('serves at most 500 entries of /security/%s', async (list) => {
+    const app = buildNodeOsApp();
+    const NodeOSCore = require('../../src/node_os/node_os_core');
+    let core: any;
+    const spy = jest.spyOn(NodeOSCore.prototype, 'getSystemStatus').mockImplementation(function status(this: any) {
+      core = this;
+      return {};
+    });
+    const get = (route: string) => request(app).get(`/api/node-os${route}`)
+      .set('x-api-key', 'node-os-api-key').set('x-admin-token', 'node-os-admin-token');
+    await get('/status');
+    spy.mockRestore();
+
+    const entries = Array.from({ length: 700 }, (_, n) => ({ n }));
+    core[list === 'events' ? 'securityEvents' : 'accessLogs'] = entries;
+    const count = async (query: string) => (await get(`/security/${list}${query}`)).body.data.length;
+    expect(await count('')).toBe(100);
+    expect(await count('?limit=100000')).toBe(500);
+    expect(await count('?limit=-5')).toBe(1);
   });
 });

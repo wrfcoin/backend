@@ -40,6 +40,14 @@ const app = require('../server/ai_ml_networks_server_impl.js');
 const SOURCE = path.join(__dirname, '../server/ai_ml_networks_server_impl.js');
 
 describe('ai_ml_networks_server — honest gaps (#1173)', () => {
+  it('takes a request body of 9 MB and refuses one over 10 MB with a 413', async () => {
+    const send = (megabytes: number) => request(app).post('/api/ai/inference').send({ padding: 'x'.repeat(megabytes * 1024 * 1024) });
+    expect((await send(9)).status).toBe(400); // read, then refused for its missing fields
+    const res = await send(10);
+    expect(res.status).toBe(413);
+    expect(res.body).toEqual({ success: false, error: 'Request body too large' });
+  });
+
   it.each([
     ['/api/aiml/networks/status', 'aiml.networks.status'],
     ['/api/ai/networks', 'ai.networks'],

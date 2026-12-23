@@ -71,6 +71,12 @@ function expectNotWired(res: request.Response, capability: string) {
 }
 
 describe('cross_chain_protocol_server — honest gaps (#1118)', () => {
+  it('refuses a request body over 1 MB with a 413', async () => {
+    const res = await request(crossApp).post('/api/crosschain/send').send({ payload: 'x'.repeat(1024 * 1024) });
+    expect(res.status).toBe(413);
+    expect(res.body).toEqual({ success: false, error: 'Request body too large' });
+  });
+
   it('protocol catalog is marked not wired and carries no fabricated live metrics', async () => {
     const res = await request(crossApp).get('/api/crosschain/protocols');
     expect(res.status).toBe(200);
