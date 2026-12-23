@@ -45,7 +45,9 @@ jest.mock(
   { virtual: true }
 );
 
+const axelarBridge = require('../server/axelar/bridge.js');
 const layerZeroBridge = require('../server/layer-zero/bridge.js');
+const evmAdapter = require('../server/axelar/evm-adapter.js');
 const {
   DistributedStorageProviders,
 } = require('../server/services/distributed-storage-providers.ts');
@@ -53,6 +55,24 @@ const {
 describe('bridge and storage tracking', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  it('tracks Axelar transfers in-memory and surfaces the same record via status/recent lookups', async () => {
+    const transfer = await axelarBridge.executeTokenTransfer({
+      sourceChain: 'ethereum',
+      destinationChain: 'wrfcoin',
+      sender: '0xabc123',
+      recipient: 'wrf1bridge',
+      asset: 'axlUSDC',
+      amount: '25',
+    });
+
+    const status = await axelarBridge.getTransactionStatus(transfer.id);
+    const recent = await axelarBridge.getRecentTransactions(5);
+
+    expect(transfer.id).toMatch(/^axl-transfer-/);
+    expect(status).toEqual(transfer);
+    expect(recent).toEqual(expect.arrayContaining([transfer]));
   });
 
   it('tracks LayerZero messages and transfers instead of falling back to fabricated addresses', async () => {
@@ -81,6 +101,23 @@ describe('bridge and storage tracking', () => {
     expect(transferStatus).toEqual(transfer);
     expect(messageStatus.sender).toBe('0xfeedbeef');
     expect(transferStatus.recipientAddress).toBe('wrf1receiver');
+  });
+
+  it('round-trips Axelar EVM payloads through the lightweight encoder', () => {
+    const payload = {
+      method: 'sendToken',
+      params: {
+        destinationChain: 'wrfcoin',
+        amount: '42',
+        memo: 'launch-testnet',
+      },
+    };
+
+    const encoded = evmAdapter.encodePayload(payload);
+    const decoded = evmAdapter.decodePayload(encoded);
+
+    expect(encoded).toMatch(/^[0-9a-f]+$/);
+    expect(decoded).toEqual(payload);
   });
 
   it('tracks storage deals and provider stats for filecoin, arweave, and storj', async () => {
