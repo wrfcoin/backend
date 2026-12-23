@@ -51,7 +51,8 @@ interface ProfileData {
   longestStreak: number;
   qualityScore: number;
   totalRewardsEarned: string;
-  badges: string[];
+  /** null = could not be read, which is not the same as none. */
+  badges: string[] | null;
   joinedAt: string | null;
   lastSubmission: string | null;
   rank: number | null;
@@ -93,30 +94,25 @@ async function fetchProfile(walletAddress: string, db: DbExecutor): Promise<Prof
   );
   const stationCount = Number(stationResult.rows[0]?.station_count ?? 0);
 
-  // Streak data from streak_milestones_claimed
+  // Both streaks from the same UTC days with at least one submission: days that follow each other share
+  // `day - row number`. The current streak is the run that reaches today.
   const streakResult = await db.execute(
-    `SELECT MAX(milestone_days) as longest_streak
-     FROM streak_milestones_claimed WHERE wallet_address = $1`,
-    [walletAddress]
-  );
-  const longestStreak = Number(streakResult.rows[0]?.longest_streak ?? 0);
-
-  // Current streak: consecutive days with at least one submission up to today
-  const currentStreakResult = await db.execute(
-    `WITH daily AS (
-       SELECT DATE(submitted_at) as day
-       FROM weather_submissions WHERE user_id = $1
-       GROUP BY DATE(submitted_at)
-     ), ranked AS (
-       SELECT day, ROW_NUMBER() OVER (ORDER BY day DESC) as rn
-       FROM daily
+    `WITH days AS (
+       SELECT DISTINCT (submitted_at AT TIME ZONE 'UTC')::date AS day
+       FROM weather_submissions
+       WHERE user_id = $1 AND (submitted_at AT TIME ZONE 'UTC')::date <= (now() AT TIME ZONE 'UTC')::date
+     ), runs AS (
+       SELECT COUNT(*) AS length, MAX(day) AS last_day
+       FROM (SELECT day, day - ROW_NUMBER() OVER (ORDER BY day)::int AS run FROM days) numbered
+       GROUP BY run
      )
-     SELECT COUNT(*) as current_streak
-     FROM ranked
-     WHERE day = CURRENT_DATE - (rn - 1) * INTERVAL '1 day'`,
+     SELECT COALESCE(MAX(length), 0) AS longest_streak,
+       COALESCE(MAX(length) FILTER (WHERE last_day = (now() AT TIME ZONE 'UTC')::date), 0) AS current_streak
+     FROM runs`,
     [userId]
   );
-  const currentStreak = Number(currentStreakResult.rows[0]?.current_streak ?? 0);
+  const longestStreak = Number(streakResult.rows[0]?.longest_streak ?? 0);
+  const currentStreak = Number(streakResult.rows[0]?.current_streak ?? 0);
 
   // Rewards earned (sum of reward_amount from weather_submissions or rewards table)
   const rewardResult = await db.execute(
@@ -136,16 +132,18 @@ async function fetchProfile(walletAddress: string, db: DbExecutor): Promise<Prof
   );
   const rank = rankResult.rows[0]?.rank != null ? Number(rankResult.rows[0].rank) : null;
 
-  // Badges from achievement tables (if available, else empty)
-  let badges: string[] = [];
+  // Titles of the achievements this user completed (the same rule as the claim route in rewards.ts).
+  let badges: string[] | null = null;
   try {
     const badgeResult = await db.execute(
-      `SELECT achievement_type FROM user_achievements WHERE user_id = $1`,
+      `SELECT a.title FROM user_achievements ua JOIN achievements a ON a.id = ua.achievement_id
+       WHERE ua.user_id = $1 AND (ua.status IN ('completed', 'claimed') OR ua.progress >= 100)
+       ORDER BY ua.awarded_at, ua.id`,
       [userId]
     );
-    badges = badgeResult.rows.map(r => String(r.achievement_type));
-  } catch {
-    // table may not exist yet — silently skip
+    badges = badgeResult.rows.map(r => String(r.title));
+  } catch (err) {
+    logger.warn('[operator-profile] badges could not be read', { code: (err as { code?: string }).code ?? 'unknown' });
   }
 
   const profile: ProfileData = {
@@ -164,7 +162,8 @@ async function fetchProfile(walletAddress: string, db: DbExecutor): Promise<Prof
     coverageRegion: null, // derived from station geolocation — stub for now
   };
 
-  profileCache.set(walletAddress, { data: profile, expiresAt: Date.now() + CACHE_TTL_MS });
+  // Unknown badges are asked for again next time.
+  if (badges !== null) profileCache.set(walletAddress, { data: profile, expiresAt: Date.now() + CACHE_TTL_MS });
   return profile;
 }
 
