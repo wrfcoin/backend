@@ -32,6 +32,7 @@ describe('unmounted auth routers (owner ruling 2026-10-03)', () => {
   it('no server entrypoint mounts them', () => {
     const entrypoints = [
       'server/enhanced_unified_api_optimized.ts',
+      'server/server.js',
     ];
     for (const file of entrypoints) {
       const src = read(file);

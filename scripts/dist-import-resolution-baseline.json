@@ -20,6 +20,14 @@
     "spec": "../security/vault-config"
   },
   {
+    "file": "server/blockchain-server-simple.js",
+    "spec": "./backend/shared/middleware/cors-config.js"
+  },
+  {
+    "file": "server/blockchain-server-simple.js",
+    "spec": "./backend/shared/middleware/security-headers.js"
+  },
+  {
     "file": "server/compiled/blockchain/enhanced-blockchain-service.cjs",
     "spec": "./simple-blockchain"
   },

@@ -63,3 +63,30 @@ describe('oracle submit route is mounted (#779)', () => {
     expect(res.status).toBe(404);
   });
 });
+
+
+describe('legacy server uses the same guarded oracle submit mount (#1284)', () => {
+  // Execute the actual legacy entrypoint mount block, without booting its
+  // unrelated databases/routers. A trap stands in for the retired duplicate.
+  const source = require('node:fs').readFileSync('server/server.js', 'utf8');
+  const start = source.indexOf('// Mount Oracle API routes directly');
+  const end = source.indexOf("app.use('/api/documentation'", start);
+  if (start < 0 || end < 0) throw new Error('Legacy oracle mount block not found');
+  const mount = new Function('app', 'require', source.slice(start, end));
+  it.each(['/api/oracle/submit-data', '/api/oracle/submit-data/prepare'])
+  ('mounts guarded %s before detail routes', async (path) => {
+    const app = express();
+    app.use(express.json());
+    const duplicate = express.Router();
+    duplicate.post('/submit-data', (_req, res) => res.status(418).json({ error: 'unguarded duplicate reached' }));
+    mount(app, (id: string) => {
+      if (id.includes('oracle-submit-routes')) return { default: oracleSubmitRoutes };
+      if (id.includes('oracle-detail-routes')) return duplicate;
+      if (id.endsWith('/oracle-routes')) return express.Router();
+      throw new Error(`Unexpected legacy oracle dependency: ${id}`);
+    });
+    const res = await request(app).post(path).send({});
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('Missing required fields');
+  });
+});
