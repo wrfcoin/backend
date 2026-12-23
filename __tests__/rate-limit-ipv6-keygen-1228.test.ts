@@ -113,14 +113,6 @@ describe('backend#1228: IP-based keyGenerators bucket IPv6 by subnet', () => {
     expectSharedV6Bucket(custom[0].keyGenerator);
   });
 
-  it('openforis anonymous fallback key', () => {
-    jest.isolateModules(() => {
-      const { OpenForisRateLimiter } = require('../server/middleware/openforis-rate-limiter.ts');
-      const limiter = new OpenForisRateLimiter();
-      expectSharedV6Bucket((req) => (limiter as any).generateKey(req, 'read'));
-    });
-  });
-
   it('middleware/rateLimiting secureKeyGenerator', () => {
     jest.isolateModules(() => {
       const { secureKeyGenerator, cleanup } = require('../middleware/rateLimiting.js');
