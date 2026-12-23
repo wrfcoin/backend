@@ -49,6 +49,7 @@ updates:
         dependency-type: production
         patterns:
           - "@noble/*"
+          - "@peculiar/*"
           - "@simplewebauthn/*"
           - "jose"
           - "otplib"
