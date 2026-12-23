@@ -63,9 +63,10 @@ const RESTORED = [
   'oracleLogger',
 ] as const;
 
-/** The one that still has a consumer, with the built file that destructures it. */
+/** The two that had live consumers, with the built consumer that destructures each. */
 const LIVE_CONSUMERS: ReadonlyArray<readonly [string, string, string]> = [
   ['websocketLogger', 'dist/api/gamification-notifications.cjs', '../server/utils/logger'],
+  ['nftLogger', 'dist/api/environmental-achievement-nfts.cjs', '../server/utils/logger'],
 ];
 
 function distIsStale(): boolean {
