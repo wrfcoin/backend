@@ -84,9 +84,9 @@ export class FakeChain {
   down = false;
   reads = 0;
   stations: Record<string, ChainStation> = {
-    [PHONE]: { ownerAddress: ALICE.address, ownerNonce: 0, inGoodStanding: true },
-    [WEBSITE]: { ownerAddress: ALICE.address, ownerNonce: 0, inGoodStanding: true },
-    [OTHER]: { ownerAddress: BOB.address, ownerNonce: 0, inGoodStanding: true },
+    [PHONE]: { ownerAddress: ALICE.address, ownerNonce: 0, inGoodStanding: true, registeredOnce: true },
+    [WEBSITE]: { ownerAddress: ALICE.address, ownerNonce: 0, inGoodStanding: true, registeredOnce: true },
+    [OTHER]: { ownerAddress: BOB.address, ownerNonce: 0, inGoodStanding: true, registeredOnce: true },
   };
   read = async (id: string) => {
     this.reads += 1;

@@ -38,7 +38,7 @@ describePg('station_archive_consents on PostgreSQL', () => {
     await admin?.end();
   });
   const check = (stations: [string, number][], at: number) => recordPositionChecks((sql, params) => pool.query(sql, params),
-    stations.map(([station_id, latitude]) => ({ station_id, latitude, longitude: 20.5 })), at);
+    stations.map(([station_id, latitude]) => ({ station_id, latitude, longitude: 20.5, elevation_meters: null })), at);
   beforeEach(async () => {
     await pool.query('TRUNCATE station_archive_consents, station_archive_holds, station_position_checks');
     await check([[PHONE, 10.1], [OTHER, 10.1]], T0 + 2 * 86_400);
