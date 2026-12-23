@@ -224,6 +224,39 @@ services:
       start_period: 15s
       retries: 3
 
+  # ── AlertManager Webhook Handler (Slack bridge) ──
+  alertmanager-webhook:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: wrfcoin-alertmanager-webhook
+    restart: unless-stopped
+    ports:
+      - '19093:19093'
+    # #754: run compiled JS baked into the runtime image. The runtime stage
+    # installs production deps only (`npm ci --omit=dev`), so `tsx` (a
+    # devDependency) is absent — `npx tsx` would fail or trigger a
+    # nondeterministic network fetch at start. The build compiles server/ into
+    # dist/, so use the compiled entrypoint and drop the source volume mounts.
+    command:
+      - node
+      - dist/server/alertmanager-webhook-server.js
+    environment:
+      NODE_ENV: testnet
+      ALERTMANAGER_WEBHOOK_PORT: '19093'
+      ALERTMANAGER_WEBHOOK_SECRET: ${ALERTMANAGER_WEBHOOK_SECRET}
+      SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL}
+      SLACK_ENABLED: ${SLACK_ENABLED:-true}
+      SLACK_CHANNEL_CRITICAL: ${SLACK_CHANNEL_CRITICAL:-#wrfcoin-alerts-critical}
+      SLACK_CHANNEL_WARNING: ${SLACK_CHANNEL_WARNING:-#wrfcoin-alerts-warnings}
+      SLACK_CHANNEL_INFO: ${SLACK_CHANNEL_INFO:-#wrfcoin-alerts}
+    healthcheck:
+      test: ['CMD', 'curl', '-f', 'http://localhost:19093/health']
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
   # ── Postgres (main-api persistent state) ──
   postgres:
     image: postgres:15-alpine

@@ -139,6 +139,39 @@ describe('alignment-kpi-routes module', () => {
 });
 
 // ---------------------------------------------------------------------------
+// incident-automation: AlertManager integration
+// ---------------------------------------------------------------------------
+jest.mock('../../server/services/incidentPlaybookEngine.js', () => ({
+  incidentPlaybookEngine: {
+    processAlertManagerWebhook: jest.fn().mockResolvedValue([]),
+    getPlaybook: jest.fn().mockReturnValue(null),
+    getActiveIncidents: jest.fn().mockReturnValue([]),
+    resolveIncident: jest.fn(),
+  },
+  IncidentSeverity: { LOW: 'low', MEDIUM: 'medium', HIGH: 'high', CRITICAL: 'critical' },
+  AlertManagerPayload: {},
+}));
+
+jest.mock('../../server/services/incidentPlaybookEngine', () => ({
+  incidentPlaybookEngine: {
+    processAlertManagerWebhook: jest.fn().mockResolvedValue([]),
+    getPlaybook: jest.fn().mockReturnValue(null),
+    getActiveIncidents: jest.fn().mockReturnValue([]),
+    resolveIncident: jest.fn(),
+  },
+  IncidentSeverity: { LOW: 'low', MEDIUM: 'medium', HIGH: 'high', CRITICAL: 'critical' },
+  AlertManagerPayload: {},
+}));
+
+describe('incident-automation routes module', () => {
+  it('exports a defined router', async () => {
+    const mod = await import('../../server/routes/incident-automation.js');
+    const router = mod.default ?? mod;
+    expect(router).toBeDefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
 // wallet-auth-routes: wallet nonce/verify
 // ---------------------------------------------------------------------------
 jest.mock('../../server/auth/jwt-constants.js', () => ({
