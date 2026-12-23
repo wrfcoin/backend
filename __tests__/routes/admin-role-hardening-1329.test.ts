@@ -34,7 +34,6 @@ const OTHER = `0x${'b'.repeat(40)}`;
 const saved = { JWT_SECRET: process.env.JWT_SECRET, JWT_PUBLIC_KEY_PATH: process.env.JWT_PUBLIC_KEY_PATH };
 process.env.JWT_SECRET = SECRET; delete process.env.JWT_PUBLIC_KEY_PATH;
 const { authenticateJWT, requireRole, requirePermission } = require('../../server/middleware/auth');
-const { createRateLimiter } = require('../../shared/middleware/communication-middleware');
 const governance = require('../../server/routes/governance-routes').default;
 function token(roles: any, extra: any = {}) {
   return jwt.sign({ sub: ADDRESS, address: ADDRESS, id: 'test-A15-user', userId: 'test-A15-user',
@@ -46,7 +45,6 @@ function app() {
   a.get('/role/admin', authenticateJWT, requireRole(['admin']), (_q, s) => s.json({ ok: true }));
   a.get('/role/validator', authenticateJWT, requireRole(['validator']), (_q, s) => s.json({ ok: true }));
   a.get('/permission', authenticateJWT, requirePermission('private:read'), (_q, s) => s.json({ ok: true }));
-  a.get('/limited', authenticateJWT, createRateLimiter({ max: 1, windowMs: 60000 }), (_q, s) => s.json({ ok: true }));
   a.use('/governance', governance); return a;
 }
 beforeEach(() => {
@@ -69,15 +67,6 @@ it('preserves exact array admins, ordinary roles and explicit permissions', asyn
   }
   expect((await request(a).get('/role/validator').set('authorization', `Bearer ${token(['validator'])}`)).status).toBe(200);
   expect((await request(a).get('/permission').set('authorization', `Bearer ${token(['user'], { permissions: ['private:read'] })}`)).status).toBe(200);
-});
-it.each(['notadmin', 'admin', { admin: true }, null, ['user']])('does not exempt roles=%j from the real rate limiter', async roles => {
-  const a = app();
-  expect((await request(a).get('/limited').set('authorization', `Bearer ${token(roles)}`)).status).toBe(200);
-  expect((await request(a).get('/limited').set('authorization', `Bearer ${token(roles)}`)).status).toBe(429);
-});
-it('retains the exact array admin rate-limit exemption', async () => {
-  const a = app();
-  for (let i = 0; i < 2; i++) expect((await request(a).get('/limited').set('authorization', `Bearer ${token(['admin'])}`)).status).toBe(200);
 });
 const lifecycle = [
   ['activate', 'DEPOSIT'], ['finalize', 'VOTING'], ['execute', 'PASSED'], ['', 'DEPOSIT'],

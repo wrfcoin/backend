@@ -122,45 +122,5 @@
   {
     "file": "server/compiled/server/unified_api_server.js",
     "spec": "./routes/performance-routes"
-  },
-  {
-    "file": "services/weather/weather-data-ingestion-orchestrator.cjs",
-    "spec": "./noaa-data-service"
-  },
-  {
-    "file": "services/weather/weather-data-ingestion-orchestrator.cjs",
-    "spec": "./noaa-nws-api-service"
-  },
-  {
-    "file": "services/weather/weather-data-ingestion-orchestrator.cjs",
-    "spec": "./weather-data-cleaner"
-  },
-  {
-    "file": "services/weather/weather-data-ingestion-orchestrator.cjs",
-    "spec": "./weather-data-transformer"
-  },
-  {
-    "file": "services/weather/weather-data-ingestion-orchestrator.cjs",
-    "spec": "./weather-ingestion-validator"
-  },
-  {
-    "file": "services/weather/weather-data-ingestion-orchestrator.js",
-    "spec": "./noaa-data-service"
-  },
-  {
-    "file": "services/weather/weather-data-ingestion-orchestrator.js",
-    "spec": "./noaa-nws-api-service"
-  },
-  {
-    "file": "services/weather/weather-data-ingestion-orchestrator.js",
-    "spec": "./weather-data-cleaner"
-  },
-  {
-    "file": "services/weather/weather-data-ingestion-orchestrator.js",
-    "spec": "./weather-data-transformer"
-  },
-  {
-    "file": "services/weather/weather-data-ingestion-orchestrator.js",
-    "spec": "./weather-ingestion-validator"
   }
 ]
