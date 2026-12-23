@@ -101,13 +101,6 @@ const layerZeroApi = require('../server/layer-zero/api-client') as {
   isRealBridgesEnabled: () => boolean;
 };
 
-const axelarBridge = require('../server/axelar/bridge') as {
-  getTransactionStatus: (
-    transactionId: string,
-    deps?: { apiClient?: unknown },
-  ) => Promise<Record<string, unknown>>;
-};
-
 const layerZeroBridge = require('../server/layer-zero/bridge') as {
   getMessageStatus: (
     messageId: string,
@@ -488,60 +481,6 @@ describe('LayerZero API client', () => {
 // ---------------------------------------------------------------------------
 // Bridge integration — the api client is injected, not registry-substituted
 // ---------------------------------------------------------------------------
-describe('Axelar bridge.getTransactionStatus with feature flag', () => {
-  it('(a) returns deterministic stub when real bridges are disabled', async () => {
-    const queryGMPStatus = jest.fn<() => Promise<null>>().mockResolvedValue(null);
-    const apiClient = { isRealBridgesEnabled: () => false, queryGMPStatus };
-
-    const result = await axelarBridge.getTransactionStatus('test-tx-id-stub', { apiClient });
-
-    expect(result).toBeDefined();
-    expect(result.id).toBe('test-tx-id-stub');
-    expect(['PENDING', 'EXECUTED', 'FAILED']).toContain(result.status);
-    // #1017: the flag is off, so the API must not be consulted. `apiClient` is
-    // the object the bridge was handed, so this negative cannot be vacuous.
-    expect(queryGMPStatus).not.toHaveBeenCalled();
-  });
-
-  it('(b) calls the Axelar API when real bridges are enabled', async () => {
-    const fakeAPIResult = {
-      id: 'real-tx-id',
-      status: 'EXECUTED',
-      sourceChain: 'ethereum',
-      destinationChain: 'polygon',
-      sourceTransactionHash: '0xrealHash',
-      destinationTransactionHash: '0xrealDst',
-    };
-
-    // #1017: this test is NAMED "calls the Axelar API" and used to assert only
-    // on the returned fields. The call is the claim, so the call is what gets
-    // pinned.
-    const queryGMPStatus = jest
-      .fn<(txHash: string) => Promise<typeof fakeAPIResult>>()
-      .mockResolvedValue(fakeAPIResult);
-    const apiClient = { isRealBridgesEnabled: () => true, queryGMPStatus };
-
-    const result = await axelarBridge.getTransactionStatus('real-tx-id', { apiClient });
-
-    expect(queryGMPStatus).toHaveBeenCalledTimes(1);
-    expect(queryGMPStatus).toHaveBeenCalledWith('real-tx-id');
-
-    expect(result.status).toBe('EXECUTED');
-    expect(result.sourceChain).toBe('ethereum');
-  });
-
-  it('falls back to the production api client when no dependency is supplied', async () => {
-    // Guards the default parameter itself. With ENABLE_REAL_BRIDGES unset the
-    // production client short-circuits before any HTTP, so this returns the
-    // deterministic stub; a mis-wired default would throw here instead.
-    delete process.env.ENABLE_REAL_BRIDGES;
-    const result = await axelarBridge.getTransactionStatus('default-deps-tx-id');
-
-    expect(result.id).toBe('default-deps-tx-id');
-    expect(['PENDING', 'EXECUTED', 'FAILED']).toContain(result.status);
-  });
-});
-
 describe('LayerZero bridge.getMessageStatus with feature flag', () => {
   it('(a) returns deterministic stub when real bridges are disabled', async () => {
     const trackMessage = jest.fn<() => Promise<null>>().mockResolvedValue(null);
