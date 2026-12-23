@@ -1,6 +1,7 @@
 # Parked features
 
-These features were removed from main because nothing running uses them. Each one is kept on its own branch.
+These features were removed from main because nothing running uses them. Each one is kept on its own branch,
+which is published right after its removal is merged.
 
 To bring one back, pick the commit that restores its files:
 
@@ -27,10 +28,14 @@ The branch's last commit adds `docs/parked/<id>.md`, with what the feature did, 
 | B27 | Climate finance reports and bank payments | `parked/B27-climate-finance-reports` | Skeleton | 8,996 | - | None |
 | B28 | Carbon assets, risk and emergency paperwork | `parked/B28-carbon-paperwork-tools` | Skeleton | 4,433 | - | Real alerts and runbooks are in infra |
 | B31 | Messages to your own web address (webhooks) | `parked/B31-webhook-routes` (not published yet) | Mostly there | 270 | - | `server/services/payout-notify/` sends payout messages by browser push and ntfy |
+| B32 | Data plans and usage limits | `parked/B32-data-plans` (not published yet) | Mostly there | 551 | - | `services/api-key-service.ts` handles API keys |
 | B33 | Encrypted database backups | `parked/B33-database-backup-server` | Mostly there | 428 | - | The backups and restore drills in infra |
+| B34 | University access | `parked/B34-university-access` | Mostly there | 255 | - | None |
+| B35 | AI assistant connection (MCP) | `parked/B35-ai-assistant-connection` | Skeleton | 4,228 | - | None |
 | B39 | Computing marketplace prototype | `parked/B39-compute-marketplace-prototype` | Skeleton | 3,765 | - | None |
 | B40 | Old reward formulas | `parked/B40-old-reward-formulas` | Old version | 1,569 | B11 | The chain sets and pays rewards. The earnings page is live |
 | B41 | Preview before you send | `parked/B41-transaction-preview` | Skeleton | 683 | - | Wallet and governance pages show live values |
+| B42 | Node sync screen data | `parked/B42-node-sync-screen-data` (not published yet) | Skeleton | 1,015 | - | The public nodes page and network status are live |
 | B43 | Pretend node types | `parked/B43-pretend-node-types` | Skeleton | 4,257 | B04 | The real node is in core4, which also has light client code |
 | B44 | Private messaging | `parked/B44-private-messaging-servers` (not published yet) | Skeleton | 1,118 | B65, B66 | None |
 | B45 | Business partner portal | `parked/B45-partner-portal` | Skeleton | 2,634 | - | None |
@@ -39,11 +44,14 @@ The branch's last commit adds `docs/parked/<id>.md`, with what the feature did, 
 | B48 | Axelar and Chainlink links | `parked/B48-axelar-and-chainlink-links` | Skeleton | 2,152 | - | The LayerZero and Wormhole code is live and further along |
 | B50 | Gasless smart wallets | `parked/B50-account-abstraction-prototype` | Old version | 2,339 | - | gas-relay-service.ts and userop-bundler-service.js are live and better |
 | B51 | Savings vault and shared wallet sketches | `parked/B51-vault-and-multisig-sketches` | Skeleton | 1,469 | - | None in this backend. DeFi belongs in the defi-protocols and smart-contracts repos |
+| B52 | Old voting code | `parked/B52-old-voting-code` | Old version | 3,994 | - | governance-routes.ts and governance_server.js are live |
 | B53 | Pretend wallet actions | `parked/B53-token-controller` | Skeleton | 666 | - | wallet-routes.js is live |
 | B54 | Proof of Publishing prototype | `parked/B54-proof-of-publishing-prototype` | Old version | 2,890 | B55, B66 | The chain handles readings and attesters |
+| B55 | Block agreement prototype | `parked/B55-block-agreement-prototype` | Old version | 10,827 | B56 | core4 does this for real in Rust |
 | B57 | Secure messages between nodes | `parked/B57-node-message-security-kit` | Old version | 11,242 | - | core4 handles node messages |
 | B58 | Trusted clock check | `parked/B58-trusted-clock-check` | Working but unconnected | 1,183 | - | Windows, Mac and Linux already set their own clocks |
 | B59 | Mixing and hidden-payment experiments | `parked/B59-mixing-experiments` (not published yet) | Skeleton | 1,602 | - | The private transfers work is in core4 |
+| B60 | Shared secret computing (MPC) | `parked/B60-shared-secret-computing` (not published yet) | Skeleton | 2,314 | - | None |
 | B61 | Mining pool, layer 2 and sharding screens | `parked/B61-mining-pool-l2-sharding` | Skeleton | 2,301 | - | None |
 | B62 | BigchainDB records | `parked/B62-bigchaindb-records` | Old version | 2,168 | - | The WRFCoin chain |
 | B63 | Connectors to other crypto networks (Akash, Golem, Filecoin, Bittensor and more) | `parked/B63-other-network-connectors` | Skeleton | 8,489 | - | Real Arweave, Filecoin and similar work is in the storage-providers repo |
