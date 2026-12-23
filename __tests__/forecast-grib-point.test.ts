@@ -13,7 +13,8 @@ import { PRESSURE_NOTE, parseGribPoint, readGribPoint, type GribPointQuery } fro
 
 const ROOT = path.resolve(__dirname, '..');
 const SAMPLE = path.join(ROOT, '__tests__/fixtures/forecast/gfs_2026122212_f006_small.grib2');
-const CLI = path.join(ROOT, 'scripts/wrfcoin-grib-extract.mjs');
+/** Started the way npm starts it: the file package.json names, run as a program through its own first line. */
+const CLI = path.join(ROOT, JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).bin['wrfcoin-grib-extract']);
 const at: GribPointQuery = { file: SAMPLE, variable: 'temperature', latitude: 38.3, longitude: -97.4 };
 let dir: string;
 beforeAll(() => { dir = mkdtempSync(path.join(tmpdir(), 'grib-')); });
@@ -135,8 +136,8 @@ real('real program, real file', () => {
     ['temperature', 15.09, '°C'],
     ['relative_humidity', 59.3, '%'],
     ['pressure', 948.64, 'hPa'],
-  ] as const)('reads %s, started by plain node like the installed command', (variable, value, units) => {
-    const out = JSON.parse(execFileSync(process.execPath, [CLI, SAMPLE, variable, '--at', '38.3,-97.4'], { encoding: 'utf8' }));
+  ] as const)('reads %s, started the way package.json declares it', (variable, value, units) => {
+    const out = JSON.parse(execFileSync(CLI, [SAMPLE, variable, '--at', '38.3,-97.4'], { encoding: 'utf8' }));
     expect(out).toMatchObject({ variable, value, units, runTime: '2026-12-22T12:00:00Z', forecastHour: 6, validTime: '2026-12-22T18:00:00Z', gridPoint: { latitude: 38, longitude: -97, distanceKm: 48.3 } });
   });
 
@@ -150,8 +151,8 @@ real('real program, real file', () => {
   });
 });
 
-it('the command shows how to use it when something is missing', () => {
-  const r = spawnSync(process.execPath, [CLI, SAMPLE, 'temperature'], { encoding: 'utf8' });
+it('the command package.json declares starts, and shows how to use it when something is missing', () => {
+  const r = spawnSync(CLI, [SAMPLE, 'temperature'], { encoding: 'utf8' });
   expect(r.status).toBe(1);
   expect(r.stderr).toMatch(/^Usage: wrfcoin-grib-extract <file>/);
 });
