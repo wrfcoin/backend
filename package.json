@@ -44,9 +44,6 @@
     "test:quarantined": "RUN_QUARANTINED=1 WRFCOIN_TEST_POW_DIFFICULTY=4 jest --config __tests__/jest.standalone.cjs"
   },
   "dependencies": {
-    "@apollo/server": "^5.5.5",
-    "@apollo/subgraph": "^2.17.1",
-    "@as-integrations/express4": "^1.1.2",
     "@aws-sdk/client-s3": "^3.1194.0",
     "@aws-sdk/client-sns": "^3.1194.0",
     "@aws-sdk/s3-request-presigner": "^3.1194.0",
@@ -75,7 +72,6 @@
     "coap": "^1.6.0",
     "compression": "^1.8.2",
     "cors": "^2.8.5",
-    "dataloader": "^2.2.3",
     "dotenv": "^17.4.2",
     "drizzle-orm": "^0.45.2",
     "ethers": "^6.13.0",
@@ -85,13 +81,6 @@
     "express-validator": "^7.3.2",
     "file-type": "^21.3.4",
     "geoip-lite": "^2.0.3",
-    "graphql": "^16.15.0",
-    "graphql-http": "^1.23.3",
-    "graphql-redis-subscriptions": "^2.7.0",
-    "graphql-scalars": "^2.0.1",
-    "graphql-subscriptions": "^3.1.0",
-    "graphql-tag": "^2.13.0",
-    "graphql-ws": "^6.5.0",
     "hash-wasm": "^4.12.0",
     "helmet": "^8.3.0",
     "http-proxy-middleware": "^3.0.11",
@@ -160,9 +149,6 @@
     "minimatch@^3.0.0": "3.1.4",
     "nanoid@5.x": "5.1.16",
     "protobufjs@7.x": "7.6.6",
-    "@apollo/server": {
-      "@graphql-tools/utils": "12.1.0"
-    },
     "ethers": {
       "ws": "8.23.0"
     }
