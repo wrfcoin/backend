@@ -47,11 +47,11 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, beforeAll } from '@jest/globals';
+import { BUILD_ONCE_TIMEOUT_MS, buildOnce } from '../helpers/build-once';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const BUILT_LOGGER = path.join(REPO_ROOT, 'dist/server/utils/logger.js');
 const LOGGER_SOURCE = path.join(REPO_ROOT, 'server/utils/logger.ts');
-const BUILD_TIMEOUT_MS = 15 * 60 * 1000;
 
 /** Names this PR adds to the module that actually ships. */
 const RESTORED = [
@@ -108,16 +108,7 @@ function resolveFromBuiltConsumer(consumerRel: string, specifier: string, name: 
   };
 }
 
-beforeAll(() => {
-  if (distIsStale()) {
-    execFileSync('npm', ['run', 'build'], {
-      cwd: REPO_ROOT,
-      encoding: 'utf8',
-      timeout: BUILD_TIMEOUT_MS,
-      stdio: 'pipe',
-    });
-  }
-}, BUILD_TIMEOUT_MS);
+beforeAll(() => buildOnce(distIsStale), BUILD_ONCE_TIMEOUT_MS);
 
 describe('build-tier: the shipped logger exports the names dev consumers destructure (#1097)', () => {
   it.each(RESTORED)('%s is present in the emitted logger and is usable', (name) => {

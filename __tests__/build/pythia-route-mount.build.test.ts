@@ -33,6 +33,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, beforeAll } from '@jest/globals';
+import { BUILD_ONCE_TIMEOUT_MS, buildOnce } from '../helpers/build-once';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const ENTRYPOINT = path.join(REPO_ROOT, 'dist/server/enhanced_unified_api_optimized.js');
@@ -40,7 +41,6 @@ const BUILT_ROUTER = path.join(REPO_ROOT, 'dist/server/routes/pythia-routes.js')
 const ROUTER_SOURCE = path.join(REPO_ROOT, 'server/routes/pythia-routes.ts');
 const PROBE = path.join(__dirname, 'probe-safemount-load.mjs');
 
-const BUILD_TIMEOUT_MS = 15 * 60 * 1000;
 
 /** Rebuild when the artifact is missing or older than the router source. */
 function distIsStale(): boolean {
@@ -61,16 +61,7 @@ function runProbe(modulePath: string): Record<string, unknown> {
   return JSON.parse(line.slice('__PROBE__'.length));
 }
 
-beforeAll(() => {
-  if (distIsStale()) {
-    execFileSync('npm', ['run', 'build'], {
-      cwd: REPO_ROOT,
-      encoding: 'utf8',
-      timeout: BUILD_TIMEOUT_MS,
-      stdio: 'pipe',
-    });
-  }
-}, BUILD_TIMEOUT_MS);
+beforeAll(() => buildOnce(distIsStale), BUILD_ONCE_TIMEOUT_MS);
 
 describe('build-tier: /api/pythia is actually reachable in the emitted artifact', () => {
   it('builds an artifact containing the router and the entrypoint', () => {

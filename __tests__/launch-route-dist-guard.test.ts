@@ -31,11 +31,11 @@
  */
 
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { execSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import request from 'supertest';
+import { BUILD_ONCE_TIMEOUT_MS, buildOnce } from './helpers/build-once';
 
 const repoRoot = path.resolve(__dirname, '..');
 const distRoutes = path.join(repoRoot, 'dist', 'server', 'routes');
@@ -45,14 +45,8 @@ const entrypointPath = path.join(
   'enhanced_unified_api_optimized.ts',
 );
 const buildOutput = path.join(repoRoot, 'dist', 'server', 'enhanced_unified_api_optimized.js');
-const copyBuildAssets = path.join(repoRoot, 'scripts', 'copy-build-assets.mjs');
 
-beforeAll(() => {
-  if (!existsSync(distRoutes) || !existsSync(buildOutput)) {
-    execSync('npm run build', { cwd: repoRoot, stdio: 'pipe' });
-    execSync(`node ${copyBuildAssets}`, { cwd: repoRoot, stdio: 'pipe' });
-  }
-});
+beforeAll(() => buildOnce(() => !existsSync(distRoutes) || !existsSync(buildOutput)), BUILD_ONCE_TIMEOUT_MS);
 
 // ─── 1. Dist shim existence ────────────────────────────────────────────────
 //

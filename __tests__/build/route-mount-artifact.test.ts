@@ -40,6 +40,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import ts from 'typescript';
+import { buildOnce } from '../helpers/build-once';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const DIST = path.join(REPO_ROOT, 'dist');
@@ -80,22 +81,14 @@ const KNOWN_BROKEN_MOUNTS: Record<string, string> = {};
  * ~25s, so paying it on a real change is cheaper than trusting a stale artifact.
  */
 function ensureFreshBuild(): void {
-  const newestSource = newestMtime([
-    path.join(REPO_ROOT, 'server'),
-    path.join(REPO_ROOT, 'shared'),
-    path.join(REPO_ROOT, 'scripts/copy-build-assets.mjs'),
-    path.join(REPO_ROOT, 'tsconfig.json'),
-  ]);
-  const built = fs.existsSync(COMPILED_ENTRY)
-    ? fs.statSync(COMPILED_ENTRY).mtimeMs
-    : 0;
-
-  if (built >= newestSource) return;
-
-  execFileSync('npm', ['run', 'build'], {
-    cwd: REPO_ROOT,
-    stdio: 'pipe',
-    encoding: 'utf8',
+  buildOnce(() => {
+    const newestSource = newestMtime([
+      path.join(REPO_ROOT, 'server'),
+      path.join(REPO_ROOT, 'shared'),
+      path.join(REPO_ROOT, 'scripts/copy-build-assets.mjs'),
+      path.join(REPO_ROOT, 'tsconfig.json'),
+    ]);
+    return !fs.existsSync(COMPILED_ENTRY) || fs.statSync(COMPILED_ENTRY).mtimeMs < newestSource;
   });
 }
 

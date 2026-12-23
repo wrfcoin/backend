@@ -53,6 +53,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, beforeAll } from '@jest/globals';
+import { BUILD_ONCE_TIMEOUT_MS, buildOnce } from '../helpers/build-once';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const BUILT_LOGGER = path.join(REPO_ROOT, 'dist/server/utils/logger.js');
@@ -60,7 +61,6 @@ const BUILT_AXELAR = path.join(REPO_ROOT, 'dist/server/axelar/api-client.cjs');
 const BUILT_LAYERZERO = path.join(REPO_ROOT, 'dist/server/layer-zero/api-client.cjs');
 const LOGGER_SOURCE = path.join(REPO_ROOT, 'server/utils/logger.ts');
 
-const BUILD_TIMEOUT_MS = 15 * 60 * 1000;
 
 function distIsStale(): boolean {
   if (!existsSync(BUILT_LOGGER) || !existsSync(BUILT_AXELAR) || !existsSync(BUILT_LAYERZERO)) {
@@ -102,16 +102,7 @@ function probeBuilt(modulePath: string, fnName: string, arg: string): Record<str
   return JSON.parse(line.slice('__PROBE__'.length));
 }
 
-beforeAll(() => {
-  if (distIsStale()) {
-    execFileSync('npm', ['run', 'build'], {
-      cwd: REPO_ROOT,
-      encoding: 'utf8',
-      timeout: BUILD_TIMEOUT_MS,
-      stdio: 'pipe',
-    });
-  }
-}, BUILD_TIMEOUT_MS);
+beforeAll(() => buildOnce(distIsStale), BUILD_ONCE_TIMEOUT_MS);
 
 describe('build-tier: the cross-chain logger the emitted artifact actually resolves (#1086)', () => {
   it('the shipped logger exports the name its seven consumers destructure', () => {
