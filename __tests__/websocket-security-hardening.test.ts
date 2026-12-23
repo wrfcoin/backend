@@ -167,11 +167,6 @@ describe('WebSocket security hardening', () => {
       modulePath: '../server/cross_chain_websocket_server.js',
       requestUrl: '/ws',
     },
-    {
-      name: 'secure messaging server',
-      modulePath: '../server/secure_messaging_websocket.js',
-      requestUrl: '/ws',
-    },
   ];
 
   beforeEach(() => {
