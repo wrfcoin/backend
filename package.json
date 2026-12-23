@@ -75,7 +75,7 @@
     "http-proxy-middleware": "^3.0.11",
     "ioredis": "^5.11.0",
     "isomorphic-dompurify": "3.23.0",
-    "jose": "^6.2.18",
+    "jose": "^6.3.1",
     "jsonwebtoken": "^9.0.2",
     "memoizee": "^0.4.17",
     "mongoose": "^9.13.6",
