@@ -39,7 +39,6 @@ updates:
           - "mongoose"
           - "redis"
           - "ioredis"
-          - "bullmq"
         update-types:
           - minor
           - patch
