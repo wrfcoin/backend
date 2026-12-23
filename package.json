@@ -44,9 +44,7 @@
     "test:quarantined": "RUN_QUARANTINED=1 WRFCOIN_TEST_POW_DIFFICULTY=4 jest --config __tests__/jest.standalone.cjs"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1194.0",
     "@aws-sdk/client-sns": "^3.1194.0",
-    "@aws-sdk/s3-request-presigner": "^3.1194.0",
     "@noble/curves": "1.9.7",
     "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/core": "3.1.2",
@@ -65,7 +63,6 @@
     "bcrypt": "^6.0.0",
     "bcryptjs": "^3.0.3",
     "cbor-x": "^1.6.6",
-    "clamscan": "^2.4.0",
     "coap": "^1.6.0",
     "compression": "^1.8.2",
     "cors": "^2.8.5",
@@ -76,7 +73,6 @@
     "express-rate-limit": "^8.7.6",
     "express-slow-down": "^3.1.1",
     "express-validator": "^7.3.2",
-    "file-type": "^21.3.4",
     "geoip-lite": "^2.0.3",
     "hash-wasm": "^4.12.0",
     "helmet": "^8.3.0",

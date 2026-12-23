@@ -17,13 +17,6 @@ updates:
         update-types:
           - minor
           - patch
-      prod-cloud-sdk:
-        dependency-type: production
-        patterns:
-          - "@aws-sdk/*"
-        update-types:
-          - minor
-          - patch
       prod-observability:
         dependency-type: production
         patterns:
@@ -51,7 +44,6 @@ updates:
           - "otplib"
           - "validator"
           - "isomorphic-dompurify"
-          - "file-type"
           - "zod"
         update-types:
           - minor
