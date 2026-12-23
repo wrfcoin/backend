@@ -44,7 +44,7 @@ const {
   createWalletAuthService,
   buildEd25519WalletLoginMessage,
   ED25519_WALLET_LOGIN_DOMAIN,
-} = require('../../server/routes/wallet-auth-routes');
+} = require('../../server/routes/wallet-auth-service');
 
 const VECTOR = JSON.parse(
   fs.readFileSync(path.join(process.cwd(), 'contract-fixtures/wallet-key-scheme-vector.json'), 'utf8'),
