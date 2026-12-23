@@ -142,23 +142,6 @@ export const governanceProposals = new Gauge({
 // All steps share a single counter per funnel with a `step` label so
 // new steps can be added without registering new metrics.
 
-/** Allowed values for the `contributionFunnelCounter` `step` label. */
-export const CONTRIBUTION_FUNNEL_STEPS = [
-  'wallet_created',
-  'first_submission',
-  'streak_7',
-  'streak_30',
-  'first_nft_claim',
-] as const;
-export type ContributionFunnelStep = (typeof CONTRIBUTION_FUNNEL_STEPS)[number];
-
-export const contributionFunnelCounter = new Counter({
-  name: 'wrfcoin_contribution_funnel_total',
-  help: 'Per-step contribution funnel events (wallet → submission → streak → NFT)',
-  labelNames: ['step'],
-  registers: [metricsRegistry],
-});
-
 /** Allowed values for the `referralFunnelCounter` `step` label. */
 export const REFERRAL_FUNNEL_STEPS = [
   'code_generated',
@@ -172,13 +155,6 @@ export const referralFunnelCounter = new Counter({
   name: 'wrfcoin_referral_funnel_total',
   help: 'Per-step referral funnel events (generated → shared → entered → activated)',
   labelNames: ['step'],
-  registers: [metricsRegistry],
-});
-
-export const pageViewCounter = new Counter({
-  name: 'wrfcoin_page_views_total',
-  help: 'Frontend page-view counter for feature-adoption tracking',
-  labelNames: ['page', 'referrer_type'],
   registers: [metricsRegistry],
 });
 
@@ -243,16 +219,8 @@ export function recordHttpMetrics(
  * from the corresponding `*_FUNNEL_STEPS` array — invalid strings will
  * still increment but break the dashboards.
  */
-export function recordContributionFunnelStep(step: ContributionFunnelStep): void {
-  contributionFunnelCounter.inc({ step });
-}
-
 export function recordReferralFunnelStep(step: ReferralFunnelStep): void {
   referralFunnelCounter.inc({ step });
-}
-
-export function recordPageView(page: string, referrerType: string = 'direct'): void {
-  pageViewCounter.inc({ page, referrer_type: referrerType });
 }
 
 /**
