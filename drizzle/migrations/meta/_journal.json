@@ -393,6 +393,13 @@
       "when": 1794000000000,
       "tag": "0055_one_active_delegation",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "5",
+      "when": 1794100000000,
+      "tag": "0056_area_warnings",
+      "breakpoints": true
     }
   ]
 }
