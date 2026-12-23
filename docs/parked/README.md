@@ -25,6 +25,7 @@ The branch's last commit adds `docs/parked/<id>.md`, with what the feature did, 
 | B22 | Weather connectors in name only (Things Network, Helium, OGC, FOAM and others) | `parked/B22-named-sensor-connectors` | Skeleton | 997 | - | None |
 | B23 | Forest monitoring (OpenForis) | `parked/B23-forest-monitoring` | Skeleton | 10,621 | - | None |
 | B24 | Old weather storage and pipeline monitoring | `parked/B24-old-weather-storage` | Old version | 8,251 | B83, B77 | The IPFS weather archive, daily release and data export are live and better |
+| B25 | Data-aware blocks and old IPFS storage | `parked/B25-old-ipfs-storage` | Old version | 2,124 | - | `weather-ipfs-archive.ts` and `storage-providers-client.ts` |
 | B26 | Private climate data and transactions | `parked/B26-climate-privacy-controllers` | Skeleton | 4,306 | - | The real private transfers work is in core4 |
 | B27 | Climate finance reports and bank payments | `parked/B27-climate-finance-reports` | Skeleton | 8,996 | - | None |
 | B28 | Carbon assets, risk and emergency paperwork | `parked/B28-carbon-paperwork-tools` | Skeleton | 4,433 | - | Real alerts and runbooks are in infra |
@@ -64,9 +65,13 @@ The branch's last commit adds `docs/parked/<id>.md`, with what the feature did, 
 | B67 | Several-cloud file storage | `parked/B67-several-cloud-storage` | Old version | 6,001 | B68, B73 | The storage-providers repository |
 | B68 | File uploads: versions, sharing and safety checks | `parked/B68-file-uploads` (not published yet) | Mostly there | 10,814 | B67, B69, B71, B73 | None |
 | B69 | Activity audit log | `parked/B69-activity-audit-log` | Mostly there | 4,561 | B68, B71 | None |
+| B70 | Password-style accounts | `parked/B70-password-accounts` | Old version | 5,775 | - | Wallet and passkey sign-in |
 | B72 | Personal data request tool | `parked/B72-data-request-tool` | Skeleton | 762 | - | None |
 | B73 | Secret vault screens | `parked/B73-secret-vault-screens` (not published yet) | Skeleton | 3,470 | - | Secrets are handled in infra |
 | B74 | Old GraphQL server | `parked/B74-old-graphql-server` | Old version | 3,387 | - | The REST routes in `enhanced_unified_api_optimized.ts` |
+| B75 | Speed helpers and old performance dashboards | `parked/B75-old-speed-helpers` | Old version | 5,988 | - | `metrics.ts` with Prometheus and Grafana, and `create-redis.ts` |
+| B77 | Old database layer | `parked/B77-old-database-layer` | Old version | 3,392 | - | `server/db.ts` and `shared/schema.ts` |
+| B78 | Error handling kit | `parked/B78-error-handling-kit` | Old version | 2,976 | B77, B79 | `error-response.js` and `api-error.ts` |
 | B83 | Old GraphQL API and its speed tests | `parked/B83-old-graphql-api` | Old version | 27,512 | - | The REST routes in `enhanced_unified_api_optimized.ts` |
 | B84 | Old helper tools | `parked/B84-old-helper-tools` | Old version | 15,509 | - | Each live service has its own small helpers |
 | B85 | Old API routes with made-up numbers | `parked/B85-old-api-routes` | Old version | 3,005 | - | `/api/governance/analytics` gives the real governance numbers. Nothing for the others |
