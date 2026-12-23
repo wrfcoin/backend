@@ -33,9 +33,6 @@ jest.mock('express', () => {
   express.Router = () => createRouter();
   return express;
 }, { virtual: true });
-jest.mock('../../../security/enterprise-hsm-service', () => {
-  return jest.fn().mockImplementation(() => ({}));
-});
 
 jest.mock('../../../shared/route-durable-store', () => {
   const state = {
