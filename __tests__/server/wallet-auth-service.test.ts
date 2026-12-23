@@ -69,7 +69,7 @@ describe('wallet-auth-service', () => {
         error: jest.fn(),
       },
     }));
-    const mod = require('../../server/routes/wallet-auth-routes');
+    const mod = require('../../server/routes/wallet-auth-service');
     buildWalletLoginMessage = mod.buildWalletLoginMessage;
     createWalletAuthService = mod.createWalletAuthService;
   });
