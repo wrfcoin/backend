@@ -23,6 +23,25 @@ jest.mock('../../server/middleware/auth', () => ({
   requireRole: () => (_req: any, _res: any, next: any) => next(),
 }));
 
+// requireAdmin may be used as direct middleware OR as a factory requireAdmin()
+const mockAdminMiddleware = (_req: any, _res: any, next: any) => next();
+const mockRequireAdmin: any = Object.assign(
+  () => mockAdminMiddleware,
+  mockAdminMiddleware
+);
+
+jest.mock('../../server/middleware/rbac-middleware.js', () => ({
+  requireAdmin: mockRequireAdmin,
+  requireRole: () => (_req: any, _res: any, next: any) => next(),
+  ROLES: { ADMIN: 'admin', OPERATOR: 'operator' },
+}));
+
+jest.mock('../../server/middleware/rbac-middleware', () => ({
+  requireAdmin: mockRequireAdmin,
+  requireRole: () => (_req: any, _res: any, next: any) => next(),
+  ROLES: { ADMIN: 'admin', OPERATOR: 'operator' },
+}));
+
 jest.mock('../../server/utils/logger.js', () => ({
   securityLogger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
   appLogger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
