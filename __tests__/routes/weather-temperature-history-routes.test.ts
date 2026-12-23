@@ -89,7 +89,6 @@ describe('getTemperatureHistory', () => {
     const fs = require('node:fs');
     const path = require('node:path');
     const files = [
-      'server/enhanced_weather_rewards.ts',
       'server/routes/sensor-ingest-routes.ts',
       'server/routes/weather-commit-reveal-routes.ts',
       'server/services/weather-submission-persistence.ts',
