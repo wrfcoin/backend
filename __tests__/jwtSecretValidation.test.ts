@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   validateJwtSecret,
   WEAK_PREFIXES,
@@ -84,6 +85,50 @@ describe('validateJwtSecret — weak prefix case-insensitivity', () => {
       makeEnv({ JWT_SECRET: `TEST${'a'.repeat(MIN_SECRET_LENGTH)}` })
     );
     expect(logger.warn).toHaveBeenCalled();
+  });
+});
+
+// ─── random hex may begin with any digits ────────────────────────────────────
+
+describe('validateJwtSecret — hex secrets in production', () => {
+  // 125 hex digits; with a three-digit start it is as long as `openssl rand -hex 64`.
+  const digits = createHash('sha512').update('fixed test sample').digest('hex').slice(0, 125);
+  const check = (secret: string) => {
+    const logger = makeLogger();
+    validateJwtSecret(logger, makeEnv({ JWT_SECRET: secret, NODE_ENV: 'production' }));
+    expect(logger.warn).not.toHaveBeenCalled();
+  };
+
+  it.each(['123', 'abc', 'ABC'])('accepts a 128-digit hex secret that begins with %s', start => {
+    expect(() => check(`${start}${digits}`)).not.toThrow();
+  });
+
+  it('accepts 64 digits and refuses 63 after a weak start', () => {
+    expect(() => check(`123${digits.slice(0, 61)}`)).not.toThrow();
+    expect(() => check(`123${digits.slice(0, 60)}`)).toThrow(/JWT_SECRET is weak/);
+  });
+
+  it('accepts 8 different digits and refuses 7 after a weak start', () => {
+    expect(() => check(`${'12345678'.repeat(7)}87654321`)).not.toThrow();
+    expect(() => check(`${'1234567'.repeat(9)}7654321`)).toThrow(/JWT_SECRET is weak/);
+  });
+
+  it.each([
+    ['"123" repeated to 64 digits', '123'.repeat(22).slice(0, 64)],
+    ['"12345678" eight times', '12345678'.repeat(8)],
+    ['one block repeated and cut off', '123456789abcdef0'.repeat(9).slice(0, 137)],
+    ['a 32-digit block twice', `123${digits.slice(0, 29)}`.repeat(2)],
+    ['a repeated block in mixed case', '123abcDEF0123ABCdef0'.repeat(4)],
+    ['"test" and hex digits', `test${digits}`],
+    ['a weak start and one character that is not hex', `123${digits}g`],
+    ['a weak start and a line break at the end', `123${digits}\n`],
+    ['a short hex secret', digits.slice(0, MIN_SECRET_LENGTH - 1)],
+  ])('refuses %s', (_name, secret) => {
+    expect(() => check(secret)).toThrow(/JWT_SECRET is weak/);
+  });
+
+  it('refuses an empty secret', () => {
+    expect(() => check('')).toThrow('JWT_SECRET is required in production');
   });
 });
 
