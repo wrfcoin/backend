@@ -15,6 +15,57 @@ jest.mock('../server/services/noaa-data-service', () => {
   return jest.fn().mockImplementation(() => mockDataServiceInstance);
 });
 
+const mockPubsubIterator = jest.fn(() => ({
+  next: jest.fn(),
+  return: jest.fn(),
+  throw: jest.fn(),
+  [Symbol.asyncIterator]() {
+    return this;
+  },
+}));
+
+const mockPubsubPublish = jest.fn().mockResolvedValue(undefined);
+
+jest.mock('../graphql/subscriptions/pubsub.js', () => ({
+  pubsub: {
+    asyncIterator: mockPubsubIterator,
+    publish: mockPubsubPublish,
+  },
+}));
+
+const mockDbInsert = jest.fn();
+const mockWsBroadcastTransaction = jest.fn();
+
+jest.mock('../server/db.js', () => ({
+  db: {
+    insert: mockDbInsert,
+  },
+}));
+
+jest.mock('../server/websocket.js', () => ({
+  broadcastTransaction: mockWsBroadcastTransaction,
+}));
+
+jest.mock('../shared/schema.js', () => ({
+  transactions: {},
+  blocks: {},
+  computationalNfts: {},
+}));
+
+jest.mock(
+  'drizzle-orm',
+  () => ({
+    eq: jest.fn(),
+    desc: jest.fn(),
+    and: jest.fn(),
+  }),
+  { virtual: true }
+);
+
+jest.mock('../server/storage.js', () => ({
+  storage: {},
+}));
+
 jest.mock(
   '../server/utils/logger.js',
   () => ({
@@ -35,6 +86,7 @@ jest.mock(
 );
 
 const EnhancedWeatherController = require('../server/controllers/enhanced-weather-controller');
+const transactionResolvers = require('../server/graphql/resolvers/transactionResolvers.ts');
 
 describe('Cindy Round 1 backend fixes', () => {
   beforeEach(() => {
@@ -97,6 +149,56 @@ describe('Cindy Round 1 backend fixes', () => {
       expect(Array.isArray(json.mock.calls[0][0])).toBe(true);
       expect(json.mock.calls[0][0]).toHaveLength(2);
       expect(json.mock.calls[0][0][0]).toHaveProperty('id', 'KORD');
+    });
+  });
+
+  describe('transaction subscriptions', () => {
+    it('subscribes newTransaction without throwing and uses the NEW_TRANSACTION topic', async () => {
+      const iterator = transactionResolvers.Subscription.newTransaction.subscribe();
+
+      expect(mockPubsubIterator).toHaveBeenCalledWith(['NEW_TRANSACTION']);
+      expect(iterator).toBeDefined();
+    });
+
+    it('publishes newTransaction events when a transaction is created', async () => {
+      const mockTransaction = {
+        id: 'tx-123',
+        txId: 'tx-123',
+        fromAddress: '0xabc',
+        toAddress: '0xdef',
+        amount: '10',
+        fee: '1',
+        type: 'transfer',
+        status: 'PENDING',
+        timestamp: new Date(),
+        data: null,
+      };
+
+      const mockReturning = jest.fn().mockResolvedValue([mockTransaction]);
+      const mockValues = jest.fn().mockReturnValue({ returning: mockReturning });
+
+      mockDbInsert.mockReturnValue({ values: mockValues });
+
+      const created = await transactionResolvers.Mutation.createTransaction(
+        null,
+        {
+          senderAddress: '0xabc',
+          recipientAddress: '0xdef',
+          amount: '10',
+          fee: '1',
+          operationType: 'transfer',
+          data: null,
+        }
+      );
+
+      expect(created).toEqual(mockTransaction);
+      expect(mockDbInsert).toHaveBeenCalled();
+      expect(mockValues).toHaveBeenCalled();
+      expect(mockReturning).toHaveBeenCalled();
+      expect(mockWsBroadcastTransaction).toHaveBeenCalledWith(mockTransaction);
+      expect(mockPubsubPublish).toHaveBeenCalledWith('NEW_TRANSACTION', {
+        newTransaction: mockTransaction,
+      });
     });
   });
 });
