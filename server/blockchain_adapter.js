@@ -140,7 +140,6 @@ const core4CircuitBreaker = new Core4CircuitBreaker({
   resetTimeoutMs: Number(process.env.CORE4_CB_RESET_TIMEOUT_MS) || 30000,
 });
 const { probeCore4Health } = require('./utils/core4-launch-health.js');
-const { publishEvent } = require('../graphql/resolvers/subscription-resolvers.js');
 
 // Paths to blockchain executables
 const BLOCKCHAIN_CORE_DIR = path.join(__dirname, '..', '..', 'blockchain-core');
@@ -652,7 +651,7 @@ class BlockchainAdapter {
   }
 
   /**
-   * Handle incoming blockchain events and broadcast to GraphQL subscriptions
+   * Check and log incoming blockchain events
    */
   handleBlockchainEvent(event) {
       if (!isObject(event) || !isNonEmptyString(event.type)) {
@@ -672,9 +671,6 @@ class BlockchainAdapter {
                   }
 
                   blockchainLogger.info('New block detected', { height: newBlock.height, hash: newBlock.hash });
-                  if (typeof publishEvent === 'function') {
-                      publishEvent('NEW_BLOCK', { newBlock });
-                  }
               }
               break;
           case 'BridgeLock':
@@ -686,9 +682,6 @@ class BlockchainAdapter {
                   }
 
                   blockchainLogger.info('Bridge lock detected', { tx_id: bridgeLockDetected.txId });
-                  if (typeof publishEvent === 'function') {
-                      publishEvent('BRIDGE_LOCK_DETECTED', { bridgeLockDetected });
-                  }
               }
               break;
           case 'SystemStatus':
@@ -700,9 +693,6 @@ class BlockchainAdapter {
                   }
 
                   blockchainLogger.info('System status update received', { status: systemStatus.status, height: systemStatus.blockHeight });
-                  if (typeof publishEvent === 'function') {
-                      publishEvent('SYSTEM_STATUS', { systemStatus });
-                  }
               }
               break;
           default:

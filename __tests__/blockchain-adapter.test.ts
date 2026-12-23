@@ -1,4 +1,3 @@
-const mockPublishEvent = jest.fn();
 const mockLogger = {
   info: jest.fn(),
   warn: jest.fn(),
@@ -42,10 +41,6 @@ class MockWebSocket {
   }
 }
 
-jest.mock('../graphql/resolvers/subscription-resolvers.js', () => ({
-  publishEvent: mockPublishEvent,
-}));
-
 jest.mock('../server/utils/logger.js', () => ({
   blockchainLogger: mockLogger,
 }));
@@ -78,7 +73,7 @@ describe('blockchain adapter websocket bridge', () => {
     jest.useRealTimers();
   });
 
-  it('publishes validated new block events with schema-compatible fields', () => {
+  it('logs a valid new block event', () => {
     const adapter = require('../server/blockchain_adapter.js');
 
     adapter.handleBlockchainEvent({
@@ -92,19 +87,11 @@ describe('blockchain adapter websocket bridge', () => {
       },
     });
 
-    expect(mockPublishEvent).toHaveBeenCalledWith('NEW_BLOCK', {
-      newBlock: {
-        id: 'block-hash-42',
-        height: 42,
-        hash: 'block-hash-42',
-        timestamp: '2026-03-08T06:00:00.000Z',
-        transactions: ['0xabc', '0xdef'],
-        producer: '0x0000000000000000000000000000000000000042',
-      },
-    });
+    expect(mockLogger.info).toHaveBeenCalledWith('New block detected', { height: 42, hash: 'block-hash-42' });
+    expect(mockLogger.warn).not.toHaveBeenCalled();
   });
 
-  it('drops malformed blockchain events instead of publishing undefined fields', () => {
+  it('refuses malformed blockchain events', () => {
     const adapter = require('../server/blockchain_adapter.js');
 
     adapter.handleBlockchainEvent({ type: 'NewBlock', payload: { hash: 'missing-height' } });
@@ -112,8 +99,8 @@ describe('blockchain adapter websocket bridge', () => {
     adapter.handleBlockchainEvent({ type: 'SystemStatus', payload: 'invalid' });
     adapter.handleBlockchainEvent({ nope: true });
 
-    expect(mockPublishEvent).not.toHaveBeenCalled();
-    expect(mockLogger.warn).toHaveBeenCalled();
+    expect(mockLogger.warn).toHaveBeenCalledTimes(4);
+    expect(mockLogger.info).not.toHaveBeenCalled();
   });
 
   it('uses exponential reconnect backoff and prevents stale sockets from scheduling reconnects', () => {

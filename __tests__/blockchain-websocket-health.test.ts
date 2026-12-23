@@ -10,7 +10,6 @@ type HealthResponse = {
 process.env.WRFCOIN_READER_TOKEN = 'test-reader-token';
 const READER_REQ: any = { headers: { authorization: 'Bearer test-reader-token' } };
 
-const mockPublishEvent = jest.fn();
 const mockLogger = {
   info: jest.fn(),
   warn: jest.fn(),
@@ -53,10 +52,6 @@ class MockWebSocket {
     }
   }
 }
-
-jest.mock('../graphql/resolvers/subscription-resolvers.js', () => ({
-  publishEvent: mockPublishEvent,
-}));
 
 jest.mock('../server/utils/logger.js', () => ({
   blockchainLogger: mockLogger,
