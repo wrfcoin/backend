@@ -34,3 +34,16 @@ it('answers 503 and names the setting when no forecast image is configured', asy
   // A bad request is still the caller's fault.
   expect((await request(app).post('/forecast-jobs').send({ ...body, forecastHours: -1 })).status).toBe(400);
 });
+
+it('answers 503 and keeps no job while no forecast runner is connected', async () => {
+  for (const name of NAMES) process.env[name] = 'registry.example.com/image:1';
+  const app = express().use(createForecastJobRouter());
+
+  const res = await request(app).post('/forecast-jobs').send({ model: 'WRF', forecastHours: 12 });
+  expect(res.status).toBe(503);
+  expect(res.body).toEqual({
+    success: false,
+    error: 'Forecast jobs are not available: no forecast runner is connected to this server.',
+  });
+  expect((await request(app).get('/forecast-jobs')).body).toMatchObject({ jobs: [], total: 0 });
+});

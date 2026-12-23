@@ -2,7 +2,7 @@ import express from 'express';
 import { authenticateJWT } from '../middleware/auth.js';
 import rateLimit from 'express-rate-limit';
 import {
-  ForecastImageNotConfiguredError,
+  ForecastJobsUnavailableError,
   ForecastJobOrchestrator,
   ForecastJobOrchestratorOptions,
 } from '../services/forecast/forecast-job-orchestrator.js';
@@ -47,7 +47,7 @@ export function createForecastJobRouter(
         submittedAt: job.submittedAt,
       });
     } catch (error) {
-      return res.status(error instanceof ForecastImageNotConfiguredError ? 503 : 400).json({
+      return res.status(error instanceof ForecastJobsUnavailableError ? 503 : 400).json({
         success: false,
         error: error instanceof Error ? error.message : 'Failed to submit forecast job',
       });

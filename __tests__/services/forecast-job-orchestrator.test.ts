@@ -1,4 +1,8 @@
-import { ForecastJobOrchestrator } from '../../server/services/forecast/forecast-job-orchestrator.js';
+import {
+  ForecastJobOrchestrator,
+  ForecastJobsUnavailableError,
+} from '../../server/services/forecast/forecast-job-orchestrator.js';
+import { simulatedForecastRunner } from '../helpers/simulated-forecast-runner';
 
 describe('ForecastJobOrchestrator', () => {
   const ENV = { WRF_CONTAINER_IMAGE: 'registry.example.com/wrf:1', WRF_WPS_CONTAINER_IMAGE: 'registry.example.com/wps:1' };
@@ -19,7 +23,7 @@ describe('ForecastJobOrchestrator', () => {
 
   it.each(Object.keys(ENV))('refuses a job, and queues nothing, while %s is unset', name => {
     delete process.env[name];
-    const orchestrator = new ForecastJobOrchestrator();
+    const orchestrator = new ForecastJobOrchestrator({ adapters: simulatedForecastRunner });
     const job = {
       model: 'WRF',
       forecastHours: 12,
@@ -32,8 +36,18 @@ describe('ForecastJobOrchestrator', () => {
     expect(Object.values(orchestrator.submitJob(job).orchestration)).toContain('registry.example.com/own:2');
   });
 
-  it('normalizes recipe payloads and completes lifecycle with CID output', async () => {
+  it('refuses a job, and queues nothing, while no runner is connected', async () => {
     const orchestrator = new ForecastJobOrchestrator();
+    const submit = () => orchestrator.submitJob({ model: 'WRF', forecastHours: 12 });
+
+    expect(submit).toThrow(ForecastJobsUnavailableError);
+    expect(submit).toThrow('no forecast runner is connected');
+    await jest.runAllTimersAsync();
+    expect(orchestrator.listJobs()).toEqual([]);
+  });
+
+  it('normalizes recipe payloads and completes lifecycle with CID output', async () => {
+    const orchestrator = new ForecastJobOrchestrator({ adapters: simulatedForecastRunner });
 
     const created = orchestrator.submitJob({
       recipe: {
@@ -61,7 +75,7 @@ describe('ForecastJobOrchestrator', () => {
     expect(completed).not.toBeNull();
     expect(completed?.status).toBe('completed');
     expect(completed?.progress).toBe(100);
-    expect(completed?.outputCid).toMatch(/^bafy[a-f0-9]{48}$/);
+    expect(completed?.outputCid).toMatch(/^simulated-[a-f0-9]{64}$/);
     expect(completed?.history.map(item => item.status)).toEqual(
       expect.arrayContaining([
         'queued',
@@ -77,6 +91,7 @@ describe('ForecastJobOrchestrator', () => {
   it('fails job when WRF execution throws', async () => {
     const orchestrator = new ForecastJobOrchestrator({
       adapters: {
+        ...simulatedForecastRunner,
         runWrf: async () => {
           throw new Error('wrf container launch failed');
         },
@@ -98,7 +113,7 @@ describe('ForecastJobOrchestrator', () => {
   });
 
   it('rejects invalid domain bounds', () => {
-    const orchestrator = new ForecastJobOrchestrator();
+    const orchestrator = new ForecastJobOrchestrator({ adapters: simulatedForecastRunner });
 
     expect(() =>
       orchestrator.submitJob({
@@ -116,7 +131,7 @@ describe('ForecastJobOrchestrator', () => {
   });
 
   it('rejects out-of-range latitude/longitude', () => {
-    const orchestrator = new ForecastJobOrchestrator();
+    const orchestrator = new ForecastJobOrchestrator({ adapters: simulatedForecastRunner });
 
     expect(() =>
       orchestrator.submitJob({
