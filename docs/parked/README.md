@@ -61,7 +61,11 @@ The branch's last commit adds `docs/parked/<id>.md`, with what the feature did, 
 | B63 | Connectors to other crypto networks (Akash, Golem, Filecoin, Bittensor and more) | `parked/B63-other-network-connectors` | Skeleton | 8,489 | - | Real Arweave, Filecoin and similar work is in the storage-providers repo |
 | B64 | Sample-data screens | `parked/B64-sample-data-controllers` | Old version | 3,149 | B20 | achievementController.ts, reputationRoutes.ts and oracle-routes.js are live |
 | B65 | Old main servers | `parked/B65-old-main-servers` | Old version | 6,283 | B02, B24, B29, B31, B32, B34, B35, B42, B49, B52, B60, B66, B74, B75, B76, B79 | enhanced_unified_api_optimized.ts is the one that runs |
+| B67 | Several-cloud file storage | `parked/B67-several-cloud-storage` | Old version | 6,001 | B68, B73 | The storage-providers repository |
+| B68 | File uploads: versions, sharing and safety checks | `parked/B68-file-uploads` (not published yet) | Mostly there | 10,814 | B67, B69, B71, B73 | None |
+| B69 | Activity audit log | `parked/B69-activity-audit-log` | Mostly there | 4,561 | B68, B71 | None |
 | B72 | Personal data request tool | `parked/B72-data-request-tool` | Skeleton | 762 | - | None |
+| B73 | Secret vault screens | `parked/B73-secret-vault-screens` (not published yet) | Skeleton | 3,470 | - | Secrets are handled in infra |
 | B74 | Old GraphQL server | `parked/B74-old-graphql-server` | Old version | 3,387 | - | The REST routes in `enhanced_unified_api_optimized.ts` |
 | B83 | Old GraphQL API and its speed tests | `parked/B83-old-graphql-api` | Old version | 27,512 | - | The REST routes in `enhanced_unified_api_optimized.ts` |
 | B84 | Old helper tools | `parked/B84-old-helper-tools` | Old version | 15,509 | - | Each live service has its own small helpers |
