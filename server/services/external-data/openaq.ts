@@ -115,7 +115,7 @@ export class OpenAQService {
   }
 
   // --------------------------------------------------------------------------
-  // Fetch with timeout (AbortController pattern from live-weather-fetcher.ts)
+  // Fetch with timeout (AbortController)
   // --------------------------------------------------------------------------
 
   private async fetchWithTimeout(
