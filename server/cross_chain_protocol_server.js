@@ -70,8 +70,8 @@ app.set('trust proxy', trustKnownProxy);
 app.use(helmet());
 // Enhanced security middleware with production CORS cleanup
 ProductionCORSCleanup.autoConfigureCORS(app);
-app.use(express.json({ limit: '25mb' }));
-app.use(express.urlencoded({ extended: true, limit: '25mb' }));
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 // Rate limiting for cross-chain operations with trusted-proxy-aware IP keys.
 const limiter = rateLimit({
@@ -446,8 +446,11 @@ app.get('/api/privacy/features', (req, res) => {
 
 // Error handling middleware
 app.use((err, req, res, next) => {
+  if (err.type === 'entity.too.large') {
+    return res.status(413).json({ success: false, error: 'Request body too large' });
+  }
   logger.error('Unhandled error', { error: err.message, stack: err.stack });
-  res.status(500).json({ success: false, error: 'Internal server error' });
+  return res.status(500).json({ success: false, error: 'Internal server error' });
 });
 
 // 404 handler (must be last)
