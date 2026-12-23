@@ -1,14 +1,6 @@
 // Global type declarations for WRFCoin backend
 
 // Missing module declarations
-declare module 'graphql-query-complexity' {
-  export function createComplexityRule(options: any): any;
-  export function getComplexity(options: any): number;
-  export function simpleEstimator(options?: any): any;
-  export function fieldExtensionsEstimator(): any;
-  export function directiveEstimator(options?: any): any;
-}
-
 declare module 'rate-limit-redis' {
   import { Store } from 'express-rate-limit';
   import { Redis } from 'ioredis';

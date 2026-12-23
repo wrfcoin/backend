@@ -20,7 +20,6 @@ const {
 const {
   ErrorCoordinationService,
 } = require('../services/error-coordination-service');
-const { setupGraphQLServer } = require('../graphql');
 
 /**
  * Example 1: Basic Express API with Error Handling
@@ -357,41 +356,7 @@ async function demonstrateCircuitBreakerPattern() {
 }
 
 /**
- * Example 6: Complete GraphQL Integration
- */
-async function demonstrateGraphQLErrorHandling() {
-  console.log('\n=== GraphQL Error Handling Example ===');
-
-  const app = express();
-  app.use(express.json());
-  app.use(setupErrorHandling());
-
-  // Setup GraphQL with enhanced error handling
-  setupGraphQLServer(app);
-
-  // Example GraphQL query that might fail
-  const exampleQuery = `
-    query GetUser($id: ID!) {
-      user(id: $id) {
-        id
-        email
-        profile {
-          name
-          avatar
-        }
-      }
-    }
-  `;
-
-  console.log('GraphQL server setup with enhanced error handling');
-  console.log('Example query:', exampleQuery);
-
-  // In a real scenario, you would make actual GraphQL requests
-  // This is just showing the setup
-}
-
-/**
- * Example 7: System Health Monitoring
+ * Example 6: System Health Monitoring
  */
 async function demonstrateSystemHealthMonitoring() {
   console.log('\n=== System Health Monitoring Example ===');
@@ -435,7 +400,7 @@ async function demonstrateSystemHealthMonitoring() {
 }
 
 /**
- * Example 8: Custom Error Handling
+ * Example 7: Custom Error Handling
  */
 function demonstrateCustomErrorCreation() {
   console.log('\n=== Custom Error Creation Examples ===');
@@ -510,9 +475,6 @@ async function runErrorHandlingDemo() {
     // Demonstrate circuit breaker
     await demonstrateCircuitBreakerPattern();
 
-    // Setup GraphQL
-    await demonstrateGraphQLErrorHandling();
-
     // Show system health
     await demonstrateSystemHealthMonitoring();
 
@@ -530,7 +492,6 @@ module.exports = {
   demonstrateIoTErrorHandling,
   demonstrateDatabaseErrorHandling,
   demonstrateCircuitBreakerPattern,
-  demonstrateGraphQLErrorHandling,
   demonstrateSystemHealthMonitoring,
   demonstrateCustomErrorCreation,
   runErrorHandlingDemo,

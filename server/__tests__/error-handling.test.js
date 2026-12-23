@@ -2,7 +2,7 @@
  * Comprehensive Error Handling System Tests - Task 67.3
  *
  * Tests for centralized error handling, circuit breakers, retry logic,
- * GraphQL error handling, and service coordination.
+ * and service coordination.
  */
 
 const request = require('supertest');
@@ -31,7 +31,6 @@ const {
   ErrorCoordinationService,
   CrossChainErrorCoordinator,
 } = require('../services/error-coordination-service');
-const { createGraphQLErrorFormatter } = require('../graphql/error-handling');
 
 describe('Error Handling System Tests', () => {
   let app;
@@ -479,55 +478,6 @@ describe('Error Handling System Tests', () => {
 
       expect(response.headers['x-correlation-id']).toBeDefined();
       expect(response.body.error.correlationId).toBeDefined();
-    });
-  });
-
-  describe('GraphQL Error Handling', () => {
-    test('should format GraphQL errors correctly', () => {
-      const formatter = createGraphQLErrorFormatter({
-        enableStackTrace: false,
-        enableSecurityMasking: true,
-        enableDetailedErrors: true,
-      });
-
-      const graphqlError = {
-        message: 'Test GraphQL error',
-        locations: [{ line: 1, column: 1 }],
-        path: ['user', 'email'],
-        originalError: new ValidationError('Invalid email', {
-          validationErrors: [{ field: 'email', message: 'Required' }],
-        }),
-      };
-
-      const formatted = formatter(graphqlError);
-
-      expect(formatted.message).toBe('Test GraphQL error');
-      expect(formatted.locations).toEqual([{ line: 1, column: 1 }]);
-      expect(formatted.path).toEqual(['user', 'email']);
-      expect(formatted.extensions.code).toBe('VALIDATION_ERROR');
-      expect(formatted.extensions.category).toBe('validation');
-      expect(formatted.extensions.validationErrors).toBeDefined();
-      expect(formatted.extensions.correlationId).toBeDefined();
-    });
-
-    test('should mask security errors in GraphQL', () => {
-      const formatter = createGraphQLErrorFormatter({
-        enableSecurityMasking: true,
-      });
-
-      const securityError = {
-        message: 'Sensitive security information',
-        originalError: new WrfcoinError('Security breach details', {
-          category: 'security',
-        }),
-      };
-
-      const formatted = formatter(securityError);
-
-      expect(formatted.message).toBe(
-        'An error occurred while processing your request'
-      );
-      expect(formatted.extensions.masked).toBe(true);
     });
   });
 

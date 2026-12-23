@@ -24,7 +24,6 @@ error management, service resilience, and coordinated error recovery across all 
 
 ### ✅ Specialized Error Handling
 
-- **GraphQL Integration**: Enhanced error formatting with security masking
 - **Database Operations**: Transaction rollback and connection pool management
 - **Cross-Chain Bridges**: Bridge-specific error recovery and monitoring
 - **IoT Sensors**: Device reliability tracking and location-based failure analysis
@@ -182,34 +181,7 @@ async function readSensorData(deviceId, sensorType) {
 }
 ```
 
-### 3. GraphQL Integration
-
-```javascript
-const { setupGraphQLServer } = require('./graphql');
-
-// GraphQL is automatically configured with enhanced error handling
-setupGraphQLServer(app);
-
-// In resolvers, use context error utilities
-const resolvers = {
-  Query: {
-    user: async (parent, args, context) => {
-      if (!args.id) {
-        context.throwValidationError('User ID is required');
-      }
-
-      if (!context.user) {
-        context.throwAuthError('Authentication required');
-      }
-
-      // Resolver logic
-      return await userService.findById(args.id);
-    },
-  },
-};
-```
-
-### 4. Custom Error Creation
+### 3. Custom Error Creation
 
 ```javascript
 const { WrfcoinError, ValidationError, CrossChainError } = require('./middleware/error-handler');
@@ -253,10 +225,6 @@ function handleBridgeFailure(sourceChain, targetChain, error) {
 LOG_LEVEL=info                          # Logging level
 DISABLE_CONSOLE_LOGS=false              # Console logging (always on; set true to suppress)
 SILENT_LOGS=false                       # Disable all logging
-
-# GraphQL Configuration
-GRAPHQL_MAX_COMPLEXITY=1000             # Query complexity limit
-GRAPHQL_MAX_DEPTH=10                    # Query depth limit
 
 # Circuit Breaker Settings
 CIRCUIT_BREAKER_FAILURE_THRESHOLD=5     # Failures before opening
@@ -310,13 +278,6 @@ const allStats = serviceRegistry.getAllServiceStats();
 
 ## Integration with Existing Systems
 
-### Task 67.1 ✅ - GraphQL Resolvers
-
-- Enhanced GraphQL resolvers with comprehensive error handling
-- Security masking for GraphQL responses
-- Query complexity and depth error handling
-- DataLoader error management
-
 ### Task 67.2 ✅ - Data Flow Validation
 
 - Integration with data validation middleware
@@ -342,7 +303,6 @@ const allStats = serviceRegistry.getAllServiceStats();
 - Comprehensive test suite covering all error types
 - Circuit breaker pattern testing
 - Retry logic validation
-- GraphQL error handling tests
 - Service coordination testing
 
 ## Performance Characteristics
@@ -381,8 +341,6 @@ const allStats = serviceRegistry.getAllServiceStats();
 
 - ✅ `/backend/server/middleware/error-handler.js` - Centralized error handling system
 - ✅ `/backend/server/services/error-coordination-service.js` - Service-level coordination
-- ✅ `/backend/server/graphql/error-handling.ts` - GraphQL error handling
-- ✅ `/backend/server/graphql/index.ts` - Updated GraphQL setup
 
 ### Testing & Examples
 
