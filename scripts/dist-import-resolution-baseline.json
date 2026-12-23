@@ -12,14 +12,6 @@
     "spec": "./abis/EnhancedCarbonCredits.json"
   },
   {
-    "file": "middleware/vault-middleware.cjs",
-    "spec": "../security/vault-config"
-  },
-  {
-    "file": "middleware/vault-middleware.js",
-    "spec": "../security/vault-config"
-  },
-  {
     "file": "server/compiled/blockchain/enhanced-blockchain-service.cjs",
     "spec": "./simple-blockchain"
   },
