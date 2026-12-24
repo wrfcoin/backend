@@ -36,11 +36,11 @@ function makeDb(later: { rows: Row[] }[], ownWallet: string | null = VALID_ADDR)
   };
 }
 
-function makeApp(db: { execute: jest.Mock }) {
+function makeApp(db: { execute: jest.Mock }, chainWaitMs?: number) {
   const app = express();
   app.use(express.json());
   app.use(signedIn());
-  app.use('/api/sensors', createSensorIngestRouter(db as any));
+  app.use('/api/sensors', createSensorIngestRouter(db as any, chainWaitMs));
   return app;
 }
 
@@ -77,6 +77,8 @@ describe('POST /api/sensors/reading', () => {
     expect(res.body.accepted).toBe(true);
     expect(res.body.qualityScore).toBe(100);
     expect(res.body.violations).toEqual([]);
+    expect(res.body.chainStatus).toBe('commit_sent');
+    expect(res.body.message).toMatch(/not confirmed on the chain yet/);
     expect(mockValidatePhysics).toHaveBeenCalledWith(
       expect.objectContaining({ temperatureC: 20.5, pressureHpa: 1013.25, humidityPct: 55 }),
       null,
@@ -180,12 +182,31 @@ describe('POST /api/sensors/reading', () => {
   it.each([
     ['is not set up', () => { throw new Error('not configured'); }],
     ['is down', () => ({ commit: async () => { throw new Error('offline'); } })],
-  ])('answers when the chain connection %s', async (_what, forward) => {
+  ])('says the reading is only stored when the chain connection %s', async (_what, forward) => {
     const log = jest.spyOn(console, 'error').mockImplementation(() => {});
     mockForward.mockImplementation(forward as never);
     const db = makeDb([{ rows: [{ '?column?': 1 }] }, { rows: [] }]);
     const res = await request(makeApp(db)).post('/api/sensors/reading').timeout(3000).send(VALID_BODY);
     expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      accepted: true, qualityScore: 100, violations: [],
+      chainStatus: 'stored_only', message: expect.stringMatching(/^Reading stored only\./),
+    });
+    expect(log).toHaveBeenCalledTimes(1);
+    log.mockRestore();
+  });
+
+  it('does not wait for a slow chain, and still logs a failure that comes later', async () => {
+    const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+    let fail: (err: Error) => void = () => {};
+    mockForward.mockReturnValue({ commit: () => new Promise((_resolve, reject) => { fail = reject; }) });
+    const db = makeDb([{ rows: [{ '?column?': 1 }] }, { rows: [] }]);
+    const res = await request(makeApp(db, 20)).post('/api/sensors/reading').timeout(3000).send(VALID_BODY);
+    expect(res.status).toBe(200);
+    expect(res.body.chainStatus).toBe('stored_only');
+    expect(log).not.toHaveBeenCalled();
+    fail(new Error('offline'));
+    await new Promise((resolve) => setImmediate(resolve));
     expect(log).toHaveBeenCalledTimes(1);
     log.mockRestore();
   });

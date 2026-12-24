@@ -47,7 +47,23 @@ function defaultDb(): DbExecutor {
   };
 }
 
-export function createSensorIngestRouter(db?: DbExecutor): express.Router {
+/** How long the answer waits to hear whether the reading was passed on. The reading is stored by then. */
+const CHAIN_WAIT_MS = 3000;
+
+/** True if `sending` succeeds within `waitMs`; false if it fails or takes longer (it then goes on by itself). */
+async function sentInTime(sending: Promise<boolean>, waitMs: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const tooLate = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), waitMs);
+  });
+  try {
+    return await Promise.race([sending, tooLate]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function createSensorIngestRouter(db?: DbExecutor, chainWaitMs = CHAIN_WAIT_MS): express.Router {
   const router = express.Router();
 
   // All sensor ingestion operations require authentication (#231)
@@ -156,10 +172,10 @@ export function createSensorIngestRouter(db?: DbExecutor): express.Router {
       return res.status(500).json({ error: 'Internal server error' });
     }
 
-    // Fire-and-forget: forward to commit-reveal pipeline (#191)
-    // Don't await — sensor persistence should succeed even if core4 is down
+    // Forward to commit-reveal pipeline (#191). The reading is already stored, so a chain that is down
+    // never fails the request; the answer only says how far the reading got.
     // (async, so a missing core4 setting is logged here too and never leaves the request unanswered)
-    void (async () => createWeatherCommitRevealService().commit({
+    const sending = (async () => createWeatherCommitRevealService().commit({
       stationId: deviceId,
       readings: [{
         temperature_c:   body.temperature   ?? null,
@@ -172,11 +188,21 @@ export function createSensorIngestRouter(db?: DbExecutor): express.Router {
       }],
       nonce: crypto.randomUUID(),
       contributor: walletAddress,
-    }))().catch((err) => {
+    }))().then(() => true, (err) => {
       console.error('[sensor-ingest] commit-reveal forwarding failed:', err);
+      return false;
     });
+    const sent = await sentInTime(sending, chainWaitMs);
 
-    return res.status(200).json({ accepted: true, qualityScore: score, violations });
+    return res.status(200).json({
+      accepted: true,
+      qualityScore: score,
+      violations,
+      chainStatus: sent ? 'commit_sent' : 'stored_only',
+      message: sent
+        ? 'Reading stored and its commit sent to the chain. It is not confirmed on the chain yet.'
+        : 'Reading stored only. There is no confirmation that it was sent to the chain.',
+    });
   });
 
   return router;
