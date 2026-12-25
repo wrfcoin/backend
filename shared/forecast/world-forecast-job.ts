@@ -99,6 +99,7 @@ export function findFields(index: string, runMs: number, hour: number): { variab
 export function rainOfStep(amount: ArrayLike<number>, before: ArrayLike<number> | null): Float64Array {
   return Float64Array.from({ length: amount.length }, (_, i) => {
     const mm = before ? amount[i] - before[i] : amount[i];
+    if (!Number.isFinite(mm)) return NaN;
     return mm >= 0 ? mm : mm >= -RAIN_ROUNDING_MM ? 0 : NaN;
   });
 }
