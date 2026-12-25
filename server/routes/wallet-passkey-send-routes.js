@@ -15,7 +15,7 @@ const { transferLimiter } = require('../../middleware/rateLimiting');
 const { logger } = require('../utils/logger');
 const { core4ReaderHeaders } = require('../utils/core4-reader-credential');
 const { core4ContributorHeaders, sendContributorCredentialUnavailable, CONTRIBUTOR_UNCONFIGURED } = require('../utils/core4-contributor-credential');
-const { isLaunchAddress, parseBaseUnits } = require('./wallet-transfer-contract');
+const { isLaunchAddress, parseBaseUnits, parseNonce } = require('./wallet-transfer-contract');
 
 const router = express.Router();
 
@@ -26,7 +26,6 @@ const PASSKEY_SEND_LIMITER = transferLimiter;
 const MAX_FIELD_BYTES = 4096;
 /** Whole request body. Fixed-size members total < 0.5 KB; three 4 KiB fields hex to < 25 KB. */
 const MAX_BODY_BYTES = 32 * 1024;
-const U64_MAX = 18446744073709551615n;
 
 const FIXED_BYTES = { public_key_p256: 64, rp_id_hash: 32 };
 const VARIABLE = ['authenticator_data', 'client_data_json', 'signature'];
@@ -73,8 +72,8 @@ function parsePasskeyTransfer(body) {
   if (!isLaunchAddress(body.from) || !isLaunchAddress(body.to)) return { message: 'from and to must be core4 hex addresses' };
   const amount = parseBaseUnits(body.amount);
   if (amount === null) return { message: 'amount must be a positive integer number of base units and fit a JSON integer' };
-  const nonce = String(body.nonce ?? '');
-  if (!/^\d{1,20}$/.test(nonce) || BigInt(nonce) > U64_MAX) return { message: 'nonce must be a decimal u64 string' };
+  const nonce = parseNonce(body.nonce);
+  if (nonce === null) return { message: 'nonce must be a decimal u64 string' };
   const problem = validPasskeyAuth(body.passkey_auth);
   if (problem) return { message: problem };
   const p = body.passkey_auth;

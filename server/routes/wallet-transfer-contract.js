@@ -39,10 +39,32 @@ function ed25519PublicKeyToLaunchAddress(publicKeyHex) {
 }
 
 function parseBaseUnits(value) {
-  const raw = typeof value === 'number' ? String(value) : String(value ?? '').trim();
+  let raw;
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value) || value <= 0) return null;
+    raw = String(value);
+  } else if (typeof value === 'string') {
+    raw = value.trim();
+  } else {
+    return null;
+  }
   if (!/^[1-9]\d*$/.test(raw)) return null;
   const units = BigInt(raw);
   return units <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(units) : null;
+}
+
+function parseNonce(value) {
+  let raw;
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value) || value < 0) return null;
+    raw = String(value);
+  } else if (typeof value === 'string') {
+    raw = value;
+  } else {
+    return null;
+  }
+  if (!/^\d{1,20}$/.test(raw) || BigInt(raw) > U64_MAX) return null;
+  return raw;
 }
 
 function u32le(value) {
@@ -82,8 +104,8 @@ function parseTransferFields(body) {
   if (amount === null) {
     return { ok: false, code: 'VALIDATION_ERROR', message: 'amount must be a positive integer number of base units and fit a JSON integer' };
   }
-  const nonce = String(body.nonce);
-  if (!/^\d{1,20}$/.test(nonce) || BigInt(nonce) > U64_MAX) {
+  const nonce = parseNonce(body.nonce);
+  if (nonce === null) {
     return { ok: false, code: 'VALIDATION_ERROR', message: 'nonce must be a decimal u64 string' };
   }
   return { ok: true, amount, nonce };
@@ -162,10 +184,10 @@ function parseSignedTransfer(body = {}) {
   const common = parseTransferFields(body);
   if (!common.ok) return common;
   const { amount, nonce } = common;
-  if (!/^[0-9a-fA-F]{64}$/.test(authPubkey)) {
+  if (typeof authPubkey !== 'string' || !/^[0-9a-fA-F]{64}$/.test(authPubkey)) {
     return { ok: false, code: 'VALIDATION_ERROR', message: 'auth_pubkey must be a 32-byte ed25519 public key in hex' };
   }
-  if (!/^[0-9a-fA-F]{128}$/.test(authSignature)) {
+  if (typeof authSignature !== 'string' || !/^[0-9a-fA-F]{128}$/.test(authSignature)) {
     return { ok: false, code: 'VALIDATION_ERROR', message: 'auth_signature must be a 64-byte ed25519 signature in hex' };
   }
   let securityKeyAuth = null;
@@ -185,6 +207,7 @@ module.exports = {
   ed25519PublicKeyToLaunchAddress,
   isLaunchAddress,
   parseBaseUnits,
+  parseNonce,
   parseSignedTransfer,
   transparentTransferMessage,
 };
