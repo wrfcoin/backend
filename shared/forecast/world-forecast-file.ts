@@ -152,7 +152,7 @@ export async function readWorldPoint(dir: string, latitude: number, longitude: n
       }));
       const land = await value(0, 'land');
       return {
-        state: 'ok', runTime: pointer.runTime, ageHours: tenth(ageHours), old: ageHours > OLD_AFTER_HOURS,
+        state: 'ok', runTime: pointer.runTime, ageHours: tenth(Math.max(0, ageHours)), old: ageHours > OLD_AFTER_HOURS,
         point: { distanceKm: tenth(point.distanceKm), overWater: land === null ? null : land === 0 }, steps,
       };
     } finally { await file.close(); }

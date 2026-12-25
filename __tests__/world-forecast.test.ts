@@ -299,12 +299,28 @@ describe('the file', () => {
     await updateWorldForecast(options());
     expect(await readWorldPoint(dir, NaN, 0, RUN)).toEqual({ state: 'none' });
     expect(await readWorldPoint(dir, 91, 0, RUN)).toEqual({ state: 'none' });
+    // Tolerated clock skew (up to 1 h ahead) clamps ageHours to 0; beyond 1 h returns none.
+    expect(ok(await readWorldPoint(dir, 0, 0, RUN - 30 * 60_000))).toMatchObject({ ageHours: 0, old: false });
     expect(await readWorldPoint(dir, 0, 0, RUN - 2 * HOUR)).toEqual({ state: 'none' });
     truncateSync(path.join(dir, 'gfs-2026122312.bin'), 100);
     expect(await readWorldPoint(dir, 0, 0, RUN)).toEqual({ state: 'none' });
     const note = JSON.parse(readFileSync(path.join(dir, 'current.json'), 'utf8'));
     writeFileSync(path.join(dir, 'current.json'), JSON.stringify({ ...note, file: '../../etc/passwd' }));
     expect(await readPointer(dir)).toBeNull();
+  });
+
+  it('health check matches clock-skew cutoff', async () => {
+    await updateWorldForecast(options());
+    const script = path.resolve(__dirname, '../scripts/world-forecast-job.mjs');
+    const note = JSON.parse(readFileSync(path.join(dir, 'current.json'), 'utf8'));
+    const check = () => spawnSync(process.execPath, [script, '--check'], {
+      encoding: 'utf8', timeout: 20_000,
+      env: { PATH: process.env.PATH, WORLD_FORECAST_JOB_ENABLED: 'true', WORLD_FORECAST_DIR: dir } as any,
+    }).status;
+    writeFileSync(path.join(dir, 'current.json'), JSON.stringify({ ...note, runTime: new Date(Date.now() + 30 * 60_000).toISOString() }));
+    expect(check()).toBe(0);
+    writeFileSync(path.join(dir, 'current.json'), JSON.stringify({ ...note, runTime: new Date(Date.now() + 61 * 60_000).toISOString() }));
+    expect(check()).toBe(1);
   });
 
   it('refuses symlinked pointer and data files', async () => {
