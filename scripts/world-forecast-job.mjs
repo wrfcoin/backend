@@ -18,7 +18,8 @@ if (process.env.WORLD_FORECAST_JOB_ENABLED !== 'true') {
   process.exitCode = 2;
 } else if (mode === '--check') {
   const run = await readPointer(dir);
-  if (!run || Date.now() - Date.parse(run.runTime) > OLD_AFTER_HOURS * 3_600_000) process.exitCode = 1;
+  const ageMs = run ? Date.now() - Date.parse(run.runTime) : NaN;
+  if (!Number.isFinite(ageMs) || ageMs < -3_600_000 || ageMs > OLD_AFTER_HOURS * 3_600_000) process.exitCode = 1;
 } else {
   const options = { dir, keepFreeBytes: keepFreeGb * 1024 ** 3, log };
   if (mode === '--once') {

@@ -11,8 +11,11 @@
  *
  * No imports from other project files: the job runs this file with plain `node`.
  */
-import { open, readFile, rename, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { open, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+
+const READ_NOFOLLOW = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
 
 export const STEP_HOURS = 3;
 export const OLD_AFTER_HOURS = 18;
@@ -63,7 +66,12 @@ function checkPointer(p: any): WorldPointer | null {
 
 /** The served run, or null when there is none or its note cannot be read. */
 export async function readPointer(dir: string): Promise<WorldPointer | null> {
-  try { return checkPointer(JSON.parse(await readFile(join(dir, POINTER_NAME), 'utf8'))); } catch { return null; }
+  let file;
+  try {
+    file = await open(join(dir, POINTER_NAME), READ_NOFOLLOW);
+    const text = await file.readFile('utf8');
+    return checkPointer(JSON.parse(text));
+  } catch { return null; } finally { await file?.close(); }
 }
 
 export async function writePointer(dir: string, pointer: WorldPointer): Promise<void> {
@@ -104,14 +112,18 @@ const tenth = (v: number) => Math.round(v * 10) / 10 + 0;
 
 /** The forecast at the grid point nearest to a place. Reads only the local files; never starts a download. */
 export async function readWorldPoint(dir: string, latitude: number, longitude: number, nowMs: number): Promise<WorldAnswer> {
+  if (!(Number.isFinite(latitude) && Math.abs(latitude) <= 90 && Number.isFinite(longitude) && Math.abs(longitude) <= 180)) {
+    return { state: 'none' };
+  }
   for (let attempt = 0; ; attempt++) {
     const pointer = await readPointer(dir);
     if (!pointer) return { state: 'none' };
     const runMs = Date.parse(pointer.runTime);
     const ageHours = (nowMs - runMs) / 3_600_000;
+    if (!Number.isFinite(ageHours) || ageHours < -1) return { state: 'none' };
     if (ageHours > TOO_OLD_AFTER_HOURS) return { state: 'too_old' };
     let file;
-    try { file = await open(join(dir, pointer.file), 'r'); } catch (error: any) {
+    try { file = await open(join(dir, pointer.file), READ_NOFOLLOW); } catch (error: any) {
       // The job replaced the run between the two reads: the new note names the new file.
       if (error?.code === 'ENOENT' && attempt === 0) continue;
       return { state: 'none' };
@@ -140,7 +152,7 @@ export async function readWorldPoint(dir: string, latitude: number, longitude: n
       }));
       const land = await value(0, 'land');
       return {
-        state: 'ok', runTime: pointer.runTime, ageHours: tenth(ageHours), old: ageHours > OLD_AFTER_HOURS,
+        state: 'ok', runTime: pointer.runTime, ageHours: tenth(Math.max(0, ageHours)), old: ageHours > OLD_AFTER_HOURS,
         point: { distanceKm: tenth(point.distanceKm), overWater: land === null ? null : land === 0 }, steps,
       };
     } finally { await file.close(); }
