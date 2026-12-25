@@ -100,6 +100,9 @@ describe('POST /api/wallet/send-passkey', () => {
     ['bad from', { from: '0x12' }],
     ['bad amount', { amount: '1.5' }],
     ['bad nonce', { nonce: 'x' }],
+    ['u64 max + 1 nonce', { nonce: '18446744073709551616' }],
+    ['unsafe numeric nonce', { nonce: Number.MAX_SAFE_INTEGER + 1 }],
+    ['array nonce', { nonce: [5] }],
     ['non-hex field', { passkey_auth: { ...passkey_auth(), signature: 'zz' } }],
     ['odd-length hex', { passkey_auth: { ...passkey_auth(), client_data_json: '7b7' } }],
     ['public key wrong size', { passkey_auth: { ...passkey_auth(), public_key_p256: 'ab'.repeat(63) } }],
@@ -111,6 +114,13 @@ describe('POST /api/wallet/send-passkey', () => {
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe('VALIDATION_ERROR');
     expect(seen).toHaveLength(0);
+  });
+
+  it('accepts exact u64 max nonce string on passkey send', async () => {
+    const res = await request(app).post('/api/wallet/send-passkey').send(body({ nonce: '18446744073709551615' }));
+    expect(res.status).toBe(202);
+    expect(seen).toHaveLength(1);
+    expect(seen[0].body.nonce).toBe('18446744073709551615');
   });
 
   it('rejects an oversized body before parsing it into a relay', async () => {
