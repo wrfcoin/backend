@@ -11,6 +11,7 @@
  * Never email, never a phone number, never a user-supplied webhook URL.
  */
 import crypto from 'node:crypto';
+import { defaultNtfyLimiter, isPublicNtfy, type NtfyKind, type NtfyLimiter } from './ntfy-limit.js';
 
 /** Browser push services (Chrome/Edge/Android via FCM, Firefox, Safari/iOS, Windows WNS). */
 const PUSH_HOST_SUFFIXES = ['fcm.googleapis.com', 'updates.push.services.mozilla.com', 'push.apple.com', 'notify.windows.com'];
@@ -87,8 +88,10 @@ export interface NotificationMessage { title: string; body: string; url: string;
 /**
  * 'deferred': the service is rate limiting (429), erroring (5xx) or unreachable. That says nothing
  * about the subscription itself, so it must not count toward disabling it.
+ * 'limited': our own daily limit for the public ntfy server (ntfy-limit.ts) is reached; nothing was sent.
+ * Like 'deferred', it never counts against the subscription.
  */
-export type DeliveryOutcome = 'delivered' | 'gone' | 'failed' | 'deferred';
+export type DeliveryOutcome = 'delivered' | 'gone' | 'failed' | 'deferred' | 'limited';
 
 /** Rate limits, server errors and no answer at all are temporary, never the subscriber's fault. */
 export const isTransientStatus = (status: number | undefined) => status === undefined || status === 429 || status >= 500;
@@ -99,10 +102,11 @@ export interface StoredSubscription { id: string; address: string; channel: 'web
 type WebPushSend = (sub: { endpoint: string; keys: { p256dh: string; auth: string } }, payload: string, options: Record<string, unknown>) => Promise<{ statusCode: number }>;
 type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal; redirect: 'error' }) => Promise<{ status: number }>;
 
-export interface Deliverer { deliver(sub: DeliveryTarget, message: NotificationMessage): Promise<DeliveryOutcome> }
+/** `kind` and `address` matter only for the daily limit of the public ntfy server; without a wallet the topic is counted. */
+export interface Deliverer { deliver(sub: DeliveryTarget & { address?: string }, message: NotificationMessage, kind?: NtfyKind): Promise<DeliveryOutcome> }
 
 /** The real sender. `sendWebPush`/`fetchImpl` are injectable so tests never reach a network. */
-export function createDeliverer(deps: { config?: () => ChannelConfig; sendWebPush?: WebPushSend; fetchImpl?: FetchLike } = {}): Deliverer {
+export function createDeliverer(deps: { config?: () => ChannelConfig; sendWebPush?: WebPushSend; fetchImpl?: FetchLike; ntfyLimiter?: NtfyLimiter } = {}): Deliverer {
   const config = deps.config ?? (() => channelConfig());
   let webPushModule: Promise<WebPushSend> | null = null;
   const getWebPush = (): Promise<WebPushSend> => {
@@ -113,7 +117,7 @@ export function createDeliverer(deps: { config?: () => ChannelConfig; sendWebPus
   const fetchImpl: FetchLike = deps.fetchImpl ?? ((url, init) => fetch(url, init));
 
   return {
-    async deliver(sub, message) {
+    async deliver(sub, message, kind = 'payout') {
       const cfg = config();
       if (sub.channel === 'webpush') {
         if (!cfg.webPush || !isAllowedPushEndpoint(sub.target) || !sub.p256dh || !sub.auth) return 'failed';
@@ -133,6 +137,10 @@ export function createDeliverer(deps: { config?: () => ChannelConfig; sendWebPus
         }
       }
       if (!cfg.ntfyServer || !NTFY_TOPIC_RE.test(sub.target)) return 'failed';
+      if (isPublicNtfy(cfg.ntfyServer)) {
+        const permit = await (deps.ntfyLimiter ?? defaultNtfyLimiter()).take(sub.address ?? sub.target, kind);
+        if (permit !== 'ok') return permit === 'limited' ? 'limited' : 'deferred';
+      }
       try {
         const response = await fetchImpl(`${cfg.ntfyServer}/${sub.target}`, {
           method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),

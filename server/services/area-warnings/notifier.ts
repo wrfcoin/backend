@@ -12,6 +12,7 @@
  */
 import type { Client, Pool } from '../chain-rewards/store.js';
 import { channelConfig, createDeliverer, parseNtfyServer, type ChannelConfig, type Deliverer, type DeliveryTarget, type NotificationMessage } from '../payout-notify/channels.js';
+import { isPublicNtfy } from '../payout-notify/ntfy-limit.js';
 import { createWarningReader, officialUrl, type Hazard, type OfficialWarning, type ReadWarnings } from './nws-warnings.js';
 import { squareName, type Square } from './square.js';
 
@@ -27,7 +28,7 @@ const MAX_PUSH_TTL_SEC = 28 * 24 * 3600;
 /** Where warnings may be sent: browser push. ntfy needs its own server; there is no default. */
 export function areaWarningChannels(env: Record<string, string | undefined> = process.env): ChannelConfig {
   const server = env.AREA_WARNINGS_NTFY_ENABLED === 'true' ? parseNtfyServer(env.AREA_WARNINGS_NTFY_SERVER?.trim() ?? '') : null;
-  const publicServer = server !== null && /(^|\.)ntfy\.sh\.?$/.test(new URL(server).hostname);
+  const publicServer = server !== null && isPublicNtfy(server);
   return { webPush: channelConfig(env).webPush, ntfyServer: publicServer ? null : server };
 }
 
@@ -88,7 +89,7 @@ export async function runAreaWarningsOnce(o: { pool: Pool; read: ReadWarnings; d
           continue;
         }
         await q('DELETE FROM area_warning_sent WHERE subscription_id=$1::uuid AND warning_key=$2', [sub.id, w.key]);
-        if (outcome === 'deferred') { summary.deferred++; continue; }
+        if (outcome === 'deferred' || outcome === 'limited') { summary.deferred++; continue; }
         summary.failed++;
         await q('UPDATE area_warning_subscriptions SET consecutive_failures=consecutive_failures+1 WHERE id=$1::uuid', [sub.id]);
         // One that keeps failing must not hold a place another person could have.

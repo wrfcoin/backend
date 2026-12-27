@@ -13,10 +13,6 @@ const { resolveAllowedOrigins } = strictCorsConfig;
 const { isExplicitlyDisallowedOrigin } = strictCorsConfig;
 
 const DEFAULT_ALLOWED_ORIGINS = [
-  'https://wrfcoin.app',
-  'https://www.wrfcoin.app',
-  'https://api.wrfcoin.app',
-  'https://dashboard.wrfcoin.app',
   'http://localhost:3000',
   'http://localhost:5000',
   'http://localhost:4001',
@@ -28,10 +24,6 @@ const DEFAULT_ALLOWED_ORIGINS = [
 const ALLOWED_ORIGINS = resolveAllowedOrigins({
   developmentDefaults: DEFAULT_ALLOWED_ORIGINS,
 });
-
-const ALLOWED_PATTERNS = [
-  /^https:\/\/[\w-]+\.wrfcoin\.app$/,
-];
 
 const LOCALHOST_PATTERN = /^http:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d+$/;
 
@@ -49,12 +41,6 @@ export function validateOrigin(origin) {
 
   if (ALLOWED_ORIGINS.includes(origin)) {
     return origin;
-  }
-
-  for (const pattern of ALLOWED_PATTERNS) {
-    if (pattern.test(origin)) {
-      return origin;
-    }
   }
 
   if (process.env.NODE_ENV === 'development' && LOCALHOST_PATTERN.test(origin)) {

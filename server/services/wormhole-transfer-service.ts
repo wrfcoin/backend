@@ -303,13 +303,6 @@ export async function processInboundTransfer(
 ): Promise<WormholeTransferRecord> {
   const executor = db ?? defaultDb();
   const transferId = `wormhole-in-${crypto.randomUUID()}`;
-  const reserved = await reserveInboundReplayInDb(executor, transferId, req);
-  if (!reserved) {
-    throw new Error(
-      `VAA replay detected for key=${req.emitterChain}:${req.emitterAddress.toLowerCase()}:${String(req.sequence)}`
-    );
-  }
-
   const replayKey = buildVaaReplayKey(req);
   if (processedVaas.has(replayKey)) {
     throw new Error(`VAA replay detected for key=${replayKey}`);
@@ -318,6 +311,20 @@ export async function processInboundTransfer(
   const vaaAvailable = await verifyVaaAvailability(req);
   if (!vaaAvailable) {
     throw new Error('VAA not available yet');
+  }
+
+  // The recipient and amount here come from the caller. Until they are read from
+  // the signed message itself, a real transfer must not go any further.
+  if (!isMockMode()) {
+    throw new Error(
+      'Inbound transfers are not available: recipient and amount are not read from the signed message yet'
+    );
+  }
+
+  // Reserve only a verified message, so a failed check can't block a later transfer.
+  const reserved = await reserveInboundReplayInDb(executor, transferId, req);
+  if (!reserved) {
+    throw new Error(`VAA replay detected for key=${replayKey}`);
   }
 
   const intent = createOperatorUnlockIntent(req);

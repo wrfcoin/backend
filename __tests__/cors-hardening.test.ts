@@ -32,7 +32,7 @@ describe('CORS hardening helpers', () => {
     expect(() => resolveAllowedOrigins({ ...PROD_EMPTY, requireExplicitOriginsInProduction: true }))
       .toThrow(CorsConfigurationError);
     // Built-in defaults are never a production fallback.
-    expect(() => resolveAllowedOrigins({ ...PROD_EMPTY, developmentDefaults: ['https://wrfcoin.app'] }))
+    expect(() => resolveAllowedOrigins({ ...PROD_EMPTY, developmentDefaults: ['https://wrfcoin.com'] }))
       .toThrow(/CORS_ORIGIN is empty/);
   });
 
@@ -110,8 +110,8 @@ describe('CORS hardening helpers', () => {
 
     expect(resolveAllowedOrigins({
       ...PROD_EMPTY,
-      corsOriginEnv: 'https://wrfcoin-testnet.taila1c049.ts.net, https://wrfcoin.app',
-    })).toEqual(['https://wrfcoin-testnet.taila1c049.ts.net', 'https://wrfcoin.app']);
+      corsOriginEnv: 'https://wrfcoin-testnet.taila1c049.ts.net, https://wrfcoin.com',
+    })).toEqual(['https://wrfcoin-testnet.taila1c049.ts.net', 'https://wrfcoin.com']);
   });
 
   it('a loopback legacy alias does not block a valid CORS_ORIGIN', () => {
@@ -119,9 +119,9 @@ describe('CORS hardening helpers', () => {
 
     expect(resolveAllowedOrigins({
       ...PROD_EMPTY,
-      corsOriginEnv: 'https://wrfcoin.app',
+      corsOriginEnv: 'https://wrfcoin.com',
       allowedOriginsEnv: 'http://localhost:3000',
-    })).toEqual(['https://wrfcoin.app']);
+    })).toEqual(['https://wrfcoin.com']);
   });
 
   it('development is unchanged: built-in defaults when unset', () => {

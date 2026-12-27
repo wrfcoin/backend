@@ -85,15 +85,16 @@ describe('delivery', () => {
   });
   test('ntfy posts the message to <server>/<topic> with a title and click link, no redirects', async () => {
     const fetchImpl = jest.fn(async () => ({ status: 200 }));
-    expect(await createDeliverer({ fetchImpl }).deliver(ntfy, msg)).toBe('delivered');
+    const ntfyLimiter = { take: async () => 'ok' as const }; // the daily limit has its own suite
+    expect(await createDeliverer({ ntfyLimiter, fetchImpl }).deliver(ntfy, msg)).toBe('delivered');
     expect(fetchImpl).toHaveBeenCalledWith('https://ntfy.sh/wrf-payouts-7f3a9c', expect.objectContaining({ method: 'POST', redirect: 'error', body: 'b', headers: expect.objectContaining({ Title: 'WRFCoin payout', Click: msg.url }) }));
     // ntfy.sh's daily allowance is per IP: a 429 is the server's limit, not a bad subscription.
-    expect(await createDeliverer({ fetchImpl: async () => ({ status: 429 }) }).deliver(ntfy, msg)).toBe('deferred');
-    expect(await createDeliverer({ fetchImpl: async () => ({ status: 503 }) }).deliver(ntfy, msg)).toBe('deferred');
-    expect(await createDeliverer({ fetchImpl: async () => { throw new Error('timeout'); } }).deliver(ntfy, msg)).toBe('deferred');
-    expect(await createDeliverer({ fetchImpl: async () => ({ status: 403 }) }).deliver(ntfy, msg)).toBe('failed');
+    expect(await createDeliverer({ ntfyLimiter, fetchImpl: async () => ({ status: 429 }) }).deliver(ntfy, msg)).toBe('deferred');
+    expect(await createDeliverer({ ntfyLimiter, fetchImpl: async () => ({ status: 503 }) }).deliver(ntfy, msg)).toBe('deferred');
+    expect(await createDeliverer({ ntfyLimiter, fetchImpl: async () => { throw new Error('timeout'); } }).deliver(ntfy, msg)).toBe('deferred');
+    expect(await createDeliverer({ ntfyLimiter, fetchImpl: async () => ({ status: 403 }) }).deliver(ntfy, msg)).toBe('failed');
     process.env.PAYOUT_NOTIFY_NTFY_SERVER = 'off';
-    expect(await createDeliverer({ fetchImpl }).deliver(ntfy, msg)).toBe('failed');
+    expect(await createDeliverer({ ntfyLimiter, fetchImpl }).deliver(ntfy, msg)).toBe('failed');
   });
 });
 

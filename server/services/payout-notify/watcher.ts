@@ -92,7 +92,7 @@ export async function deliverAll(pool: Pool, deliverer: Deliverer, subs: StoredS
   for (const sub of subs) {
     const outcome = await deliverer.deliver(sub, message);
     // A temporary refusal (rate limit, server error, no answer) leaves the failure count alone.
-    if (outcome === 'deferred') continue;
+    if (outcome === 'deferred' || outcome === 'limited') continue;
     await withClient(pool, c => (outcome === 'gone'
       ? c.query('DELETE FROM payout_notification_subscriptions WHERE id=$1', [sub.id])
       : outcome === 'delivered'

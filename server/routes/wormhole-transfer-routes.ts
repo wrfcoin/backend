@@ -3,8 +3,10 @@ import { authenticateJWT } from '../middleware/auth.js';
 import {
   getWormholeTransfer,
   initiateOutboundTransfer,
+  isWormholeBridgeEnabled,
   processInboundTransfer,
 } from '../services/wormhole-transfer-service.js';
+import { createApiError } from '../utils/api-error.js';
 
 type DbExecutor = {
   execute: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;
@@ -37,6 +39,13 @@ export function createWormholeTransferRouter(db?: DbExecutor): express.Router {
 
   // All Wormhole bridge operations require authentication (#231)
   router.use(authenticateJWT);
+  // Same order and answer as the raw handler: login first, then 404 while the bridge is off.
+  router.use((_req, res, next) => {
+    if (!isWormholeBridgeEnabled()) {
+      return res.status(404).json(createApiError('NOT_FOUND', 'Not found', null));
+    }
+    return next();
+  });
   // All Wormhole operations are financial — tight rate limit (#237)
   router.use(transferLimiter);
 

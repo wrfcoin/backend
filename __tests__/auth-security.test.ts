@@ -896,14 +896,14 @@ describe('WebAuthn Security', () => {
 
   describe('Origin Validation', () => {
     it('should validate expected origin', () => {
-      const expectedOrigin = 'https://wrfcoin.app';
-      const requestOrigin = 'https://wrfcoin.app';
+      const expectedOrigin = 'https://wrfcoin.com';
+      const requestOrigin = 'https://wrfcoin.com';
 
       expect(requestOrigin).toBe(expectedOrigin);
     });
 
     it('should reject mismatched origins', () => {
-      const expectedOrigin = 'https://wrfcoin.app';
+      const expectedOrigin = 'https://wrfcoin.com';
       const requestOrigin = 'https://evil.com';
 
       expect(requestOrigin).not.toBe(expectedOrigin);
@@ -912,8 +912,8 @@ describe('WebAuthn Security', () => {
 
   describe('RP ID Validation', () => {
     it('should validate relying party ID', () => {
-      const expectedRpId = 'wrfcoin.app';
-      const requestRpId = 'wrfcoin.app';
+      const expectedRpId = 'wrfcoin.com';
+      const requestRpId = 'wrfcoin.com';
 
       expect(requestRpId).toBe(expectedRpId);
     });

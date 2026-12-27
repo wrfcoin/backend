@@ -176,12 +176,27 @@ test('the message leads with the official page and never promises delivery', () 
   expect(m.title).toMatch(/^[\x20-\x7e]*$/); // goes out as an HTTP header
 });
 
+test.each([['deferred', 0], ['limited', 0], ['failed', 1]] as const)('a warning that comes back "%s" is taken back; failures counted: %d', async (outcome, failures) => {
+  const sqls: string[] = [];
+  const query = async (sql: string) => {
+    sqls.push(sql);
+    if (sql.startsWith('SELECT DISTINCT')) return { rows: [{ lat_e1: 100, lon_e1: -1401 }] };
+    if (sql.startsWith('SELECT id')) return { rows: [{ id: '1', hazards: [warning.hazard], channel: 'ntfy', target: 'example-topic-000001', p256dh: null, auth: null }] };
+    return { rows: sql.startsWith('INSERT') ? [{ warning_key: warning.key }] : [] };
+  };
+  const pool = { connect: async () => ({ query, release: () => {} }) };
+  const summary = await runAreaWarningsOnce({ pool: pool as any, deliverer: { deliver: async () => outcome }, read: async () => covered(), sleep: async () => {} });
+  expect(summary).toMatchObject({ sent: 0, deferred: 1 - failures, failed: failures });
+  expect(sqls.filter(q => q.startsWith('DELETE FROM area_warning_sent WHERE subscription_id'))).toHaveLength(1);
+  expect(sqls.filter(q => q.includes('consecutive_failures+1'))).toHaveLength(failures);
+});
+
 const url = process.env.BACKFILL_TEST_PG_URL;
 (url ? describe : describe.skip)('real PostgreSQL', () => {
   const schema = 'area_warnings_test';
   const pool = new Pool({ connectionString: url, options: `-c search_path=${schema},public` });
   let sent: Array<{ target: string; title: string }> = [];
-  let outcome: 'delivered' | 'gone' | 'failed' | 'deferred' = 'delivered';
+  let outcome: 'delivered' | 'gone' | 'failed' | 'deferred' | 'limited' = 'delivered';
   const deliverer = { deliver: async (s: any, m: any) => { sent.push({ target: s.target, title: m.title }); return outcome; } };
   const post = (path: string, body: any) => request(app({ pool, deliverer, read: async () => covered([]) })).post(`/api/area-warnings/${path}`).send(body);
   const sub = (topic: string, over = {}) => post('subscriptions', { square: '10,-140.1', hazards: ['rain'], channel: 'ntfy', topic, ...over });
@@ -213,8 +228,8 @@ const url = process.env.BACKFILL_TEST_PG_URL;
     await sub(T1, { square: '11,-140.1' });
     expect((await pool.query('SELECT lat_e1 FROM area_warning_subscriptions')).rows).toEqual([{ lat_e1: 100 }]);
   });
-  test('a first message that is only delayed keeps the sign-up', async () => {
-    outcome = 'deferred';
+  test.each(['deferred', 'limited'] as const)('a first message that is only held back (%s) keeps the sign-up', async held => {
+    outcome = held;
     const r = await sub(T1);
     expect([r.status, r.body.confirmed]).toEqual([201, false]);
     expect((await pool.query('SELECT 1 FROM area_warning_subscriptions')).rows).toHaveLength(1);
@@ -246,8 +261,8 @@ const url = process.env.BACKFILL_TEST_PG_URL;
     await Promise.all([pass(async () => covered()), pass(async () => covered())]);
     expect(sent).toHaveLength(1);
   });
-  test('a busy push service is tried again and never counts against the person', async () => {
-    await sub(T1); outcome = 'deferred';
+  test.each(['deferred', 'limited'] as const)('a message that is only held back (%s) is tried again and never counts against the person', async held => {
+    await sub(T1); outcome = held;
     expect(await pass(async () => covered())).toMatchObject({ deferred: 1, sent: 0 });
     outcome = 'delivered';
     expect(await pass(async () => covered())).toMatchObject({ sent: 1 });
