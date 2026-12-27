@@ -19,6 +19,10 @@ describe('signed wallet transfer contract', () => {
       auth_pubkey: 'a'.repeat(64), auth_signature: 'b'.repeat(128),
     })).toMatchObject({ ok: true, value: { amount: 1, nonce: '8' } });
     expect(parseSignedTransfer({
+      from: FROM, to: TO, amount: 1, nonce: '18446744073709551615',
+      auth_pubkey: 'a'.repeat(64), auth_signature: 'b'.repeat(128),
+    })).toMatchObject({ ok: true, value: { amount: 1, nonce: '18446744073709551615' } });
+    expect(parseSignedTransfer({
       from: FROM, to: TO, amount: '1.00000001', nonce: '9',
       auth_pubkey: 'a'.repeat(64), auth_signature: 'b'.repeat(128),
     })).toMatchObject({ ok: false, code: 'VALIDATION_ERROR' });
@@ -27,8 +31,23 @@ describe('signed wallet transfer contract', () => {
   it.each([
     [{ from: FROM, to: TO, amount: 1 }, 'SIGNED_TRANSFER_REQUIRED'],
     [{ from: FROM, to: TO, amount: 1, nonce: '-1', auth_pubkey: 'a'.repeat(64), auth_signature: 'b'.repeat(128) }, 'VALIDATION_ERROR'],
+    [{ from: FROM, to: TO, amount: 1, nonce: '18446744073709551616', auth_pubkey: 'a'.repeat(64), auth_signature: 'b'.repeat(128) }, 'VALIDATION_ERROR'],
+    [{ from: FROM, to: TO, amount: 1, nonce: Number.MAX_SAFE_INTEGER + 1, auth_pubkey: 'a'.repeat(64), auth_signature: 'b'.repeat(128) }, 'VALIDATION_ERROR'],
     [{ from: FROM, to: TO, amount: 1, nonce: '7', auth_pubkey: 'aa', auth_signature: 'b'.repeat(128) }, 'VALIDATION_ERROR'],
     [{ from: FROM, to: TO, amount: 1, nonce: '7', auth_pubkey: 'a'.repeat(64), auth_signature: 'bb' }, 'VALIDATION_ERROR'],
+    [{ from: FROM, to: TO, amount: ['100'], nonce: '7', auth_pubkey: 'a'.repeat(64), auth_signature: 'b'.repeat(128) }, 'VALIDATION_ERROR'],
+    [{ from: FROM, to: TO, amount: { toString: () => '100' }, nonce: '7', auth_pubkey: 'a'.repeat(64), auth_signature: 'b'.repeat(128) }, 'VALIDATION_ERROR'],
+    [{ from: FROM, to: TO, amount: Number.NaN, nonce: '7', auth_pubkey: 'a'.repeat(64), auth_signature: 'b'.repeat(128) }, 'VALIDATION_ERROR'],
+    [{ from: FROM, to: TO, amount: Number.POSITIVE_INFINITY, nonce: '7', auth_pubkey: 'a'.repeat(64), auth_signature: 'b'.repeat(128) }, 'VALIDATION_ERROR'],
+    [{ from: FROM, to: TO, amount: Number.MAX_SAFE_INTEGER + 1, nonce: '7', auth_pubkey: 'a'.repeat(64), auth_signature: 'b'.repeat(128) }, 'VALIDATION_ERROR'],
+    [{ from: FROM, to: TO, amount: 0, nonce: '7', auth_pubkey: 'a'.repeat(64), auth_signature: 'b'.repeat(128) }, 'VALIDATION_ERROR'],
+    [{ from: FROM, to: TO, amount: -5, nonce: '7', auth_pubkey: 'a'.repeat(64), auth_signature: 'b'.repeat(128) }, 'VALIDATION_ERROR'],
+    [{ from: FROM, to: TO, amount: true, nonce: '7', auth_pubkey: 'a'.repeat(64), auth_signature: 'b'.repeat(128) }, 'VALIDATION_ERROR'],
+    [{ from: FROM, to: TO, amount: 1, nonce: [7], auth_pubkey: 'a'.repeat(64), auth_signature: 'b'.repeat(128) }, 'VALIDATION_ERROR'],
+    [{ from: FROM, to: TO, amount: 1, nonce: { toString: () => '7' }, auth_pubkey: 'a'.repeat(64), auth_signature: 'b'.repeat(128) }, 'VALIDATION_ERROR'],
+    [{ from: FROM, to: TO, amount: 1, nonce: 1.5, auth_pubkey: 'a'.repeat(64), auth_signature: 'b'.repeat(128) }, 'VALIDATION_ERROR'],
+    [{ from: FROM, to: TO, amount: 1, nonce: '7', auth_pubkey: ['a'.repeat(64)], auth_signature: 'b'.repeat(128) }, 'VALIDATION_ERROR'],
+    [{ from: FROM, to: TO, amount: 1, nonce: '7', auth_pubkey: 'a'.repeat(64), auth_signature: ['b'.repeat(128)] }, 'VALIDATION_ERROR'],
   ])('rejects incomplete or malformed signed bodies', (body, code) => {
     expect(parseSignedTransfer(body)).toMatchObject({ ok: false, code });
   });
