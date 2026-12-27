@@ -20,10 +20,11 @@ const BOND_GONE = 'c3'.repeat(32);
 const PAYOUT_A = 'c37f' + '00'.repeat(18);
 
 describe('GET /api/network/nodes', () => {
-  const envKeys = ['CORE4_API_URL', 'WRFCOIN_READER_TOKEN', 'NETWORK_NODES_READ_ENABLED', 'NETWORK_NODES_BOND_IDS', 'DISABLE_FILE_LOG_TRANSPORTS'];
+  const envKeys = ['WRFCOIN_CHAIN_ID', 'WRFCOIN_NETWORK_ID', 'CORE4_API_URL', 'WRFCOIN_READER_TOKEN', 'NETWORK_NODES_READ_ENABLED', 'NETWORK_NODES_BOND_IDS', 'DISABLE_FILE_LOG_TRANSPORTS'];
   const saved = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
   let seen: Array<{ path: string; auth: string | undefined }> = [];
   let tip = 100;
+  let identity = { network_id: 'testnet', chain_id: '888' };
   let producerAt: (h: number) => string | null = () => N5;
   let failing = new Set<string>();
   let nodeRoutes = true;
@@ -32,7 +33,7 @@ describe('GET /api/network/nodes', () => {
 
   const reply = (path: string): Reply => {
     if ([...failing].some((f) => path.startsWith(f))) return { status: 500, json: { ok: false } };
-    if (path === '/network/info') return { status: 200, json: { network_id: 'testnet', chain_id: '888', chain_height: tip, genesis_hash: 'ee'.repeat(32) } };
+    if (path === '/network/info') return { status: 200, json: { ...identity, chain_height: tip, genesis_hash: 'ee'.repeat(32) } };
     let m;
     if ((m = /^\/chain\/block\/(\d+)$/.exec(path))) {
       const h = Number(m[1]);
@@ -91,6 +92,9 @@ describe('GET /api/network/nodes', () => {
     });
     seen = [];
     tip = 100;
+    identity = { network_id: 'testnet', chain_id: '888' };
+    process.env.WRFCOIN_CHAIN_ID = '888';
+    process.env.WRFCOIN_NETWORK_ID = 'testnet';
     producerAt = (h) => (h % 4 === 0 ? MANGO : N5);
     failing = new Set();
     nodeRoutes = true;
@@ -103,6 +107,24 @@ describe('GET /api/network/nodes', () => {
     app.use('/api/network', createNetworkNodesRouter({ now: () => clock, rateLimit: (_q: unknown, _s: unknown, next: () => void) => next() }));
     return app;
   }
+
+  it.each([
+    ['111', 'mainnet', '111', 'mainnet'],
+    ['888', 'testnet', '111', 'mainnet'],
+    ['111', 'mainnet', '888', 'testnet'],
+    ['888', 'testnet', '888', 'mainnet'],
+  ])('withholds the testnet roster for config %s/%s and node %s/%s', async (id, network, chain_id, network_id) => {
+    process.env.WRFCOIN_CHAIN_ID = id;
+    process.env.WRFCOIN_NETWORK_ID = network;
+    identity = { chain_id, network_id };
+    const r = await request(makeApp()).get('/api/network/nodes');
+    expect(r.status).toBe(200);
+    expect(r.body.chain.status).toBe('ok');
+    expect(r.body.producers).toEqual({
+      status: 'unavailable', rosterSource: 'unavailable', members: [], unrostered: [], window: null,
+    });
+    expect(seen.some(({ path }) => path.startsWith('/chain/block/'))).toBe(false);
+  });
 
   it('counts each producer from the block producer keys and names them from the core4 genesis roster', async () => {
     const r = await request(makeApp()).get('/api/network/nodes');

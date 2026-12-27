@@ -7,7 +7,7 @@
  * Everything is read from the chain node with the backend's Reader credential; nothing comes from a
  * backend table. The ladder rungs (node -> bonded node -> attester -> producer) as the node exposes them:
  *
- *   producers  core4 has NO route that lists the producer set (it lives in consensus state only). The
+ *   producers  This historical view uses a fixed roster only for 888/testnet. The
  *              names, keys and payout addresses below are chain 888's genesis producer set
  *              (infra testnet/cut-pins.env WRFCOIN_GENESIS_PRODUCER_SET, the value every 888 node runs with).
  *              NOT core4's compiled genesis_producer_pins.rs: that is the pre-888 set, and n5-node-a is
@@ -286,11 +286,16 @@ export function createNetworkNodesRouter(deps: NetworkNodesDeps = {}): express.R
       status: tip === null ? 'unavailable' : 'ok',
     };
 
-    // Producers: newest blocks, read incrementally.
+    // Never attribute another chain's blocks or payouts to the 888 roster.
+    // Other panels remain usable while a network has no reviewed roster.
+    const useRoster = chain.chainId === '888' && chain.networkId === 'testnet'
+      && (process.env.WRFCOIN_CHAIN_ID?.trim() || '888') === '888'
+      && (process.env.WRFCOIN_NETWORK_ID?.trim() || 'testnet') === 'testnet';
+    if (!useRoster) blocks.clear();
     let producers: NetworkNodesSnapshot['producers'] = {
-      status: 'unavailable', rosterSource: 'chain 888 genesis producer set (infra testnet/cut-pins.env)', window: null, members: [], unrostered: [],
+      status: 'unavailable', rosterSource: useRoster ? 'chain 888 genesis producer set (infra testnet/cut-pins.env)' : 'unavailable', window: null, members: [], unrostered: [],
     };
-    if (tip !== null && tip >= 1) {
+    if (useRoster && tip !== null && tip >= 1) {
       const from = Math.max(1, tip - PRODUCER_WINDOW_BLOCKS + 1);
       for (const h of [...blocks.keys()]) if (h < from || h > tip) blocks.delete(h);
       const missing: number[] = [];
