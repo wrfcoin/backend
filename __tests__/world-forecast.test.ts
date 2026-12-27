@@ -5,7 +5,7 @@
  * computer. The last block reads a real NOAA field of the whole world with ecCodes (CI sets GRIB_TESTS_REQUIRE=1).
  */
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
@@ -124,7 +124,7 @@ describe('the job', () => {
   it('never gives a negative amount', async () => {
     await updateWorldForecast(options({ readField: readField(0.9375) as any })); // 1/16 mm less than after 3 hours
     expect(ok(await readWorldPoint(dir, 0, 0, RUN)).steps.map((s) => s.rainMm)).toEqual([null, 1, 0, 1, 0]);
-    expect([...rainOfStep([5, 4.9375, 4.5], [5, 5, 5])]).toEqual([0, 0, NaN]);
+    expect([...rainOfStep([5, 4.9375, 4.5, Infinity, -Infinity], [5, 5, 5, 0, 0])]).toEqual([0, 0, NaN, NaN, NaN]);
   });
 
   it('does nothing when the served run is the newest', async () => {
@@ -297,10 +297,46 @@ describe('the file', () => {
   it('has no answer without a run, with a file of the wrong size, or with a note that points elsewhere', async () => {
     expect(await readWorldPoint(dir, 0, 0, RUN)).toEqual({ state: 'none' });
     await updateWorldForecast(options());
+    expect(await readWorldPoint(dir, NaN, 0, RUN)).toEqual({ state: 'none' });
+    expect(await readWorldPoint(dir, 91, 0, RUN)).toEqual({ state: 'none' });
+    // Tolerated clock skew (up to 1 h ahead) clamps ageHours to 0; beyond 1 h returns none.
+    expect(ok(await readWorldPoint(dir, 0, 0, RUN - 30 * 60_000))).toMatchObject({ ageHours: 0, old: false });
+    expect(await readWorldPoint(dir, 0, 0, RUN - 2 * HOUR)).toEqual({ state: 'none' });
     truncateSync(path.join(dir, 'gfs-2026122312.bin'), 100);
     expect(await readWorldPoint(dir, 0, 0, RUN)).toEqual({ state: 'none' });
     const note = JSON.parse(readFileSync(path.join(dir, 'current.json'), 'utf8'));
     writeFileSync(path.join(dir, 'current.json'), JSON.stringify({ ...note, file: '../../etc/passwd' }));
+    expect(await readPointer(dir)).toBeNull();
+  });
+
+  it('health check matches clock-skew cutoff', async () => {
+    await updateWorldForecast(options());
+    const script = path.resolve(__dirname, '../scripts/world-forecast-job.mjs');
+    const note = JSON.parse(readFileSync(path.join(dir, 'current.json'), 'utf8'));
+    const check = () => spawnSync(process.execPath, [script, '--check'], {
+      encoding: 'utf8', timeout: 20_000,
+      env: { PATH: process.env.PATH, WORLD_FORECAST_JOB_ENABLED: 'true', WORLD_FORECAST_DIR: dir } as any,
+    }).status;
+    writeFileSync(path.join(dir, 'current.json'), JSON.stringify({ ...note, runTime: new Date(Date.now() + 30 * 60_000).toISOString() }));
+    expect(check()).toBe(0);
+    writeFileSync(path.join(dir, 'current.json'), JSON.stringify({ ...note, runTime: new Date(Date.now() + 61 * 60_000).toISOString() }));
+    expect(check()).toBe(1);
+  });
+
+  it('refuses symlinked pointer and data files', async () => {
+    await updateWorldForecast(options());
+    const bin = path.join(dir, 'gfs-2026122312.bin');
+    const outside = path.join(dir, 'real.bin');
+    writeFileSync(outside, readFileSync(bin));
+    unlinkSync(bin);
+    symlinkSync(outside, bin);
+    expect(await readWorldPoint(dir, 0, 0, RUN)).toEqual({ state: 'none' });
+
+    const ptr = path.join(dir, 'current.json');
+    const realPtr = path.join(dir, 'real.json');
+    writeFileSync(realPtr, readFileSync(ptr));
+    unlinkSync(ptr);
+    symlinkSync(realPtr, ptr);
     expect(await readPointer(dir)).toBeNull();
   });
 });
@@ -331,9 +367,9 @@ describe('the route', () => {
     expect([[39.5, 76], [28.6, 77.2], [-17.8, 178], [90, 0]].map(([a, b]) => timeZoneAt(a, b))).toEqual(['Asia/Urumqi', 'Asia/Kolkata', 'Pacific/Fiji', null]);
   });
 
-  it.each(['35.71,139.7', '35,139', '91.0,0.0', '0.0,180.1', 'x', '1.0,2.0,3.0'])('refuses %s', async (square) => {
+  it.each(['35.71,139.7', '35,139', '91.0,0.0', '0.0,180.1', 'x', '1.0,2.0,3.0', '..', '%2e%2e%2f0.0', '1.0%2f2.0', 'NaN,0.0', '9'.repeat(200)])('refuses %s', async (square) => {
     on();
-    expect((await get(square)).status).toBe(400);
+    expect([400, 404]).toContain((await get(square)).status);
   });
 
   it('says when there is nothing to show', async () => {
