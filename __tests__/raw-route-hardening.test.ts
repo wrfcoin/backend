@@ -120,8 +120,76 @@ describe('credentialed CORS allowlist', () => {
     expect(validateOrigin(origin)).toBe(false);
   });
 
-  it('still accepts first-party origins', () => {
-    expect(validateOrigin('https://wrfcoin.app')).toBe('https://wrfcoin.app');
-    expect(validateOrigin('https://dashboard.wrfcoin.app')).toBe('https://dashboard.wrfcoin.app');
+  it('accepts what CORS_ORIGIN lists and no sibling of it, in every environment', () => {
+    const saved = { ...process.env };
+    try {
+      for (const environment of ['production', 'staging', 'development']) {
+        process.env.NODE_ENV = environment;
+        process.env.CORS_ORIGIN = 'https://wrfcoin.com';
+        jest.isolateModules(() => {
+          const cors = require('../shared/middleware/cors-config');
+          expect(cors.validateOrigin('https://wrfcoin.com')).toBe('https://wrfcoin.com');
+          for (const origin of ['https://x.wrfcoin.app', 'https://wrfcoin.app', 'https://x.replit.app', 'https://x.repl.co', 'https://x.replit.dev', 'https://other.wrfcoin.com', 'https://wrfcoin.com.evil.example', 'http://wrfcoin.com']) {
+            expect(cors.validateOrigin(origin)).toBe(false);
+          }
+          const headers: Record<string, string> = {};
+          const response = { setHeader: (name: string, value: string) => { headers[name] = value; } };
+          expect(cors.applyRawCorsHeaders(response, 'https://x.wrfcoin.app')).toBe(false);
+          expect(headers).toEqual({});
+        });
+      }
+    } finally {
+      process.env = saved;
+    }
+  });
+
+  it('accepts every public origin the site can be served from, once configured', () => {
+    const saved = { ...process.env };
+    const origins = ['https://wrfcoin.com', 'https://www.wrfcoin.com', 'https://node.example.ts.net'];
+    try {
+      process.env.NODE_ENV = 'production';
+      process.env.CORS_ORIGIN = origins.join(',');
+      jest.isolateModules(() => {
+        const cors = require('../shared/middleware/cors-config');
+        for (const origin of origins) expect(cors.validateOrigin(origin)).toBe(origin);
+      });
+    } finally {
+      process.env = saved;
+    }
+  });
+
+  // Jest resolves the .js copy to the .ts file; the source scan below covers it.
+  it('the .cjs copy trusts only the configured origins in production', () => {
+    const saved = { ...process.env };
+    try {
+      process.env.NODE_ENV = 'production';
+      process.env.CORS_ORIGIN = 'https://wrfcoin.com';
+      jest.isolateModules(() => {
+        const { validateOrigin: validate } = require('../shared/middleware/cors-config.cjs');
+        expect(validate('https://wrfcoin.com')).toBe('https://wrfcoin.com');
+        for (const origin of ['https://x.wrfcoin.app', 'https://wrfcoin.app', 'https://x.replit.app']) {
+          expect(validate(origin)).toBe(false);
+        }
+      });
+    } finally {
+      process.env = saved;
+    }
+  });
+
+  it('no source file names a retired origin', () => {
+    const { execFileSync } = require('node:child_process');
+    const files: string[] = execFileSync('git', ['ls-files', 'server', 'middleware', 'shared', 'utils'], { encoding: 'utf8' })
+      .split('\n')
+      .filter((file: string) => /\.(ts|js|cjs)$/.test(file) && require('node:fs').existsSync(file));
+    expect(files.length).toBeGreaterThan(100);
+    const hosted = /(?:replit\\?\.(?:app|dev)|repl\\?\.co|wrfcoin\\?\.app)\b/;
+    expect(files.filter((file) => hosted.test(require('node:fs').readFileSync(file, 'utf8')))).toEqual([]);
+  });
+
+  it('has no built-in origin besides loopback', () => {
+    const { corsConfig } = require('../shared/middleware/cors-config');
+    for (const origin of corsConfig.ALLOWED_ORIGINS) {
+      expect(new URL(origin).hostname).toMatch(/^(localhost|127\.0\.0\.1)$/);
+    }
   });
 });

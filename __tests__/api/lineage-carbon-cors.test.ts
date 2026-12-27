@@ -142,6 +142,7 @@ describe('lineage and carbon CORS hardening', () => {
   });
 
   it('inherits the centralized production CORS policy for allowed origins', async () => {
+    process.env.CORS_ORIGIN = 'https://wrfcoin.com';
     const ProductionCORSCleanup = loadProductionCorsCleanup();
     const router = loadLineageRouter();
     const app = express();
@@ -153,11 +154,11 @@ describe('lineage and carbon CORS hardening', () => {
 
     const res = await request(app)
       .get('/api/lineage/lin-1')
-      .set('Origin', 'https://wrfcoin.app');
+      .set('Origin', 'https://wrfcoin.com');
 
     expect(res.status).toBe(200);
     expect(res.headers['access-control-allow-origin']).toBe(
-      'https://wrfcoin.app',
+      'https://wrfcoin.com',
     );
   });
 });

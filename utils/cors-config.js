@@ -21,23 +21,8 @@ class WrfcoinCORSConfig {
   getAllowedOrigins() {
     const baseOrigins = [];
 
-    // Environment-specific origins
-    if (this.environment === 'production') {
-      baseOrigins.push(
-        'https://wrfcoin.app',
-        'https://www.wrfcoin.app',
-        'https://api.wrfcoin.app',
-        'https://dashboard.wrfcoin.app',
-        'https://bridge.wrfcoin.app',
-        'https://explorer.wrfcoin.app'
-      );
-    } else if (this.environment === 'staging') {
-      baseOrigins.push(
-        'https://staging.wrfcoin.app',
-        'https://staging-api.wrfcoin.app',
-        'https://staging-dashboard.wrfcoin.app'
-      );
-    } else if (this.environment === 'development') {
+    // Other environments get their origins only from CORS_ORIGIN below.
+    if (this.environment === 'development') {
       baseOrigins.push(
         'http://localhost:3000',
         'http://localhost:3001',
@@ -126,34 +111,11 @@ class WrfcoinCORSConfig {
       return true;
     }
 
-    // SECURITY: Use explicit subdomain allowlist instead of wildcard patterns (Task 95.1)
-    // This prevents attacks from compromised or malicious subdomains
-    const ALLOWED_SUBDOMAINS = [
-      'app',
-      'api',
-      'dashboard',
-      'admin',
-      'bridge',
-      'explorer',
-      'staging',
-      'dev',
-    ];
-
-    // Build explicit patterns for allowed subdomains only
-    const allowedPatterns = ALLOWED_SUBDOMAINS.map(
-      sub => new RegExp(`^https:\\/\\/${sub}\\.wrfcoin\\.app$`)
+    // Any loopback port, in development only.
+    return (
+      this.environment === 'development' &&
+      /^http:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d+$/.test(origin)
     );
-
-    // Development localhost patterns (only in development)
-    if (this.environment === 'development') {
-      allowedPatterns.push(
-        /^http:\/\/localhost:\d+$/,
-        /^http:\/\/127\.0\.0\.1:\d+$/,
-        /^http:\/\/0\.0\.0\.0:\d+$/
-      );
-    }
-
-    return allowedPatterns.some(pattern => pattern.test(origin));
   }
 
   // Get CORS middleware
@@ -166,12 +128,7 @@ class WrfcoinCORSConfig {
     const strictOptions = {
       ...this.corsOptions,
       origin: (origin, callback) => {
-        // Only allow specific production origins for sensitive endpoints
-        const strictOrigins = [
-          'https://wrfcoin.app',
-          'https://www.wrfcoin.app',
-          'https://dashboard.wrfcoin.app',
-        ];
+        const strictOrigins = [...this.allowedOrigins];
 
         if (this.environment === 'development') {
           strictOrigins.push('http://localhost:3000', 'http://localhost:5000');
@@ -271,11 +228,11 @@ class WrfcoinCORSConfig {
         res.header(
           'Content-Security-Policy',
           `default-src 'self'; ` +
-            `script-src 'self' ${nonceDirective} https://cdn.wrfcoin.app; ` +
+            `script-src 'self' ${nonceDirective}; ` +
             `style-src 'self' ${nonceDirective} https://fonts.googleapis.com; ` +
             `font-src 'self' https://fonts.gstatic.com; ` +
             `img-src 'self' data: https:; ` +
-            `connect-src 'self' https://api.wrfcoin.app wss://api.wrfcoin.app; ` +
+            `connect-src 'self'; ` +
             `base-uri 'self'; ` +
             `form-action 'self';`
         );

@@ -110,8 +110,6 @@ class SuperEasyNodeDiscovery {
     // so a production misconfiguration refuses startup (backend#1236).
     const allowedOrigins = [
       ...resolveAllowedOrigins({ developmentDefaults: ['http://localhost:5000', 'http://localhost:4000'] }),
-      'https://wrfcoin.replit.app',
-      'https://78d83de6-3c2e-4513-8977-f64d83a9e3cb-00-33g6fqpn548lr.worf.replit.dev',
     ];
     this.app.use((req, res, next) => {
       const origin = req.headers.origin;

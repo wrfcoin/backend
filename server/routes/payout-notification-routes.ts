@@ -248,12 +248,19 @@ export function createPayoutNotificationRouter(deps: NotificationDeps = {}): exp
     if (lastTest.size > 10_000) lastTest.clear();
     lastTest.set(row.id, at);
     const siteUrl = process.env.PAYOUT_NOTIFY_SITE_URL?.trim() || 'https://wrfcoin.com';
-    const delivered = await deliverAll(await getPool(), deliverer, [row], {
+    let limited = false;
+    const sendTest: Deliverer = { deliver: async (sub, message) => {
+      const outcome = await deliverer.deliver(sub, message, 'test');
+      limited = outcome === 'limited';
+      return outcome;
+    } };
+    const delivered = await deliverAll(await getPool(), sendTest, [row], {
       title: 'WRFCoin test notification',
       body: `Notifications are on for ${row.address.slice(0, 6)}…${row.address.slice(-4)}. You will hear from us when it is paid.`,
       url: `${siteUrl.replace(/\/+$/, '')}/explore?address=${row.address}`,
       tag: 'test',
     });
+    if (limited) return fail(res, 429, 'NTFY_DAILY_LIMIT', 'The daily limit for ntfy messages is reached. Please try again tomorrow.');
     return res.json({ success: true, delivered: delivered === 1 });
   }, { login: true }));
 

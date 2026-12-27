@@ -142,8 +142,6 @@ const app = express();
 app.use(
   cors({
     origin: resolveAllowedOrigins({ developmentDefaults: [
-      'https://wrfcoin.replit.app',
-      'https://78d83de6-3c2e-4513-8977-f64d83a9e3cb-00-33g6fqpn548lr.worf.replit.dev',
       'http://localhost:5000',
       'http://0.0.0.0:5000',
     ] }),

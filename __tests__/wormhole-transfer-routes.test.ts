@@ -25,10 +25,12 @@ function makeApp(db: { execute: jest.Mock }) {
 describe('wormhole-transfer-routes', () => {
   const originalMode = process.env.WORMHOLE_TEST_MODE;
   const originalJwtSecret = process.env.JWT_SECRET;
+  const originalOperatorUrl = process.env.WORMHOLE_OPERATOR_API_URL;
   let authToken = '';
 
   beforeAll(() => {
     process.env.WORMHOLE_TEST_MODE = 'mock';
+    process.env.WORMHOLE_OPERATOR_API_URL = 'https://operator.example/unlock';
     process.env.JWT_SECRET = 'wormhole-test-secret';
     authToken = jwt.sign({ sub: 'test-user' }, process.env.JWT_SECRET, { expiresIn: '1h', issuer: 'wrfcoin-platform', audience: 'wrfcoin-api' });
   });
@@ -36,6 +38,8 @@ describe('wormhole-transfer-routes', () => {
   afterAll(() => {
     process.env.WORMHOLE_TEST_MODE = originalMode;
     process.env.JWT_SECRET = originalJwtSecret;
+    if (originalOperatorUrl === undefined) delete process.env.WORMHOLE_OPERATOR_API_URL;
+    else process.env.WORMHOLE_OPERATOR_API_URL = originalOperatorUrl;
   });
 
   beforeEach(() => {

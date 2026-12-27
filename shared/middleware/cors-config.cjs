@@ -13,10 +13,6 @@ const {
 } = require('../../server/utils/strict-cors-config.js');
 
 const DEFAULT_ALLOWED_ORIGINS = [
-  'https://wrfcoin.app',
-  'https://www.wrfcoin.app',
-  'https://api.wrfcoin.app',
-  'https://dashboard.wrfcoin.app',
   'http://localhost:3000',
   'http://localhost:5000',
   'http://localhost:4001',
@@ -28,11 +24,6 @@ const DEFAULT_ALLOWED_ORIGINS = [
 const ALLOWED_ORIGINS = resolveAllowedOrigins({
   developmentDefaults: DEFAULT_ALLOWED_ORIGINS,
 });
-
-// Dynamic subdomains of the platform domain only
-const ALLOWED_PATTERNS = [
-  /^https:\/\/[\w-]+\.wrfcoin\.app$/,
-];
 
 // Development localhost pattern
 const LOCALHOST_PATTERN = /^http:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d+$/;
@@ -58,13 +49,6 @@ function validateOrigin(origin) {
   // Direct match against allowed origins
   if (ALLOWED_ORIGINS.includes(origin)) {
     return origin;
-  }
-
-  // Pattern matching for dynamic subdomains
-  for (const pattern of ALLOWED_PATTERNS) {
-    if (pattern.test(origin)) {
-      return origin;
-    }
   }
 
   // Allow localhost with any port in development
