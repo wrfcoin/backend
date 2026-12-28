@@ -47,9 +47,13 @@ function vtecKey(p: any): string | null {
 /** null = an alert we do not send (other hazard, test, cancelled, over). A malformed one we would send throws. */
 export function parseWarning(feature: any, nowMs: number): OfficialWarning | null {
   const p = feature?.properties;
-  if (!p || typeof p.event !== 'string') throw new Error('unexpected alert shape');
+  if (!p || typeof p.event !== 'string' || !p.event.trim()) throw new Error('unexpected alert shape');
   const hazard = hazardOf(p.event);
-  if (!hazard || p.status !== 'Actual' || (p.messageType !== 'Alert' && p.messageType !== 'Update')) return null;
+  if (!hazard || ['Exercise', 'System', 'Test', 'Draft'].includes(p.status)) return null;
+  // Unexpected metadata on a supported event cannot certify an empty list.
+  if (p.status !== 'Actual') throw new Error('unexpected alert status');
+  if (['Cancel', 'Ack', 'Error'].includes(p.messageType)) return null;
+  if (p.messageType !== 'Alert' && p.messageType !== 'Update') throw new Error('unexpected message type');
   const id = text(p.id, 256);
   const endsAt = time(p.ends) ?? time(p.expires);
   if (!id || !endsAt) throw new Error('unexpected alert shape');
@@ -61,7 +65,7 @@ export function parseWarning(feature: any, nowMs: number): OfficialWarning | nul
   };
 }
 
-type FetchLike = (url: string, init: { headers: Record<string, string>; signal: AbortSignal; redirect: 'error' }) => Promise<{ status: number; json(): Promise<any> }>;
+type FetchLike = (url: string, init: { headers: Record<string, string>; signal: globalThis.AbortSignal; redirect: 'error' }) => Promise<{ status: number; json(): Promise<any> }>;
 export type ReadWarnings = (square: Square) => Promise<WarningRead>;
 
 const COVERAGE_TTL_MS = 24 * 3600_000;
@@ -72,7 +76,7 @@ export function createWarningReader(deps: { fetchImpl?: FetchLike; now?: () => n
   const now = deps.now ?? Date.now;
   const coverage = new Map<string, { until: number; covered: boolean }>();
   const get = (path: string) => fetchImpl(`${API}${path}`, {
-    redirect: 'error', signal: AbortSignal.timeout(10_000),
+    redirect: 'error', signal: globalThis.AbortSignal.timeout(10_000),
     headers: { 'User-Agent': 'WRFCoin area warnings (https://wrfcoin.com)', Accept: 'application/geo+json' },
   });
   return async square => {
@@ -91,7 +95,7 @@ export function createWarningReader(deps: { fetchImpl?: FetchLike; now?: () => n
     const r = await get(`/alerts/active?point=${point}`);
     if (r.status !== 200) throw new Error('NWS unavailable');
     const body = await r.json();
-    if (!Array.isArray(body?.features)) throw new Error('unexpected alert shape');
+    if (!Array.isArray(body?.features) || body.pagination?.next) throw new Error('unexpected alert shape');
     const byKey = new Map<string, OfficialWarning>();
     for (const f of body.features) {
       const w = parseWarning(f, now());
