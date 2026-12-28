@@ -72,7 +72,7 @@ function pool(existing?: { owner: string; metadata: Record<string, unknown> }, h
       if (sql.includes('COUNT(*)')) return { rows: [{ n: 0 }] };
       if (sql.includes('SELECT owner_address FROM weather_stations')) return { rows: existing ? [{ owner_address: existing.owner }] : [] };
       if (sql.includes('SELECT metadata FROM weather_stations')) return { rows: existing ? [{ metadata: existing.metadata }] : [] };
-      if (sql.includes("metadata->>'mac'") && heldBy) return { rows: [{ station_id: heldBy }] };
+      if (sql.includes('metadata->>\'mac\'') && heldBy) return { rows: [{ station_id: heldBy }] };
       return { rows: [] };
     }),
   };
@@ -176,8 +176,8 @@ describe('registerStation with provider ecowitt', () => {
     const { result, calls } = await register({}, { on: true, heldBy: 'pws-0000000000000001' });
     expect(result.status).toBe(409);
     expect(result.body.error).toBe('MAC_TAKEN');
-    const held = calls.find((c) => c.sql.includes("metadata->>'mac'"));
-    expect(held!.sql).toContain("IN ('ambient', 'ecowitt')");
+    const held = calls.find((c) => c.sql.includes('metadata->>\'mac\''));
+    expect(held!.sql).toContain('IN (\'ambient\', \'ecowitt\')');
   });
 
   it('switch ON: an existing Ambient station cannot be switched to Ecowitt (and back)', async () => {
@@ -233,7 +233,7 @@ describe('Ecowitt answers', () => {
         pressure: { relative: { time: '1765000130', unit: 'hPa', value: '1012.0' } },
       },
     };
-    expect(ecowittLatestObservationMs(answer)).toBe(1765000160 * 1000);
+    expect(ecowittLatestObservationMs(answer, 1765000160 * 1000)).toBe(1765000160 * 1000);
     expect(ecowittLatestObservationMs({ code: 0, data: [] })).toBeNull();
     expect(ecowittLatestObservationMs(badKeyAnswer)).toBeNull();
   });
@@ -255,8 +255,8 @@ describe('collector roster for Ecowitt', () => {
     const seen: string[] = [];
     const roster = await listCollectorRoster({ query: async (sql) => { seen.push(sql); return { rows: [rosterRow()] }; } }, ENC_KEY, 'ecowitt');
     expect(seen[0]).toBe(ECOWITT_COLLECTOR_ROSTER_SQL);
-    expect(ECOWITT_COLLECTOR_ROSTER_SQL).toContain("c.provider = 'ecowitt'");
-    expect(ECOWITT_COLLECTOR_ROSTER_SQL).toContain("lower(btrim(w.metadata->>'provider')) = 'ecowitt'");
+    expect(ECOWITT_COLLECTOR_ROSTER_SQL).toContain('c.provider = \'ecowitt\'');
+    expect(ECOWITT_COLLECTOR_ROSTER_SQL).toContain('lower(btrim(w.metadata->>\'provider\')) = \'ecowitt\'');
     expect(roster.provider).toBe('ecowitt');
     expect(roster.stations[0]).toMatchObject({ provider: 'ecowitt', mac: MAC, latitude: 45, longitude: -93.3, apiKey: 'owner-api-key', appKey: 'owner-application-key' });
   });
@@ -265,14 +265,14 @@ describe('collector roster for Ecowitt', () => {
     const seen: string[] = [];
     const roster = await listCollectorRoster({ query: async (sql) => { seen.push(sql); return { rows: [] }; } }, ENC_KEY);
     expect(seen[0]).toBe(COLLECTOR_ROSTER_SQL);
-    expect(COLLECTOR_ROSTER_SQL).toContain("c.provider = 'ambient'");
+    expect(COLLECTOR_ROSTER_SQL).toContain('c.provider = \'ambient\'');
     expect(Object.keys(roster)).toEqual(['version', 'stations', 'skipped']);
   });
 
   it('the legacy credentials list returns Ambient keys only (an Ecowitt key never reaches the Ambient collector)', async () => {
     const seen: string[] = [];
     await listStationCredentials({ query: async (sql: string) => { seen.push(sql); return { rows: [] }; } }, ENC_KEY);
-    expect(seen[0]).toContain("WHERE c.provider = 'ambient'");
+    expect(seen[0]).toContain('WHERE c.provider = \'ambient\'');
   });
 });
 
@@ -316,6 +316,26 @@ describe('website export with Ecowitt stations', () => {
     await expect(checker(realTime(1), 500).check(row())).resolves.toEqual({ kind: 'unreachable' });
   });
 
+  it('an ancillary sensor or an unusable outdoor value cannot qualify a station for export', async () => {
+    const current = realTime(1).data.outdoor.temperature;
+    for (const data of [
+      { ...realTime(1500).data, indoor: { temperature: current } },
+      { outdoor: { temperature: { ...current, value: null } } },
+      { outdoor: { temperature: { ...current, unit: 'unknown' } } },
+      { rainfall: { hourly: { ...current, unit: 'mm' } } },
+    ]) {
+      await expect(checker({ code: 0, data }).check(row())).resolves.toEqual({ kind: 'stale' });
+    }
+  });
+
+  it('ignores future fields while keeping usable measurements and the 24-hour reporting limit', async () => {
+    await expect(checker(realTime(-1)).check(row())).resolves.toEqual({ kind: 'stale' });
+    const mixed = { ...realTime(12).data, pressure: { relative: { time: String(NOW / 1000 + 1), unit: 'hPa', value: '1000' } } };
+    await expect(checker({ code: 0, data: mixed }).check(row())).resolves.toEqual({ kind: 'fresh', ageMinutes: 12 });
+    await expect(checker(realTime(1440)).check(row())).resolves.toEqual({ kind: 'fresh', ageMinutes: 1440 });
+    await expect(checker(realTime(1441)).check(row())).resolves.toEqual({ kind: 'stale' });
+  });
+
   it('the dispatcher sends Ecowitt rows to Ecowitt and everything else to Ambient', async () => {
     const ambient: ProviderChecker = jest.fn(async () => ({ kind: 'fresh' as const, ageMinutes: 1 }));
     const ecowitt: ProviderChecker = jest.fn(async () => ({ kind: 'fresh' as const, ageMinutes: 2 }));
@@ -333,7 +353,7 @@ describe('website export with Ecowitt stations', () => {
     expect(seen[0]).toBe(SELECT_READY_WEBSITE_STATIONS_SQL);
     expect(seen[1]).toBe(SELECT_READY_WEBSITE_STATIONS_ECOWITT_SQL);
     expect(SELECT_READY_WEBSITE_STATIONS_ECOWITT_SQL).not.toBe(SELECT_READY_WEBSITE_STATIONS_SQL);
-    expect(SELECT_READY_WEBSITE_STATIONS_ECOWITT_SQL).toContain("c.provider IN ('ambient', 'ecowitt')");
+    expect(SELECT_READY_WEBSITE_STATIONS_ECOWITT_SQL).toContain('c.provider IN (\'ambient\', \'ecowitt\')');
     expect(SELECT_READY_WEBSITE_STATIONS_ECOWITT_SQL).toContain('AS provider');
     expect(off[0].provider).toBeUndefined();
     expect(on[0].provider).toBe('ecowitt');
@@ -358,7 +378,7 @@ describe('review fixes (Codex CHANGES on #130)', () => {
   });
 
   it('a stalled device-list answer times out instead of holding the request', async () => {
-    const stalled = jest.fn((_url: string, init?: { signal?: AbortSignal }) => new Promise((_resolve, reject) => {
+    const stalled = jest.fn((_url: string, init?: { signal?: globalThis.AbortSignal }) => new Promise((_resolve, reject) => {
       init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
     })) as unknown as FetchLike;
     const started = Date.now();
