@@ -43,6 +43,11 @@ describe('which alerts count', () => {
     expect(parseWarning(alert(), Date.parse('2026-07-01T14:00:00Z'))).not.toBeNull();
     for (const over of [{ status: 'Test' }, { messageType: 'Cancel' }, { ends: '2026-07-01T11:59:00Z' }]) expect(parseWarning(alert(over), NOW)).toBeNull();
     expect(() => parseWarning(alert({ ends: null, expires: null }), NOW)).toThrow();
+    for (const invalid of ['0', '2026-02-30T11:00:00Z', '2026-07-01', '2026-07-01T11:00:00']) {
+      expect(() => parseWarning(alert({ ends: null, expires: invalid }), NOW)).toThrow();
+      expect(() => parseWarning(alert({ ends: invalid }), NOW)).toThrow();
+    }
+    expect(parseWarning(alert({ ends: '2026-07-01T14:00:00+01:00' }), NOW)?.endsAt).toBe('2026-07-01T13:00:00.000Z');
   });
 });
 

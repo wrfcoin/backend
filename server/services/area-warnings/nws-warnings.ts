@@ -35,7 +35,15 @@ const API = 'https://api.weather.gov';
 /** The public page for the square's centre: the official text, times and advice. */
 export const officialUrl = (s: Square) => `https://forecast.weather.gov/MapClick.php?lat=${s.lat.toFixed(1)}&lon=${s.lon.toFixed(1)}`;
 
-const time = (v: unknown) => (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? new Date(v).toISOString() : null);
+// Date.parse alone accepts numeric strings and normalizes impossible calendar days.
+function isWarningTime(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const match = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  if (!match || !Number.isFinite(Date.parse(value))) return false;
+  return new Date(match[1] + 'T00:00:00Z').toISOString().slice(0, 10) === match[1];
+}
+
+const time = (v: unknown) => (isWarningTime(v) ? new Date(v).toISOString() : null);
 const text = (v: unknown, max: number) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '');
 
 /** "/O.CON.KXXX.FF.W.0012.…/" -> office, phenomenon, significance and event number, which updates share. */
@@ -55,7 +63,8 @@ export function parseWarning(feature: any, nowMs: number): OfficialWarning | nul
   if (['Cancel', 'Ack', 'Error'].includes(p.messageType)) return null;
   if (p.messageType !== 'Alert' && p.messageType !== 'Update') throw new Error('unexpected message type');
   const id = text(p.id, 256);
-  const endsAt = time(p.ends) ?? time(p.expires);
+  // Only a missing end may fall back to the message expiry.
+  const endsAt = time(p.ends ?? p.expires);
   if (!id || !endsAt) throw new Error('unexpected alert shape');
   if (Date.parse(endsAt) <= nowMs) return null;
   return {
