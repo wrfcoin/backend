@@ -113,7 +113,7 @@ export function parseEcowittDeviceList(payload: unknown): EcowittDevice[] | null
 
 export type EcowittFetch = (
   url: string,
-  init?: { method?: string; headers?: Record<string, string>; signal?: AbortSignal; redirect?: 'error' }
+  init?: { method?: string; headers?: Record<string, string>; signal?: globalThis.AbortSignal; redirect?: 'error' }
 ) => Promise<{
   ok: boolean;
   status: number;
@@ -178,7 +178,7 @@ export async function verifyEcowittKey(
   const maxBytes = options.maxBytes ?? ECOWITT_MAX_BODY_BYTES;
   const maxPages = Math.min(options.maxPages ?? ECOWITT_MAX_PAGES, ECOWITT_MAX_PAGES);
   // One deadline for every page: a slow or stalled provider never holds the request past it.
-  const controller = new AbortController();
+  const controller = new globalThis.AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => {
@@ -218,26 +218,33 @@ export async function verifyEcowittKey(
 }
 
 /**
- * The newest observation time (ms since the epoch) in a `device/real_time`
+ * The newest usable outdoor measurement time (ms since the epoch) in a `device/real_time`
  * answer, or null when the answer is not a success or holds no usable time.
  * Ecowitt stamps every value with its own `time` (unix seconds, as a string).
  */
-export function ecowittLatestObservationMs(payload: unknown): number | null {
+export function ecowittLatestObservationMs(payload: unknown, nowMs = Date.now()): number | null {
   if (!isSuccess(payload)) return null;
   const data = payload.data;
   if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  // Match the collector's primary observation fields and units. A recent
+  // console, indoor sensor or rain counter alone cannot establish reporting.
+  const groups = data as Record<string, Record<string, Record<string, unknown>>>;
+  const fields: Array<[string, string, string[]]> = [
+    ['outdoor', 'temperature', ['°c', '°f']],
+    ['outdoor', 'humidity', ['%']],
+    ['pressure', 'relative', ['hpa', 'inhg', 'mmhg']],
+    ['pressure', 'absolute', ['hpa', 'inhg', 'mmhg']],
+    ['wind', 'wind_speed', ['m/s', 'mph']],
+  ];
   let newest: number | null = null;
-  const visit = (node: unknown, depth: number): void => {
-    if (!node || typeof node !== 'object' || depth > 3) return;
-    for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
-      if (key === 'time') {
-        const secs = finiteOrNull(value);
-        if (secs !== null && secs > 0) newest = Math.max(newest ?? 0, secs * 1000);
-      } else {
-        visit(value, depth + 1);
-      }
+  for (const [group, name, units] of fields) {
+    const field = groups[group]?.[name];
+    if (typeof field?.unit !== 'string' || finiteOrNull(field.value) === null) continue;
+    const unit = field.unit.trim().toLowerCase().replace('℃', '°c').replace('℉', '°f');
+    const secs = finiteOrNull(field.time);
+    if (units.includes(unit) && secs !== null && Number.isSafeInteger(secs) && secs > 0 && secs * 1000 <= nowMs) {
+      newest = Math.max(newest ?? 0, secs * 1000);
     }
-  };
-  visit(data, 0);
+  }
   return newest;
 }

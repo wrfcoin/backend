@@ -300,12 +300,12 @@ export const SELECT_READY_WEBSITE_STATIONS_SQL = `SELECT r.station_id, r.owner_a
  */
 export const SELECT_READY_WEBSITE_STATIONS_ECOWITT_SQL = SELECT_READY_WEBSITE_STATIONS_SQL
   .replace(
-    "w.metadata->>'mac' AS mac,",
-    "w.metadata->>'mac' AS mac, lower(btrim(COALESCE(w.metadata->>'provider', 'ambient'))) AS provider,",
+    'w.metadata->>\'mac\' AS mac,',
+    'w.metadata->>\'mac\' AS mac, lower(btrim(COALESCE(w.metadata->>\'provider\', \'ambient\'))) AS provider,',
   )
   .replace(
-    "c.provider = 'ambient'",
-    "c.provider = lower(btrim(COALESCE(w.metadata->>'provider', 'ambient'))) AND c.provider IN ('ambient', 'ecowitt')",
+    'c.provider = \'ambient\'',
+    'c.provider = lower(btrim(COALESCE(w.metadata->>\'provider\', \'ambient\'))) AND c.provider IN (\'ambient\', \'ecowitt\')',
   );
 
 /** Read-only. Waiting stations that are NOT ready, with the first rule each one fails. For the report only. */
@@ -489,7 +489,7 @@ export const PROVIDER_MAX_BODY_BYTES = 1024 * 1024;
  */
 export type ProviderFetch = (
   url: string,
-  init: { method: 'GET'; signal: AbortSignal; redirect: 'error' },
+  init: { method: 'GET'; signal: globalThis.AbortSignal; redirect: 'error' },
 ) => Promise<{ ok: boolean; status: number; text: (maxBytes: number) => Promise<string> }>;
 
 interface FetchLikeResponse {
@@ -506,7 +506,7 @@ interface FetchLikeResponse {
  * passes the cap.
  */
 export function cappedProviderFetch(
-  fetchImpl: (url: string, init: { method: 'GET'; signal: AbortSignal; redirect: 'error' }) => Promise<FetchLikeResponse>,
+  fetchImpl: (url: string, init: { method: 'GET'; signal: globalThis.AbortSignal; redirect: 'error' }) => Promise<FetchLikeResponse>,
 ): ProviderFetch {
   return async (url, init) => {
     const res = await fetchImpl(url, init);
@@ -580,7 +580,7 @@ export function ambientProviderChecker(deps: {
       if (wait > 0) await deps.sleep(wait);
     }
     lastStart = now();
-    const controller = new AbortController();
+    const controller = new globalThis.AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let payload: unknown;
     try {
@@ -640,7 +640,7 @@ export function ecowittProviderChecker(deps: Parameters<typeof ambientProviderCh
       if (wait > 0) await deps.sleep(wait);
     }
     lastStart = now();
-    const controller = new AbortController();
+    const controller = new globalThis.AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let payload: unknown;
     try {
@@ -656,9 +656,10 @@ export function ecowittProviderChecker(deps: Parameters<typeof ambientProviderCh
     }
     const code = (payload as { code?: unknown } | null)?.code;
     if (code !== 0 && code !== '0') return { kind: 'unreachable' };
-    const stamp = ecowittLatestObservationMs(payload);
+    // The collector ignores future fields, even within a few seconds of the local clock.
     const at = now();
-    if (stamp === null || stamp > at + 5 * 60_000) return { kind: 'stale' };
+    const stamp = ecowittLatestObservationMs(payload, at);
+    if (stamp === null) return { kind: 'stale' };
     const ageMs = Math.max(0, at - stamp);
     if (ageMs > RECENT_OBSERVATION_HOURS * 3_600_000) return { kind: 'stale' };
     return { kind: 'fresh', ageMinutes: Math.floor(ageMs / 60_000) };
