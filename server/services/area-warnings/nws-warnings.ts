@@ -35,7 +35,15 @@ const API = 'https://api.weather.gov';
 /** The public page for the square's centre: the official text, times and advice. */
 export const officialUrl = (s: Square) => `https://forecast.weather.gov/MapClick.php?lat=${s.lat.toFixed(1)}&lon=${s.lon.toFixed(1)}`;
 
-const time = (v: unknown) => (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? new Date(v).toISOString() : null);
+// Date.parse alone accepts numeric strings and normalizes impossible calendar days.
+function isWarningTime(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const match = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  if (!match || !Number.isFinite(Date.parse(value))) return false;
+  return new Date(match[1] + 'T00:00:00Z').toISOString().slice(0, 10) === match[1];
+}
+
+const time = (v: unknown) => (isWarningTime(v) ? new Date(v).toISOString() : null);
 const text = (v: unknown, max: number) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '');
 
 /** "/O.CON.KXXX.FF.W.0012.…/" -> office, phenomenon, significance and event number, which updates share. */
@@ -47,11 +55,16 @@ function vtecKey(p: any): string | null {
 /** null = an alert we do not send (other hazard, test, cancelled, over). A malformed one we would send throws. */
 export function parseWarning(feature: any, nowMs: number): OfficialWarning | null {
   const p = feature?.properties;
-  if (!p || typeof p.event !== 'string') throw new Error('unexpected alert shape');
+  if (!p || typeof p.event !== 'string' || !p.event.trim()) throw new Error('unexpected alert shape');
   const hazard = hazardOf(p.event);
-  if (!hazard || p.status !== 'Actual' || (p.messageType !== 'Alert' && p.messageType !== 'Update')) return null;
+  if (!hazard || ['Exercise', 'System', 'Test', 'Draft'].includes(p.status)) return null;
+  // Unexpected metadata on a supported event cannot certify an empty list.
+  if (p.status !== 'Actual') throw new Error('unexpected alert status');
+  if (['Cancel', 'Ack', 'Error'].includes(p.messageType)) return null;
+  if (p.messageType !== 'Alert' && p.messageType !== 'Update') throw new Error('unexpected message type');
   const id = text(p.id, 256);
-  const endsAt = time(p.ends) ?? time(p.expires);
+  // Only a missing end may fall back to the message expiry.
+  const endsAt = time(p.ends ?? p.expires);
   if (!id || !endsAt) throw new Error('unexpected alert shape');
   if (Date.parse(endsAt) <= nowMs) return null;
   return {
@@ -61,7 +74,7 @@ export function parseWarning(feature: any, nowMs: number): OfficialWarning | nul
   };
 }
 
-type FetchLike = (url: string, init: { headers: Record<string, string>; signal: AbortSignal; redirect: 'error' }) => Promise<{ status: number; json(): Promise<any> }>;
+type FetchLike = (url: string, init: { headers: Record<string, string>; signal: globalThis.AbortSignal; redirect: 'error' }) => Promise<{ status: number; json(): Promise<any> }>;
 export type ReadWarnings = (square: Square) => Promise<WarningRead>;
 
 const COVERAGE_TTL_MS = 24 * 3600_000;
@@ -72,7 +85,7 @@ export function createWarningReader(deps: { fetchImpl?: FetchLike; now?: () => n
   const now = deps.now ?? Date.now;
   const coverage = new Map<string, { until: number; covered: boolean }>();
   const get = (path: string) => fetchImpl(`${API}${path}`, {
-    redirect: 'error', signal: AbortSignal.timeout(10_000),
+    redirect: 'error', signal: globalThis.AbortSignal.timeout(10_000),
     headers: { 'User-Agent': 'WRFCoin area warnings (https://wrfcoin.com)', Accept: 'application/geo+json' },
   });
   return async square => {
@@ -91,7 +104,7 @@ export function createWarningReader(deps: { fetchImpl?: FetchLike; now?: () => n
     const r = await get(`/alerts/active?point=${point}`);
     if (r.status !== 200) throw new Error('NWS unavailable');
     const body = await r.json();
-    if (!Array.isArray(body?.features)) throw new Error('unexpected alert shape');
+    if (!Array.isArray(body?.features) || body.pagination?.next) throw new Error('unexpected alert shape');
     const byKey = new Map<string, OfficialWarning>();
     for (const f of body.features) {
       const w = parseWarning(f, now());

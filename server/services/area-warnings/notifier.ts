@@ -6,7 +6,8 @@
  * only temporarily unavailable the record is taken back and the next pass tries again while it is in force.
  * A square that could not be read is skipped and counted: silence is never sent as an all-clear.
  *
- * Browser push only, unless an operator also gives warnings their own ntfy server (areaWarningChannels).
+ * Browser push needs AREA_WARNINGS_WEB_PUSH_ENABLED=true in addition to the shared VAPID settings.
+ * The optional ntfy channel needs its own switch and a dedicated server.
  *
  * OFF unless AREA_WARNINGS_ENABLED=true. Needs migration 0056. Never logs a square, endpoint or topic.
  */
@@ -25,11 +26,12 @@ const SENT_RETENTION_DAYS = 90;
 /** The longest a push service has to keep a message (RFC 8030 leaves it to the service; they stop at 4 weeks). */
 const MAX_PUSH_TTL_SEC = 28 * 24 * 3600;
 
-/** Where warnings may be sent: browser push. ntfy needs its own server; there is no default. */
+/** Both warning channels require separate opt-in, independent of payout settings. */
 export function areaWarningChannels(env: Record<string, string | undefined> = process.env): ChannelConfig {
   const server = env.AREA_WARNINGS_NTFY_ENABLED === 'true' ? parseNtfyServer(env.AREA_WARNINGS_NTFY_SERVER?.trim() ?? '') : null;
   const publicServer = server !== null && isPublicNtfy(server);
-  return { webPush: channelConfig(env).webPush, ntfyServer: publicServer ? null : server };
+  const webPush = env.AREA_WARNINGS_WEB_PUSH_ENABLED === 'true' ? channelConfig(env).webPush : null;
+  return { webPush, ntfyServer: publicServer ? null : server };
 }
 
 interface Sub extends DeliveryTarget { id: string; hazards: Hazard[] }
@@ -54,7 +56,7 @@ async function withClient<T>(pool: Pool, fn: (c: Client) => Promise<T>): Promise
   try { return await fn(client); } finally { client.release(); }
 }
 
-export async function runAreaWarningsOnce(o: { pool: Pool; read: ReadWarnings; deliverer: Deliverer; sleep?: (ms: number) => Promise<void>; now?: () => number }) {
+export async function runAreaWarningsOnce(o: { channels?: ChannelConfig; pool: Pool; read: ReadWarnings; deliverer: Deliverer; sleep?: (ms: number) => Promise<void>; now?: () => number }) {
   const now = o.now ?? Date.now;
   const sleep = o.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
   const q = (sql: string, params: unknown[] = []) => withClient(o.pool, async c => (await c.query(sql, params as any[])).rows);
@@ -74,6 +76,8 @@ export async function runAreaWarningsOnce(o: { pool: Pool; read: ReadWarnings; d
     const subs: Sub[] = await q(`SELECT id::text AS id, hazards, channel, target, p256dh, auth FROM area_warning_subscriptions
       WHERE lat_e1=$1 AND lon_e1=$2 AND consecutive_failures<$3 ORDER BY created_at`, [row.lat_e1, row.lon_e1, MAX_CONSECUTIVE_FAILURES]);
     for (const sub of subs) {
+      // Pausing one channel must not count as a delivery failure or evict its subscribers.
+      if (o.channels && !(sub.channel === 'webpush' ? o.channels.webPush : o.channels.ntfyServer)) continue;
       for (const w of warnings.filter(x => sub.hazards.includes(x.hazard))) {
         // An update may carry a new key: it is not news if a message it replaces was already sent.
         const claimed = await q(`INSERT INTO area_warning_sent (subscription_id, warning_key)
@@ -105,6 +109,8 @@ export async function runAreaWarningsOnce(o: { pool: Pool; read: ReadWarnings; d
 let active = false;
 export async function startAreaWarningNotifier(options: { logger?: { info(m: string, meta?: any): void; warn(m: string, meta?: any): void } } = {}): Promise<boolean> {
   if (!areaWarningsEnabled() || active) return active;
+  const initial = areaWarningChannels();
+  if (!initial.webPush && !initial.ntfyServer) return false;
   const { pool } = await import('../../../database/db.js');
   const read = createWarningReader();
   const deliverer = createDeliverer({ config: () => areaWarningChannels() });
@@ -112,7 +118,7 @@ export async function startAreaWarningNotifier(options: { logger?: { info(m: str
     const channels = areaWarningChannels();
     // With nowhere to send, a pass would only count failures against people.
     if (!channels.webPush && !channels.ntfyServer) options.logger?.warn('Area warning pass skipped: no channel is set up');
-    else try { options.logger?.info('Area warning pass', await runAreaWarningsOnce({ pool: pool as unknown as Pool, read, deliverer })); }
+    else try { options.logger?.info('Area warning pass', await runAreaWarningsOnce({ channels, pool: pool as unknown as Pool, read, deliverer })); }
     catch { options.logger?.warn('Area warning pass failed'); }
     setTimeout(() => { void tick(); }, PASS_INTERVAL_MS).unref?.();
   };

@@ -21,7 +21,7 @@ const alert = (over: Record<string, unknown> = {}) => ({ properties: {
 } });
 
 const NTFY_ON = { AREA_WARNINGS_NTFY_ENABLED: 'true', AREA_WARNINGS_NTFY_SERVER: 'https://ntfy.example.org' };
-const VAPID = { WEB_PUSH_VAPID_PUBLIC_KEY: 'B'.repeat(87), WEB_PUSH_VAPID_PRIVATE_KEY: 'c'.repeat(43) };
+const VAPID = { AREA_WARNINGS_WEB_PUSH_ENABLED: 'true', WEB_PUSH_VAPID_PUBLIC_KEY: 'B'.repeat(87), WEB_PUSH_VAPID_PRIVATE_KEY: 'c'.repeat(43) };
 const NAMES = ['AREA_WARNINGS_ENABLED', 'PAYOUT_NOTIFY_NTFY_SERVER', ...Object.keys(NTFY_ON), ...Object.keys(VAPID)];
 const saved = NAMES.map(n => process.env[n]);
 beforeEach(() => { for (const n of NAMES) delete process.env[n]; Object.assign(process.env, NTFY_ON, { AREA_WARNINGS_ENABLED: 'true' }); });
@@ -43,10 +43,30 @@ describe('which alerts count', () => {
     expect(parseWarning(alert(), Date.parse('2026-07-01T14:00:00Z'))).not.toBeNull();
     for (const over of [{ status: 'Test' }, { messageType: 'Cancel' }, { ends: '2026-07-01T11:59:00Z' }]) expect(parseWarning(alert(over), NOW)).toBeNull();
     expect(() => parseWarning(alert({ ends: null, expires: null }), NOW)).toThrow();
+    for (const invalid of ['0', '2026-02-30T11:00:00Z', '2026-07-01', '2026-07-01T11:00:00']) {
+      expect(() => parseWarning(alert({ ends: null, expires: invalid }), NOW)).toThrow();
+      expect(() => parseWarning(alert({ ends: invalid }), NOW)).toThrow();
+    }
+    expect(parseWarning(alert({ ends: '2026-07-01T14:00:00+01:00' }), NOW)?.endsAt).toBe('2026-07-01T13:00:00.000Z');
   });
 });
 
+test('a payout push configuration alone does not offer weather push', () => {
+  const { AREA_WARNINGS_WEB_PUSH_ENABLED: _flag, ...shared } = VAPID;
+  expect(areaWarningChannels(shared).webPush).toBeNull();
+  expect(areaWarningChannels({ ...shared, AREA_WARNINGS_WEB_PUSH_ENABLED: '1' }).webPush).toBeNull();
+  expect(areaWarningChannels(VAPID).webPush).toBeTruthy();
+});
+
 describe('reading the weather service', () => {
+  test.each([
+    { features: [alert({ status: null })] },
+    { features: [alert({ messageType: '?' })] },
+    { features: [alert({ event: ' ' })] },
+    { features: [], pagination: { next: 'https://example.invalid' } },
+  ])('reject an incomplete alert answer %#', async body => {
+    await expect(reader(200, { status: 200, body }).read()).rejects.toThrow();
+  });
   const reader = (points: number, alerts: { status: number; body?: unknown }) => {
     const urls: string[] = [];
     const read = createWarningReader({ now: () => NOW, fetchImpl: async url => {
@@ -189,6 +209,22 @@ test.each([['deferred', 0], ['limited', 0], ['failed', 1]] as const)('a warning 
   expect(summary).toMatchObject({ sent: 0, deferred: 1 - failures, failed: failures });
   expect(sqls.filter(q => q.startsWith('DELETE FROM area_warning_sent WHERE subscription_id'))).toHaveLength(1);
   expect(sqls.filter(q => q.includes('consecutive_failures+1'))).toHaveLength(failures);
+});
+
+test('a paused channel does not consume a warning or count against the subscription', async () => {
+  const query = async (sql: string) => {
+    if (sql.startsWith('SELECT DISTINCT')) return { rows: [{ lat_e1: 100, lon_e1: -1401 }] };
+    if (sql.startsWith('SELECT id')) return { rows: [{ id: '1', hazards: [warning.hazard], channel: 'webpush' }] };
+    if (sql.startsWith('DELETE FROM area_warning_sent WHERE sent_at')) return { rows: [] };
+    throw new Error('unexpected write to a paused subscription');
+  };
+  const pool = { connect: async () => ({ query, release: () => {} }) };
+  const deliver = jest.fn(async () => 'failed' as const);
+  const summary = await runAreaWarningsOnce({
+    pool: pool as any, channels: areaWarningChannels(NTFY_ON), read: async () => covered(), deliverer: { deliver },
+  });
+  expect(summary).toMatchObject({ squares: 1, failed: 0, sent: 0 });
+  expect(deliver).not.toHaveBeenCalled();
 });
 
 const url = process.env.BACKFILL_TEST_PG_URL;
