@@ -159,6 +159,8 @@ const REFUSALS: Record<string, string> = {
   OWNER_TX_BODY_EMPTY: 'nothing to submit',
   OWNER_TX_BODY_FORM: 'the request form is not accepted by the node',
   OWNER_TX_KIND_MISMATCH: 'the kind does not match the payload',
+  SP_STATION_UPGRADED_RECIPIENT: 'this wallet has already upgraded to post-quantum signing and cannot receive a weather station or pending recovery',
+  SP_STATION_OWNER_UPGRADE_REFUSED: 'this wallet owns a weather station or is named on a pending recovery and cannot upgrade to post-quantum signing yet',
   MEMPOOL_REJECTED: 'the node mempool refused the transaction (duplicate or full)',
 };
 

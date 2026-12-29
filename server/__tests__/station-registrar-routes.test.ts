@@ -313,4 +313,26 @@ describe('station registrar proxy', () => {
     expect(upstream).not.toHaveBeenCalled();
     expect(lookups).toEqual([]);
   });
+
+  it('relays SP_STATION_UPGRADED_RECIPIENT as a permanent refusal on POST and status GET', async () => {
+    upstream.mockImplementation(async () => reply(422, { ok: false, error: { code: 'SP_STATION_UPGRADED_RECIPIENT' } }));
+    const app = makeApp();
+    const posted = await request(app).post('/api/station-registrar/requests').send(row());
+    expect(posted.status).toBe(422);
+    expect(posted.body.error.code).toBe('SP_STATION_UPGRADED_RECIPIENT');
+    expect(posted.body.error.message).toMatch(/already upgraded to post-quantum signing/i);
+    expect(posted.body.error.message).not.toMatch(/temporarily unavailable/i);
+
+    upstream.mockImplementation(async () => reply(200, {
+      ok: true,
+      data: { stationId: STATION, status: 'refused', code: 'SP_STATION_UPGRADED_RECIPIENT' },
+    }));
+    const status = await request(app).get(`/api/station-registrar/requests/${STATION}`);
+    expect(status.status).toBe(200);
+    expect(status.body.data).toEqual({
+      stationId: STATION,
+      status: 'refused',
+      code: 'SP_STATION_UPGRADED_RECIPIENT',
+    });
+  });
 });
