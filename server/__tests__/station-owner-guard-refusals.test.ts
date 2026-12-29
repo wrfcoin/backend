@@ -36,13 +36,13 @@ function transferPayload() {
   };
 }
 
-function makeApp(nodeCode: string) {
+function makeApp(nodeCode: string, callerWallet: string = OWNER) {
   const app = express();
   app.use(express.json({ verify: captureOwnerActionRawBody }));
   app.use('/api', createStationOwnerRouter({
     db: { execute: async () => ({ rows: [{ station_id: STATION_ID, alias: ALIAS }] }) },
     now: () => NOW,
-    walletOf: () => OWNER,
+    walletOf: () => callerWallet,
     isOperator: () => true,
     chainIdentity: () => ({ chainId: '777', networkId: 'testnet' }),
     fetchCore4Json: async () => ({
@@ -54,15 +54,36 @@ function makeApp(nodeCode: string) {
   return app;
 }
 
+function recoveryExecutePayload() {
+  return {
+    tx_kind: 'station_owner_recovery_execute_v1',
+    station_id: STATION_ID,
+    recovery_nonce: 0,
+  };
+}
+
 describe('station-owner-routes guard refusals', () => {
-  it('maps SP_STATION_UPGRADED_RECIPIENT to a permanent plain-language message', async () => {
-    const res = await request(makeApp('SP_STATION_UPGRADED_RECIPIENT'))
+  it('names the receiving wallet for SP_STATION_UPGRADED_RECIPIENT when sender or recipient submits a transfer', async () => {
+    for (const caller of [OWNER, OTHER]) {
+      const res = await request(makeApp('SP_STATION_UPGRADED_RECIPIENT', caller))
+        .post(`/api/stations/${ALIAS}/owner-actions`)
+        .send({ kind: 'transfer', payload: transferPayload() });
+      expect(res.status).toBe(422);
+      expect(res.body.error.code).toBe('SP_STATION_UPGRADED_RECIPIENT');
+      expect(res.body.error.message).toMatch(/^The receiving wallet has already upgraded to post-quantum signing/i);
+      expect(res.body.error.message).not.toMatch(/this wallet has already upgraded/i);
+      expect(res.body.error.message).not.toMatch(/rejected the transaction|temporarily unavailable/i);
+    }
+  });
+
+  it('names the receiving wallet for SP_STATION_UPGRADED_RECIPIENT on recovery execute', async () => {
+    const res = await request(makeApp('SP_STATION_UPGRADED_RECIPIENT', OTHER))
       .post(`/api/stations/${ALIAS}/owner-actions`)
-      .send({ kind: 'transfer', payload: transferPayload() });
+      .send({ kind: 'recovery_execute', payload: recoveryExecutePayload() });
     expect(res.status).toBe(422);
     expect(res.body.error.code).toBe('SP_STATION_UPGRADED_RECIPIENT');
-    expect(res.body.error.message).toMatch(/already upgraded to post-quantum signing/i);
-    expect(res.body.error.message).not.toMatch(/rejected the transaction|temporarily unavailable/i);
+    expect(res.body.error.message).toMatch(/^The receiving wallet has already upgraded to post-quantum signing/i);
+    expect(res.body.error.message).not.toMatch(/this wallet has already upgraded/i);
   });
 
   it('maps SP_STATION_OWNER_UPGRADE_REFUSED to a permanent plain-language message', async () => {
