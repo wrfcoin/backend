@@ -58,6 +58,30 @@ function chainCycle(overrides: Record<string, unknown> = {}) {
 }
 
 describe("station reward progress evidence projection", () => {
+  const keys = ["WRFCOIN_CHAIN_ID", "WRFCOIN_NETWORK_ID", "WRFCOIN_GENESIS_HASH"];
+  const saved = keys.map(key => process.env[key]);
+  beforeEach(() => {
+    Object.assign(process.env, { WRFCOIN_CHAIN_ID: "777", WRFCOIN_NETWORK_ID: "testnet",
+      WRFCOIN_GENESIS_HASH: "b".repeat(64) });
+  });
+  afterEach(() => keys.forEach((key, i) => {
+    if (saved[i] === undefined) delete process.env[key];
+    else process.env[key] = saved[i];
+  }));
+
+  it("binds unpinned local cycles to explicit 888/testnet and omits any genesis claim", () => {
+    const cycle = chainCycle({ chain_id: "888" });
+    process.env.WRFCOIN_CHAIN_ID = "888";
+    delete process.env.WRFCOIN_GENESIS_HASH;
+    expect(projectStationRewardProgress(STATION, cycle, NOW)).toMatchObject({
+      state: "VERIFYING", chain: { chainId: "888", networkId: "testnet", genesisHash: null },
+    });
+    expect(projectStationRewardProgress(STATION, chainCycle(), NOW).state).toBe("UNKNOWN");
+    delete process.env.WRFCOIN_CHAIN_ID;
+    delete process.env.WRFCOIN_NETWORK_ID;
+    expect(projectStationRewardProgress(STATION, cycle, NOW).state).toBe("UNKNOWN");
+  });
+
   it("registration without a cycle remains awaiting observation with no reward", () => {
     const progress = projectStationRewardProgress(STATION, null, NOW);
 

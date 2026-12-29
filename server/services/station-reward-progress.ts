@@ -7,7 +7,7 @@
  * select REWARDED.
  */
 
-import { canonicalHash, expectedIdentity } from './chain-identity.js';
+import { displayIdentity, matchesDisplayIdentity } from './chain-identity.js';
 
 export interface RewardProgressPool {
   query: (
@@ -312,12 +312,23 @@ function projectFromChainEvidence(
       diagnostic: { code: "CORE_UNAVAILABLE", observedAt: base.asOf, stalledSince: null, retrySafe: true },
     };
   }
+  const pin = displayIdentity();
+  // Keep the owner and finality requirements even when testnet has no block-one pin.
+  if (!pin || !evidence.chain
+      || !matchesDisplayIdentity(pin, evidence.chain.chainId, evidence.chain.networkId, evidence.chain.genesisHash)
+      || (evidence.kind === "rewarded" && (!evidence.finalized
+        || evidence.address?.toLowerCase() !== base.ownerAddress.toLowerCase()))) {
+    return { ...shell, state: "UNKNOWN" as const, evidenceFresh: false,
+      observation: null, contribution: null, reward: null,
+      diagnostic: { code: "REWARD_BINDING_MISMATCH", observedAt: base.asOf, stalledSince: null, retrySafe: false } };
+  }
+  const chain = pin.genesis === null ? { ...evidence.chain, genesisHash: null } : evidence.chain;
   const observation = { id: evidence.commitId, digest: null, observedAt: evidence.observedAt, acceptedAt: null };
   if (evidence.kind === "observed") {
     return {
       ...shell,
       nodeEvidenceVersion: 1 as const,
-      chain: evidence.chain,
+      chain,
       state: "OBSERVATION_RECEIVED" as const,
       evidenceFresh: true,
       observation,
@@ -326,19 +337,9 @@ function projectFromChainEvidence(
       diagnostic: evidence.blocker ? { code: evidence.blocker.toUpperCase(), observedAt: base.asOf, stalledSince: null, retrySafe: true } : null,
     };
   }
-  // A real payment may still belong to a different wallet after a transfer
-  // of ownership. Never label it as earnings of this authenticated owner.
-  const pin = expectedIdentity();
-  if (!pin || !evidence.address || evidence.address.toLowerCase()!==base.ownerAddress.toLowerCase()
-      || !evidence.finalized || !evidence.chain || evidence.chain.chainId!==pin.chain
-      || evidence.chain.networkId!==pin.network || canonicalHash(evidence.chain.genesisHash)!==pin.genesis) {
-    return { ...shell, state: "UNKNOWN" as const, evidenceFresh: false,
-      observation: null, contribution: null, reward: null,
-      diagnostic: { code:"REWARD_BINDING_MISMATCH",observedAt: base.asOf,stalledSince:null,retrySafe:false } };
-  }
   return {
     ...shell,
-    chain: evidence.chain,
+    chain,
     nodeEvidenceVersion: 1 as const,
     nodeTip: evidence.tip,
     state: "REWARDED" as const,
@@ -400,15 +401,15 @@ export function projectStationRewardProgress(
     };
   }
 
-  const declared = process.env.WRFCOIN_CHAIN_ID !== undefined || process.env.WRFCOIN_NETWORK_ID !== undefined;
-  if (declared && CHAIN_STATES.has(String(cycle.lifecycle_state))) {
-    const pin = expectedIdentity();
-    if (!pin || cycle.chain_id !== pin.chain || cycle.network_id !== pin.network
-        || canonicalHash(cycle.genesis_hash) !== pin.genesis
-        || (pin.chain === "111" && cycle.lifecycle_state === "REWARDED" && cycle.finality_policy !== "BFT")) {
+  const pin = displayIdentity();
+  const state = text(cycle.lifecycle_state);
+  if (state && CHAIN_STATES.has(state)) {
+    if (!pin || !matchesDisplayIdentity(pin, cycle.chain_id, cycle.network_id, cycle.genesis_hash)
+        || (pin.chain === "111" && state === "REWARDED" && cycle.finality_policy !== "BFT")) {
       return projectFromChainEvidence({stationId,ownerAddress,asOf,registration}, {kind:"unavailable"});
     }
   }
+  const chain = chainIdentity(cycle);
   const verdict = validateClaimedState(cycle, now);
   const commitId = text(cycle.commit_id);
   const rewardAmount = text(cycle.reward_amount_base_units);
@@ -420,7 +421,7 @@ export function projectStationRewardProgress(
     asOf,
     evidenceFresh: verdict.evidenceFresh,
     registration,
-    chain: chainIdentity(cycle),
+    chain: chain && pin?.genesis === null ? { ...chain, genesisHash: null } : chain,
     observation: {
       id: text(cycle.observation_id),
       digest: sha256(cycle.observation_digest),

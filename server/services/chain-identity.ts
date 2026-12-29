@@ -15,3 +15,21 @@ export function expectedIdentity(): Identity | null {
   if (!network || network !== (chain === '111' ? 'mainnet' : 'testnet')) return null;
   return { chain, network, genesis };
 }
+
+/** Supply and station progress only. Never use this exception for authorization. */
+export type DisplayIdentity = Identity | { chain: '888'; network: 'testnet'; genesis: null };
+
+export function displayIdentity(): DisplayIdentity | null {
+  if (process.env.WRFCOIN_GENESIS_HASH === undefined
+      && process.env.WRFCOIN_CHAIN_ID === '888' && process.env.WRFCOIN_NETWORK_ID === 'testnet') {
+    return { chain: '888', network: 'testnet', genesis: null };
+  }
+  return expectedIdentity();
+}
+
+export function matchesDisplayIdentity(
+  identity: DisplayIdentity, chain: unknown, network: unknown, genesis: unknown,
+): boolean {
+  return chain === identity.chain && network === identity.network
+    && (identity.genesis === null || canonicalHash(genesis) === identity.genesis);
+}

@@ -38,7 +38,7 @@
  * trimming trailing fractional zeros and never passing through IEEE-754 floating point.
  *
  * /total and /circulating also require WRFCOIN_CHAIN_ID, WRFCOIN_NETWORK_ID and
- * WRFCOIN_GENESIS_HASH (the actual block-one hash, not the genesis inputs digest).
+ * WRFCOIN_GENESIS_HASH (block one). Only explicit 888/testnet may omit the hash.
  * Dormant unless `PUBLIC_SUPPLY_READ_ENABLED=true` (read per request; 404 otherwise).
  *
  * Load: both paths share one single-flight snapshot cached for 30 s (failures held for 5 s so a
@@ -48,7 +48,7 @@
  */
 import express, { type Request, type RequestHandler, type Response } from 'express';
 
-import { canonicalHash, expectedIdentity, type Identity } from '../services/chain-identity.js';
+import { displayIdentity, matchesDisplayIdentity, type DisplayIdentity } from '../services/chain-identity.js';
 
 type Core4Response = { ok: boolean; status: number; payload: any };
 export type Core4Fetch = (path: string, options?: Record<string, unknown>) => Promise<Core4Response>;
@@ -170,9 +170,9 @@ export function createPublicSupplyRouter(deps: PublicSupplyDeps = {}): express.R
     return rateLimitPromise;
   };
 
-  let snapshot: { identity: Identity; expiresAt: number; value: Promise<ReadResult> } | null = null;
+  let snapshot: { identity: DisplayIdentity; expiresAt: number; value: Promise<ReadResult> } | null = null;
 
-  async function loadOnce(token: string, identity: Identity): Promise<ReadResult | { kind: 'height_skew' }> {
+  async function loadOnce(token: string, identity: DisplayIdentity): Promise<ReadResult | { kind: 'height_skew' }> {
     try {
       const fetchCore4Json = await getFetch();
       // Only the server credential: no caller header reaches a shared cached read.
@@ -188,8 +188,7 @@ export function createPublicSupplyRouter(deps: PublicSupplyDeps = {}): express.R
 
       const metrics = unwrap(metricsReply.payload);
       const info = unwrap(infoReply.payload);
-      if (!metrics || !info || info.chain_id !== identity.chain || info.network_id !== identity.network
-        || canonicalHash(info.genesis_hash) !== identity.genesis) return { kind: 'upstream_error' };
+      if (!metrics || !info || !matchesDisplayIdentity(identity, info.chain_id, info.network_id, info.genesis_hash)) return { kind: 'upstream_error' };
 
       const spendableRaw = metrics.total_spendable_balance;
       const lockedRaw = metrics.total_stake_locked;
@@ -251,7 +250,7 @@ export function createPublicSupplyRouter(deps: PublicSupplyDeps = {}): express.R
     }
   }
 
-  async function load(token: string, identity: Identity): Promise<ReadResult> {
+  async function load(token: string, identity: DisplayIdentity): Promise<ReadResult> {
     for (let attempt = 0; attempt < MAX_CONSISTENCY_ATTEMPTS; attempt += 1) {
       const result = await loadOnce(token, identity);
       if (result.kind !== 'height_skew') return result;
@@ -259,7 +258,7 @@ export function createPublicSupplyRouter(deps: PublicSupplyDeps = {}): express.R
     return { kind: 'upstream_error' };
   }
 
-  function read(token: string, identity: Identity): Promise<ReadResult> {
+  function read(token: string, identity: DisplayIdentity): Promise<ReadResult> {
     const at = now();
     if (snapshot && snapshot.expiresAt > at && snapshot.identity.chain === identity.chain
       && snapshot.identity.network === identity.network && snapshot.identity.genesis === identity.genesis) {
@@ -306,7 +305,7 @@ export function createPublicSupplyRouter(deps: PublicSupplyDeps = {}): express.R
     if (!token) {
       return fail(res, 503, 'CORE4_READER_CREDENTIAL_UNCONFIGURED', 'Chain reads are unavailable on this server.');
     }
-    const identity = expectedIdentity();
+    const identity = displayIdentity();
     if (!identity) return fail(res, 503, 'CHAIN_IDENTITY_UNCONFIGURED', 'Supply identity is unavailable.');
     const result = await read(token, identity);
     if (result.kind === 'ok') {

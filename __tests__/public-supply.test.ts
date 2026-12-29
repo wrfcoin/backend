@@ -207,6 +207,42 @@ describe('GET /api/public/supply/{total,circulating}', () => {
     expect(circ.text).toBe('12345.678');
   });
 
+  it('serves both unpinned 888 readings and rechecks when a pin appears', async () => {
+    process.env.WRFCOIN_CHAIN_ID = '888';
+    process.env.WRFCOIN_NETWORK_ID = 'testnet';
+    delete process.env.WRFCOIN_GENESIS_HASH;
+    infoReply = okTestnet888Info({ genesis_hash: undefined });
+    const app = makeApp();
+    expect((await request(app).get('/api/public/supply/total').expect(200)).text).toBe('14845.678');
+    expect((await request(app).get('/api/public/supply/circulating').expect(200)).text).toBe('12345.678');
+    process.env.WRFCOIN_GENESIS_HASH = GENESIS;
+    await request(app).get('/api/public/supply/total').expect(502);
+  });
+
+  it.each([{ chain_id: '111' }, { network_id: 'mainnet' }, { chain_id: 888 }, { network_id: undefined }])(
+    'rejects mismatched unpinned node identity %j', async change => {
+      process.env.WRFCOIN_CHAIN_ID = '888';
+      process.env.WRFCOIN_NETWORK_ID = 'testnet';
+      delete process.env.WRFCOIN_GENESIS_HASH;
+      infoReply = okTestnet888Info(change);
+      const app = makeApp();
+      for (const path of ['total', 'circulating']) await request(app).get('/api/public/supply/' + path).expect(502);
+    },
+  );
+
+  it.each([
+    ['111', 'mainnet', undefined], ['777', 'testnet', undefined], ['888', 'mainnet', undefined],
+    ['888', 'testnet', ''], ['888', 'testnet', 'bad'], ['888', 'testnet', '0'.repeat(64)],
+  ] as const)('refuses invalid supply configuration %s/%s/%s', async (chain, network, hash) => {
+    process.env.WRFCOIN_CHAIN_ID = chain;
+    process.env.WRFCOIN_NETWORK_ID = network;
+    if (hash === undefined) delete process.env.WRFCOIN_GENESIS_HASH;
+    else process.env.WRFCOIN_GENESIS_HASH = hash;
+    const app = makeApp();
+    for (const path of ['total', 'circulating']) await request(app).get('/api/public/supply/' + path).expect(503);
+    expect(seen).toHaveLength(0);
+  });
+
   it('on mainnet fails closed with 502 if supply_base_units is missing rather than under-reporting', async () => {
     infoReply = { status: 200, json: { network_id: 'mainnet', chain_id: '111', genesis_hash: GENESIS, chain_height: 5 } };
     const r = await request(makeApp()).get('/api/public/supply/total');
