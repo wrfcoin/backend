@@ -61,14 +61,14 @@ const NUMBER_KEYS = new Set(['latitude', 'longitude']);
 const STATUSES = new Set(['held', 'submitted', 'registered', 'refused', 'needs_review']);
 // Codes a status record may carry (the service's release loop).
 const STATUS_CODES = new Set([
-  'STATION_ALREADY_REGISTERED', 'STATION_NOT_NEW', 'NODE_REFUSED', 'NOT_SEEN_ON_CHAIN', 'SIGN_FAILED', 'SUBMIT_UNKNOWN',
+  'STATION_ALREADY_REGISTERED', 'STATION_NOT_NEW', 'SP_STATION_UPGRADED_RECIPIENT', 'NODE_REFUSED', 'NOT_SEEN_ON_CHAIN', 'SIGN_FAILED', 'SUBMIT_UNKNOWN',
 ]);
 
 const refusalCodes = new Set([
   'REGISTRAR_DISABLED', 'REGISTRAR_STOPPED', 'REGISTRAR_UNAVAILABLE', 'REGISTRAR_CHAIN_UNAVAILABLE',
   'REGISTRAR_WRONG_CHAIN', 'REGISTRAR_NOT_ACTIVE', 'REGISTRAR_FORMAT_UNSUPPORTED', 'CLIENT_ADDRESS_UNKNOWN',
   'INVALID_REQUEST', 'INVALID_STATION_ID', 'REQUEST_TOO_LARGE', 'REGISTRATION_REFUSED',
-  'STATION_ALREADY_REGISTERED', 'STATION_NOT_NEW', 'REGISTRAR_CEILING', 'NOT_REQUESTED',
+  'STATION_ALREADY_REGISTERED', 'STATION_NOT_NEW', 'SP_STATION_UPGRADED_RECIPIENT', 'REGISTRAR_CEILING', 'NOT_REQUESTED',
   'ALREADY_REQUESTED', 'DAILY_TOTAL', 'DAILY_PER_IP', 'DAILY_PER_CELL',
   'WALLET_SESSION_REQUIRED', 'NOT_YOUR_STATION', 'STATION_NOT_REGISTERED_IN_APP',
 ]);
@@ -84,6 +84,7 @@ const MESSAGES: Record<string, string> = {
   REGISTRATION_REFUSED: 'This row is not a new phone station the registrar can register',
   STATION_ALREADY_REGISTERED: 'This station is already on chain',
   STATION_NOT_NEW: 'This station has owner history; the registrar registers new stations only',
+  SP_STATION_UPGRADED_RECIPIENT: 'This wallet has already upgraded to post-quantum signing and cannot register or receive a weather station. Use a wallet that has not upgraded.',
   get REGISTRAR_CEILING() { return theNetwork('phone station ceiling is reached for now'); },
   NOT_REQUESTED: 'No request for this station',
   ALREADY_REQUESTED: 'This station was already requested',
