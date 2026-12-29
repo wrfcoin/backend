@@ -11,17 +11,19 @@
  */
 import { getDefaultChainTailReader, type ChainTailReader } from './chain-station-tail.js';
 
-import { canonicalHash, expectedIdentity, type Identity } from './chain-identity.js';
+import { canonicalHash, displayIdentity, matchesDisplayIdentity, type DisplayIdentity } from './chain-identity.js';
 
 type Row = Record<string, any>;
 export type Core4Fetch = (path: string, options?: Record<string, unknown>) => Promise<{ ok: boolean; status: number; payload: any }>;
+
+type EvidenceChain = { chainId: string; networkId: string; genesisHash: string | null };
 
 export type StationChainEvidence =
   | { kind: 'none' }
   | { kind: 'unavailable' }
   /** The scan finished but did not reach the start of the chain: absence is not established. */
   | { kind: 'history_limited' }
-  | { kind: 'observed'; commitId: string; observedAt: string | null; height: number | null; blocker: string | null; chain: {chainId:string; networkId:string; genesisHash:string} }
+  | { kind: 'observed'; commitId: string; observedAt: string | null; height: number | null; blocker: string | null; chain: EvidenceChain }
   | {
       kind: 'rewarded';
       commitId: string;
@@ -33,7 +35,7 @@ export type StationChainEvidence =
       blockHash: string | null;
       blockTime: string | null;
       finalized: true;
-      chain: {chainId:string; networkId:string; genesisHash:string};
+      chain: EvidenceChain;
       finalizedHeight: number;
       earned: string;
       tip: number;
@@ -43,12 +45,11 @@ const HASH_RE = /^(0x)?[0-9a-fA-F]{64}$/;
 /** Newest commits examined: rewards lag, so the newest one may be pending while an older one paid. */
 export const RECENT_COMMITS = 5;
 
-function matchingObservation(body: Row, station: string, id: string, pin: Identity): boolean {
+function matchingObservation(body: Row, station: string, id: string, pin: DisplayIdentity): boolean {
   const {chain, contribution} = body;
   return body.commit_id === id && contribution?.commit_id === id
     && contribution.station_id === station && contribution.contribution_type === 'contribution'
-    && chain?.chain_id === pin.chain && chain.network_id === pin.network
-    && canonicalHash(chain.genesis_hash) === pin.genesis
+    && matchesDisplayIdentity(pin, chain?.chain_id, chain?.network_id, chain?.genesis_hash)
     && Number.isSafeInteger(chain.height) && chain.height > 0
     && Number.isSafeInteger(chain.finalized_height) && chain.finalized_height >= 0
     && chain.finalized_height <= chain.height;
@@ -87,7 +88,7 @@ export function createStationChainEvidenceReader(deps: {
   const now = deps.now ?? Date.now;
   const cache = new Map<string, { expiresAt: number; value: Promise<Row | null> }>();
 
-  function evidenceFor(commitId: string, token: string, pin: Identity): Promise<Row | null> {
+  function evidenceFor(commitId: string, token: string, pin: DisplayIdentity): Promise<Row | null> {
     const key = [pin.chain, pin.network, pin.genesis, commitId].join(':');
     const hit = cache.get(key);
     if (hit && hit.expiresAt > now()) return hit.value;
@@ -121,7 +122,7 @@ export function createStationChainEvidenceReader(deps: {
   return async function read(stationId: string): Promise<StationChainEvidence> {
     try {
       const token = deps.readerToken();
-      const pin = expectedIdentity();
+      const pin = displayIdentity();
       if (!token || !pin) return { kind: 'unavailable' };
       const tail = await chainTail.latest(stationId);
       if (tail.kind !== 'ok') return { kind: 'unavailable' };
@@ -143,11 +144,16 @@ export function createStationChainEvidenceReader(deps: {
         return { kind: 'none' };
       }
       const evidence = await Promise.all(commits.map((c) => evidenceFor(c.id, token, pin)));
-      const live = expectedIdentity();
+      const live = displayIdentity();
       if (!live || live.chain !== pin.chain || live.network !== pin.network || live.genesis !== pin.genesis
           || evidence.some((e,i) => e && !matchingObservation(e,stationId,commits[i].id,pin))) {
         return { kind: 'unavailable' };
       }
+      const chain = {
+        chainId: pin.chain,
+        networkId: pin.network,
+        genesisHash: pin.genesis === null ? null : '0x' + pin.genesis,
+      };
       for (let i = 0; i < commits.length; i += 1) {
         const e = evidence[i];
         const reward = e?.reward && typeof e.reward === 'object' ? (e.reward as Row) : null;
@@ -164,7 +170,7 @@ export function createStationChainEvidenceReader(deps: {
             blockHash: block && typeof block.hash === 'string' && HASH_RE.test(block.hash) ? block.hash : null,
             blockTime: block ? isoSeconds(block.timestamp) : null,
             finalized: true,
-            chain: {chainId: pin.chain, networkId: pin.network, genesisHash: '0x'+pin.genesis},
+            chain,
             finalizedHeight: e.chain.finalized_height,
             earned: e.account.earned_balance_total,
             tip: e.chain.height,
@@ -178,7 +184,7 @@ export function createStationChainEvidenceReader(deps: {
       const e0 = evidence[found];
       const blocker = typeof e0?.rewarded_blocker === 'string' && /^[a-z_]{1,64}$/.test(e0.rewarded_blocker) ? e0.rewarded_blocker : null;
       return { kind: 'observed', commitId: first.id, observedAt: first.observedAt, height: first.height, blocker,
-        chain: {chainId: pin.chain, networkId: pin.network, genesisHash: '0x'+pin.genesis} };
+        chain };
     } catch {
       return { kind: 'unavailable' };
     }

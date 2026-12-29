@@ -5,6 +5,7 @@
  * UNKNOWN, never AWAITING_OBSERVATION. Evidence bodies follow core4 RewardEvidenceResponse.
  */
 jest.mock('../database/index.js', () => ({ executeQuery: jest.fn() }), { virtual: true });
+import { expectedIdentity } from '../server/services/chain-identity.js';
 import { getStationRewardProgress } from '../server/services/station-reward-progress.js';
 import { createStationChainEvidenceReader } from '../server/services/station-chain-reward-evidence.js';
 import { createChainTailReader } from '../server/services/chain-station-tail.js';
@@ -247,5 +248,77 @@ describe('wallet and network binding of an earned observation', () => {
     expect((await progress(r)).state).toBe('UNKNOWN');
     delete process.env.WRFCOIN_GENESIS_HASH;
     expect((await progress(r)).state).toBe('UNKNOWN');
+  });
+});
+
+describe('unpinned station reads', () => {
+  const testnet = { ...chain, chain_id: '888', network_id: 'testnet' };
+  beforeEach(() => {
+    process.env.WRFCOIN_CHAIN_ID = '888';
+    process.env.WRFCOIN_NETWORK_ID = 'testnet';
+    delete process.env.WRFCOIN_GENESIS_HASH;
+  });
+
+  it('returns observed and earned progress without asserting a genesis or changing strict identity', async () => {
+    expect(expectedIdentity()).toBeNull();
+    const identity = { chainId: '888', networkId: 'testnet', genesisHash: null };
+    const r = reader({ commits: [3], evidence: { [H(3)]: { ...rewardedBody(3), chain: testnet } } });
+    expect(await progress(r)).toMatchObject({
+      state: 'REWARDED', chain: identity, reward: { amountBaseUnits: '150000000', address: OWNER },
+    });
+    const pending = reader({ commits: [3], evidence: {
+      [H(3)]: { ...pendingBody(3), chain: { ...testnet, genesis_hash: undefined } },
+    } });
+    expect(await progress(pending)).toMatchObject({ state: 'OBSERVATION_RECEIVED', chain: identity });
+    process.env.WRFCOIN_GENESIS_HASH = 'ab'.repeat(32);
+    expect((await progress(r)).state).toBe('UNKNOWN');
+    expect(r.fetchCore4Json).toHaveBeenCalledTimes(2);
+  });
+
+  it('still requires the current owner and finalized credit on unpinned testnet', async () => {
+    const paid = rewardedBody(3);
+    const other = '0x' + '22'.repeat(20);
+    for (const change of [
+      { reward: { ...paid.reward, address: other }, account: { ...paid.account, address: other } },
+      { block: { ...paid.block, finalized: false } },
+    ]) {
+      const r = reader({ commits: [3], evidence: { [H(3)]: { ...paid, chain: testnet, ...change } } });
+      expect((await progress(r)).reward).toBeNull();
+    }
+  });
+
+  it('refuses unpinned mainnet before reading the tail', async () => {
+    process.env.WRFCOIN_CHAIN_ID = '111';
+    process.env.WRFCOIN_NETWORK_ID = 'mainnet';
+    const r = reader({ commits: [3], evidence: { [H(3)]: rewardedBody(3) } });
+    expect((await progress(r)).state).toBe('UNKNOWN');
+    expect(r.chainTail.latest).not.toHaveBeenCalled();
+  });
+
+  it.each([{ chain_id: '111' }, { network_id: 'mainnet' }, { chain_id: 888 }, { network_id: undefined }])(
+    'rejects mismatched unpinned evidence %j', async change => {
+      const r = reader({ commits: [3], evidence: {
+        [H(3)]: { ...rewardedBody(3), chain: { ...testnet, ...change } },
+      } });
+      expect(await progress(r)).toMatchObject({ state: 'UNKNOWN', reward: null });
+      expect(r.fetchCore4Json).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(['', 'bad', '0'.repeat(64), ' '])('refuses a configured invalid pin %j', async hash => {
+    process.env.WRFCOIN_GENESIS_HASH = hash;
+    const r = reader({ commits: [3], evidence: { [H(3)]: { ...rewardedBody(3), chain: testnet } } });
+    expect((await progress(r)).state).toBe('UNKNOWN');
+    expect(r.chainTail.latest).not.toHaveBeenCalled();
+  });
+
+  it('requires both explicit testnet settings', async () => {
+    const r = reader({ commits: [], evidence: {} });
+    delete process.env.WRFCOIN_CHAIN_ID;
+    expect((await progress(r)).state).toBe('UNKNOWN');
+    process.env.WRFCOIN_CHAIN_ID = '888';
+    delete process.env.WRFCOIN_NETWORK_ID;
+    expect((await progress(r)).state).toBe('UNKNOWN');
+    expect(r.chainTail.latest).not.toHaveBeenCalled();
   });
 });
